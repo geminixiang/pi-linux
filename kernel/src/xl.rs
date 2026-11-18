@@ -1,0 +1,76 @@
+use std::ffi::{c_int, c_void};
+use std::mem::{align_of, offset_of, size_of};
+use std::ptr::NonNull;
+
+#[repr(C, align(16))]
+pub(crate) struct Cpu {
+    pub x: [u64; 31],
+    pub sp: u64,
+    pub pc: u64,
+    pub nzcv: u64,
+    pub tpidr: u64,
+    pub fpcr: u32,
+    pub fpsr: u32,
+    pub v: [[u8; 16]; 32],
+    pub fault_addr: u64,
+    pub fault_access: u32,
+    pub insn: u32,
+}
+
+#[repr(C)]
+pub(crate) struct Cache { _opaque: [u8; 0] }
+
+pub(crate) const SYSCALL: c_int = 0;
+pub(crate) const FAULT: c_int = 1;
+pub(crate) const UNDEF: c_int = 2;
+pub(crate) const BRK: c_int = 3;
+pub(crate) const POLL: c_int = 4;
+pub(crate) const CODE_WRITABLE: c_int = 5;
+pub(crate) const CACHE_FULL: c_int = 6;
+
+unsafe extern "C" {
+    fn xl_cpu_new() -> *mut Cpu;
+    fn xl_cpu_free(cpu: *mut Cpu);
+    fn xl_cache_new(bytes: usize) -> *mut Cache;
+    fn xl_cache_free(cache: *mut Cache);
+    pub fn xl_cpu_set_pool(cpu: *mut Cpu, base: *const c_void, bytes: usize);
+    pub fn xl_cpu_bind(cpu: *mut Cpu, root: *const u64, cache: *mut Cache);
+    pub fn xl_tlb_flush(cpu: *mut Cpu);
+    pub fn xl_cache_flush(cache: *mut Cache);
+    pub fn xl_run(cpu: *mut Cpu) -> c_int;
+    fn xl_abi_check(offsets: *const u32, count: usize) -> c_int;
+    pub fn xl_cache_set_regprof(cache: *mut Cache, enable: c_int);
+    pub fn xl_cache_stats(cache: *const Cache, out: *mut u64);
+    pub fn xl_regprof(cache: *const Cache, out: *mut u64);
+    pub fn xl_classify(word: u32) -> c_int;
+}
+
+pub(crate) struct State {
+    pub cpu: NonNull<Cpu>,
+    pub cache: NonNull<Cache>,
+}
+impl State {
+    pub fn new() -> Result<Self, i32> {
+        use crate::abi::{EINVAL, ENOMEM};
+        let offsets = [size_of::<Cpu>(), align_of::<Cpu>(), offset_of!(Cpu, x),
+            offset_of!(Cpu, sp), offset_of!(Cpu, pc), offset_of!(Cpu, nzcv),
+            offset_of!(Cpu, tpidr), offset_of!(Cpu, fpcr), offset_of!(Cpu, fpsr),
+            offset_of!(Cpu, v), offset_of!(Cpu, fault_addr), offset_of!(Cpu, fault_access),
+            offset_of!(Cpu, insn)].map(|v| v as u32);
+        // Both pointers are freed here or by the owner below, never by the C run loop.
+        unsafe {
+            if xl_abi_check(offsets.as_ptr(), offsets.len()) == 0 { return Err(EINVAL); }
+            let cpu = NonNull::new(xl_cpu_new()).ok_or(ENOMEM)?;
+            let Some(cache) = NonNull::new(xl_cache_new(32 << 20)) else {
+                xl_cpu_free(cpu.as_ptr());
+                return Err(ENOMEM);
+            };
+            Ok(Self { cpu, cache })
+        }
+    }
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        unsafe { xl_cpu_free(self.cpu.as_ptr()); xl_cache_free(self.cache.as_ptr()); }
+    }
+}

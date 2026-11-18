@@ -1,0 +1,149 @@
+mod stack;
+
+use crate::abi::{ENOEXEC, PATH_MAX};
+use crate::fs::HostFs;
+use crate::mm::{EXEC, LIMIT, Mm, PAGE, READ, WRITE, page_down, page_up};
+
+const MAIN_BASE: u64 = 0x10_0000_0000;
+const INTERP_BASE: u64 = 0x70_0000_0000;
+const PT_LOAD: u32 = 1;
+const PT_INTERP: u32 = 3;
+const ET_EXEC: u16 = 2;
+const ET_DYN: u16 = 3;
+
+pub(crate) struct Image {
+    pub mm: Mm,
+    pub pc: u64,
+    pub sp: u64,
+    pub main: Mapped,
+    pub interpreter: Option<Mapped>,
+    pub interpreter_path: Option<Vec<u8>>,
+}
+
+struct Elf<'a> {
+    bytes: &'a [u8],
+    kind: u16,
+    entry: u64,
+    phoff: u64,
+    phnum: u16,
+    interp: Option<&'a [u8]>,
+}
+
+pub(crate) struct Mapped {
+    pub bias: u64,
+    end: u64,
+    entry: u64,
+    phdr: Option<u64>,
+    phnum: u16,
+    segments: Vec<(u64, u64, u64)>,
+}
+
+impl Mapped {
+    pub fn file_offset(&self, pc: u64) -> Option<u64> {
+        self.segments.iter().find_map(|&(start, end, file)| (start..end).contains(&pc).then(|| file + pc - start))
+    }
+}
+
+impl<'a> Elf<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, i32> {
+        if bytes.len() < 64 || &bytes[..7] != b"\x7fELF\x02\x01\x01" ||
+            u16_at(bytes, 18) != 183 || u32_at(bytes, 20) != 1 || u16_at(bytes, 52) != 64 || u16_at(bytes, 54) != 56 {
+            return Err(ENOEXEC);
+        }
+        let kind = u16_at(bytes, 16);
+        let phoff = u64_at(bytes, 32);
+        let phnum = u16_at(bytes, 56);
+        if !matches!(kind, ET_EXEC | ET_DYN) || !(1..=1024).contains(&phnum) || phoff < 64 {
+            return Err(ENOEXEC);
+        }
+        slice(bytes, phoff, u64::from(phnum) * 56)?;
+        let mut result = Self { bytes, kind, entry: u64_at(bytes, 24), phoff, phnum, interp: None };
+        for ph in result.headers() {
+            if u32_at(ph, 0) == PT_INTERP {
+                let n = u64_at(ph, 32);
+                if result.interp.is_some() || !(2..=PATH_MAX as u64).contains(&n) { return Err(ENOEXEC); }
+                let path = slice(bytes, u64_at(ph, 8), n)?.strip_suffix(&[0]).ok_or(ENOEXEC)?;
+                if path[0] != b'/' || path.contains(&0) { return Err(ENOEXEC); }
+                result.interp = Some(path);
+            }
+        }
+        Ok(result)
+    }
+
+    fn headers(&self) -> impl Iterator<Item = &'a [u8]> + use<'a> {
+        let start = self.phoff as usize;
+        self.bytes[start..start + usize::from(self.phnum) * 56].chunks_exact(56)
+    }
+
+    fn map(&self, mm: &mut Mm, base: u64) -> Result<Mapped, i32> {
+        let bias = if self.kind == ET_DYN { base } else { 0 };
+        let entry = add(bias, self.entry)?;
+        let mut mapped = Mapped { bias, end: 0, entry, phdr: None, phnum: self.phnum, segments: Vec::new() };
+        let phend = self.phoff + 56 * u64::from(self.phnum);
+        let mut entry_exec = false;
+        for ph in self.headers().filter(|ph| u32_at(ph, 0) == PT_LOAD) {
+            let flags = u32_at(ph, 4);
+            let offset = u64_at(ph, 8);
+            let addr = add(bias, u64_at(ph, 16))?;
+            let filesz = u64_at(ph, 32);
+            let memsz = u64_at(ph, 40);
+            let align = u64_at(ph, 48);
+            let start = page_down(addr);
+            let pad = addr - start;
+            if filesz > memsz || offset % PAGE != pad ||
+                (align > 1 && (!align.is_power_of_two() || offset % align != addr % align)) { return Err(ENOEXEC); }
+            if memsz == 0 { continue; }
+            let mem_end = add(addr, memsz)?;
+            let end = page_up(mem_end).filter(|&end| end <= LIMIT).ok_or(ENOEXEC)?;
+            let prot = (if flags & 4 != 0 { READ } else { 0 }) |
+                (if flags & 2 != 0 { WRITE } else { 0 }) | (if flags & 1 != 0 { EXEC } else { 0 });
+            mm.map_elf(start, end, prot).map_err(|_| ENOEXEC)?;
+            mapped.end = mapped.end.max(end);
+            if filesz != 0 {
+                let file = slice(self.bytes, offset.checked_sub(pad).ok_or(ENOEXEC)?, add(filesz, pad)?)?;
+                mm.populate(start, file)?;
+                mapped.segments.push((addr, addr + filesz, offset));
+                if offset <= self.phoff && phend <= offset + filesz {
+                    mapped.phdr = Some(addr + (self.phoff - offset));
+                }
+            }
+            entry_exec |= (addr..mem_end).contains(&entry) && prot & EXEC != 0;
+        }
+        if !entry_exec { return Err(ENOEXEC); }
+        Ok(mapped)
+    }
+}
+
+pub(crate) fn load(
+    fs: &HostFs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
+) -> Result<Image, i32> {
+    let bytes = fs.read_elf(path)?;
+    let elf = Elf::parse(&bytes)?;
+    let mut mm = Mm::new(1 << 30)?;
+    let main = elf.map(&mut mm, MAIN_BASE)?;
+    // Tiny freestanding ELFs may omit mapped program headers; musl cannot.
+    if elf.interp.is_some() && main.phdr.is_none() { return Err(ENOEXEC); }
+    mm.set_brk_start(main.end).map_err(|_| ENOEXEC)?;
+    let interpreter = if let Some(path) = elf.interp {
+        let bytes = fs.read_elf(interpreter.unwrap_or(path))?;
+        let interp = Elf::parse(&bytes)?;
+        if interp.kind != ET_DYN || interp.interp.is_some() { return Err(ENOEXEC); }
+        Some(interp.map(&mut mm, INTERP_BASE)?)
+    } else { None };
+    let sp = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, argv, env)?;
+    let pc = interpreter.as_ref().unwrap_or(&main).entry;
+    Ok(Image { mm, pc, sp, main, interpreter, interpreter_path: elf.interp.map(<[u8]>::to_vec) })
+}
+
+fn add(a: u64, b: u64) -> Result<u64, i32> { a.checked_add(b).ok_or(ENOEXEC) }
+fn slice(bytes: &[u8], off: u64, n: u64) -> Result<&[u8], i32> {
+    let end = add(off, n)?;
+    if end > bytes.len() as u64 { return Err(ENOEXEC); }
+    Ok(&bytes[off as usize..end as usize])
+}
+fn u16_at(b: &[u8], i: usize) -> u16 { u16::from_le_bytes(b[i..i + 2].try_into().unwrap()) }
+fn u32_at(b: &[u8], i: usize) -> u32 { u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) }
+fn u64_at(b: &[u8], i: usize) -> u64 { u64::from_le_bytes(b[i..i + 8].try_into().unwrap()) }
+
+#[cfg(test)]
+mod tests;

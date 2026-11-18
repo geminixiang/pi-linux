@@ -1,0 +1,251 @@
+mod pt;
+mod vma;
+#[cfg(test)]
+mod tests;
+
+use pt::{PageTable, FLAGS};
+use vma::Vmas;
+
+pub(crate) const PAGE: u64 = 4096;
+pub(crate) const FLOOR: u64 = 0x1_0000;
+pub(crate) const LIMIT: u64 = 1 << 39;
+pub(crate) const READ: u8 = 1;
+pub(crate) const WRITE: u8 = 2;
+pub(crate) const EXEC: u8 = 4;
+const CODE: u64 = 8;
+const PERMS: u8 = READ | WRITE | EXEC;
+const MMAP_TOP: u64 = 0x6f_ffff_f000;
+const STACK_END: u64 = 0x7f_ffff_0000;
+const STACK_LIMIT: u64 = 8 << 20;
+pub(crate) const MAP_PRIVATE: u64 = 2;
+pub(crate) const MAP_FIXED: u64 = 0x10;
+pub(crate) const MAP_ANON: u64 = 0x20;
+
+pub(crate) mod errno {
+    pub(crate) const EIO: i32 = 5;
+    pub(crate) const E2BIG: i32 = 7;
+    pub(crate) const ENOEXEC: i32 = 8;
+    pub(crate) const ENOMEM: i32 = 12;
+    pub(crate) const EFAULT: i32 = 14;
+    pub(crate) const EINVAL: i32 = 22;
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub(crate) flush_tlb: bool,
+    pub(crate) flush_code: bool,
+}
+
+pub(crate) struct Mm {
+    pt: PageTable,
+    vmas: Vmas,
+    brk_start: u64,
+    brk: u64,
+}
+
+pub(crate) fn page_down(a: u64) -> u64 { a & !(PAGE - 1) }
+pub(crate) fn page_up(a: u64) -> Option<u64> { a.checked_add(PAGE - 1).map(page_down) }
+
+fn range(addr: u64, len: u64) -> Result<u64, i32> {
+    if addr < FLOOR || addr != page_down(addr) || len == 0 { return Err(errno::EINVAL); }
+    addr.checked_add(len).filter(|&end| end <= LIMIT).ok_or(errno::ENOMEM)
+}
+
+impl Mm {
+    pub(crate) fn new(ram_bytes: usize) -> Result<Self, i32> {
+        Ok(Self { pt: PageTable::new(ram_bytes)?, vmas: Vmas::default(), brk_start: 0, brk: 0 })
+    }
+
+    pub(crate) fn root(&self) -> *mut u64 { self.pt.root() }
+    pub(crate) fn pool_bounds(&self) -> (*mut u8, usize) { self.pt.bounds() }
+
+    pub(crate) fn set_brk_start(&mut self, start: u64) -> Result<(), i32> {
+        if !(FLOOR..MMAP_TOP).contains(&start) || start != page_down(start) {
+            return Err(errno::EINVAL);
+        }
+        self.brk_start = start;
+        self.brk = start;
+        Ok(())
+    }
+
+    pub(crate) fn brk(&mut self, addr: u64) -> (u64, Change) {
+        let mut change = Change::default();
+        if self.brk_start != 0 && (self.brk_start..MMAP_TOP).contains(&addr) {
+            let (old, new) = (page_up(self.brk).unwrap(), page_up(addr).unwrap());
+            if new > old {
+                if !self.vmas.free(old, new) { return (self.brk, change); }
+                self.vmas.insert(old, new, READ | WRITE);
+            } else if new < old {
+                change = self.remove(new, old);
+            }
+            self.brk = addr;
+        }
+        (self.brk, change)
+    }
+
+    pub(crate) fn mmap(&mut self, addr: u64, len: u64, prot: u8, flags: u64) -> Result<(u64, Change), i32> {
+        if prot & !PERMS != 0 || flags & !MAP_FIXED != MAP_PRIVATE | MAP_ANON || len == 0 {
+            return Err(errno::EINVAL);
+        }
+        let len = page_up(len).ok_or(errno::ENOMEM)?;
+        let mut change = Change::default();
+        let start = if flags & MAP_FIXED != 0 {
+            let end = range(addr, len)?;
+            change = self.remove(addr, end);
+            addr
+        } else {
+            let hint = page_down(addr);
+            match range(hint, len) {
+                Ok(end) if self.vmas.free(hint, end) => hint,
+                _ => self.vmas.top_down(len, MMAP_TOP).ok_or(errno::ENOMEM)?,
+            }
+        };
+        self.vmas.insert(start, start + len, prot);
+        Ok((start, change))
+    }
+
+    pub(crate) fn munmap(&mut self, addr: u64, len: u64) -> Result<Change, i32> {
+        let end = range(addr, page_up(len).ok_or(errno::EINVAL)?)?;
+        Ok(self.remove(addr, end))
+    }
+
+    fn remove(&mut self, start: u64, end: u64) -> Change {
+        self.vmas.remove(start, end);
+        let mut change = Change::default();
+        self.pt.change_range(start, end, |old| {
+            change.flush_tlb = true;
+            change.flush_code |= old & CODE != 0;
+            0
+        });
+        change
+    }
+
+    pub(crate) fn mprotect(&mut self, addr: u64, len: u64, prot: u8) -> Result<Change, i32> {
+        if prot & !PERMS != 0 || addr != page_down(addr) { return Err(errno::EINVAL); }
+        if len == 0 { return Ok(Change::default()); }
+        let end = range(addr, page_up(len).ok_or(errno::ENOMEM)?)?;
+        if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
+        self.vmas.remove(addr, end);
+        self.vmas.insert(addr, end, prot);
+        let mut change = Change::default();
+        self.pt.change_range(addr, end, |old| {
+            // Keep the backing frame across PROT_NONE. Permission additions are lazy.
+            let mut new = old & !(u64::from(PERMS & !prot));
+            if prot & EXEC == 0 && old & CODE != 0 {
+                new &= !CODE;
+                change.flush_code = true;
+            }
+            change.flush_tlb |= new != old;
+            new
+        });
+        Ok(change)
+    }
+
+    pub(crate) fn map_elf(&mut self, start: u64, end: u64, prot: u8) -> Result<(), i32> {
+        let len = end.checked_sub(start).ok_or(errno::EINVAL)?;
+        range(start, len)?;
+        if end != page_down(end) || !self.vmas.free(start, end) { return Err(errno::EINVAL); }
+        self.vmas.insert(start, end, prot);
+        Ok(())
+    }
+
+    pub(crate) fn map_stack(&mut self) -> Result<(u64, u64), i32> {
+        let start = STACK_END - STACK_LIMIT;
+        self.map_elf(start, STACK_END, READ | WRITE)?;
+        Ok((start, STACK_END))
+    }
+}
+
+impl Mm {
+    pub(crate) fn fault(&mut self, addr: u64, access: u8) -> Result<Change, i32> {
+        if !matches!(access, READ | WRITE | EXEC) { return Err(errno::EINVAL); }
+        let prot = self.check(addr, access)?;
+        let pte = self.pt.ensure(addr, prot)?;
+        let mut change = Change::default();
+        if pte & u64::from(access) == 0 {
+            if access == WRITE && pte & CODE != 0 {
+                change.flush_code = true;
+                self.pt.change(addr, |p| (p | u64::from(WRITE)) & !CODE);
+            } else {
+                self.pt.change(addr, |p| p | u64::from(access));
+            }
+            change.flush_tlb = true;
+        }
+        Ok(change)
+    }
+
+    pub(crate) fn protect_code(&mut self, addr: u64) -> Result<Change, i32> {
+        self.check(addr, EXEC)?;
+        if self.pt.get(addr) == 0 { return Err(errno::EFAULT); }
+        self.pt.change(addr, |old| (old | CODE) & !u64::from(WRITE));
+        Ok(Change { flush_tlb: true, flush_code: false })
+    }
+
+    fn check(&self, addr: u64, access: u8) -> Result<u8, i32> {
+        self.vmas.prot(addr).filter(|&prot| prot & access == access).ok_or(errno::EFAULT)
+    }
+
+    fn segments(addr: u64, len: usize) -> Result<impl Iterator<Item = (u64, usize, usize)>, i32> {
+        let mut cursor = 0;
+        if len != 0 && (addr < FLOOR || addr.checked_add(len as u64).is_none_or(|a| a > LIMIT)) {
+            return Err(errno::EFAULT);
+        }
+        Ok(std::iter::from_fn(move || {
+            if cursor == len { return None; }
+            let a = addr + cursor as u64;
+            let n = (len - cursor).min((PAGE - (a & FLAGS)) as usize);
+            let chunk = (a, cursor, n);
+            cursor += n;
+            Some(chunk)
+        }))
+    }
+
+    /// Prepare all pages before copies so an invalid suffix cannot change an earlier
+    /// page or clear CODE without returning the associated cache invalidation.
+    fn prepare(&mut self, addr: u64, len: usize, access: u8) -> Result<(), i32> {
+        for (a, _, _) in Self::segments(addr, len)? {
+            self.check(a, access)?;
+        }
+        for (a, _, _) in Self::segments(addr, len)? {
+            let prot = self.check(a, access)?;
+            self.pt.ensure(a, prot)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn copy_in(&mut self, addr: u64, out: &mut [u8]) -> Result<(), i32> {
+        self.prepare(addr, out.len(), READ)?;
+        for (a, offset, n) in Self::segments(addr, out.len())? {
+            let src = self.host_addr(a);
+            unsafe { std::ptr::copy_nonoverlapping(src, out.as_mut_ptr().add(offset), n) };
+        }
+        Ok(())
+    }
+
+    pub(crate) fn copy_out(&mut self, addr: u64, bytes: &[u8]) -> Result<Change, i32> {
+        self.prepare(addr, bytes.len(), WRITE)?;
+        let mut change = Change::default();
+        for (a, offset, n) in Self::segments(addr, bytes.len())? {
+            let upgraded = self.fault(a, WRITE)?;
+            change.flush_tlb |= upgraded.flush_tlb;
+            change.flush_code |= upgraded.flush_code;
+            let dst = self.host_addr(a);
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), dst, n) };
+        }
+        Ok(change)
+    }
+
+    /// ELF initialization, before giving a task a run lease. Can write RX pages.
+    pub(crate) fn populate(&mut self, addr: u64, bytes: &[u8]) -> Result<(), i32> {
+        self.prepare(addr, bytes.len(), 0)?;
+        for (a, offset, n) in Self::segments(addr, bytes.len())? {
+            let dst = self.host_addr(a);
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), dst, n) };
+        }
+        Ok(())
+    }
+
+    fn host_addr(&self, addr: u64) -> *mut u8 {
+        ((self.pt.get(addr) & !FLAGS) | (addr & FLAGS)) as *mut u8
+    }
+}

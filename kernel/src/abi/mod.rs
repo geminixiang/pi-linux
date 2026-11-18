@@ -1,0 +1,132 @@
+//! Linux AArch64 ABI (not the ABI of the host libc).
+pub(crate) const EPERM: i32 = 1;
+pub(crate) const ENOENT: i32 = 2;
+pub(crate) const EINTR: i32 = 4;
+pub(crate) const EIO: i32 = 5;
+pub(crate) const ENOEXEC: i32 = 8;
+pub(crate) const EBADF: i32 = 9;
+pub(crate) const EAGAIN: i32 = 11;
+pub(crate) const ENOMEM: i32 = 12;
+pub(crate) const EACCES: i32 = 13;
+pub(crate) const EFAULT: i32 = 14;
+pub(crate) const ENOTDIR: i32 = 20;
+pub(crate) const EISDIR: i32 = 21;
+pub(crate) const EINVAL: i32 = 22;
+pub(crate) const ENFILE: i32 = 23;
+pub(crate) const EMFILE: i32 = 24;
+pub(crate) const ENOTTY: i32 = 25;
+pub(crate) const ENOSPC: i32 = 28;
+pub(crate) const EROFS: i32 = 30;
+pub(crate) const EPIPE: i32 = 32;
+pub(crate) const ENAMETOOLONG: i32 = 36;
+pub(crate) const ENOSYS: i32 = 38;
+pub(crate) const ELOOP: i32 = 40;
+pub(crate) const EOVERFLOW: i32 = 75;
+
+pub(crate) const FCNTL: u64 = 25;
+pub(crate) const IOCTL: u64 = 29;
+pub(crate) const OPENAT: u64 = 56;
+pub(crate) const CLOSE: u64 = 57;
+pub(crate) const GETDENTS64: u64 = 61;
+pub(crate) const WRITEV: u64 = 66;
+pub(crate) const NEWFSTATAT: u64 = 79;
+pub(crate) const EXIT_GROUP: u64 = 94;
+pub(crate) const SET_TID_ADDRESS: u64 = 96;
+pub(crate) const GETUID: u64 = 174;
+pub(crate) const BRK: u64 = 214;
+pub(crate) const MUNMAP: u64 = 215;
+pub(crate) const EXECVE: u64 = 221;
+pub(crate) const MMAP: u64 = 222;
+pub(crate) const MPROTECT: u64 = 226;
+
+pub(crate) const AT_FDCWD: i32 = -100;
+pub(crate) const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+pub(crate) const AT_EMPTY_PATH: u32 = 0x1000;
+pub(crate) const O_DIRECTORY: u32 = 0o40000;
+pub(crate) const O_NOFOLLOW: u32 = 0o100000;
+pub(crate) const O_LARGEFILE: u32 = 0o400000;
+pub(crate) const O_CLOEXEC: u32 = 0o2000000;
+pub(crate) const O_NONBLOCK: u32 = 0o4000;
+pub(crate) const FD_CLOEXEC: u32 = 1;
+pub(crate) const F_GETFD: u32 = 1;
+pub(crate) const F_SETFD: u32 = 2;
+pub(crate) const TIOCGWINSZ: u32 = 0x5413;
+pub(crate) const MAP_PRIVATE: u32 = 0x02;
+pub(crate) const MAP_FIXED: u32 = 0x10;
+pub(crate) const MAP_ANONYMOUS: u32 = 0x20;
+pub(crate) const PATH_MAX: usize = 4096;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Stat {
+    pub dev: u64,
+    pub ino: u64,
+    pub mode: u32,
+    pub nlink: u32,
+    pub rdev: u64,
+    pub size: i64,
+    pub blksize: i32,
+    pub blocks: i64,
+    pub times: [(i64, i64); 3],
+}
+
+impl Stat {
+    pub(crate) fn encode(self) -> [u8; 128] {
+        let mut out = [0; 128];
+        macro_rules! put {
+            ($off:expr, $x:expr) => {{
+                let b = $x.to_le_bytes();
+                out[$off..$off + b.len()].copy_from_slice(&b);
+            }};
+        }
+        put!(0, self.dev);
+        put!(8, self.ino);
+        put!(16, self.mode);
+        put!(20, self.nlink);
+        // HostFs presents files as owned by uid/gid 0.
+        put!(32, self.rdev);
+        put!(48, self.size);
+        put!(56, self.blksize);
+        put!(64, self.blocks);
+        for (i, (sec, ns)) in self.times.into_iter().enumerate() {
+            let off = 72 + 16 * i;
+            put!(off, sec);
+            put!(off + 8, ns);
+        }
+        out
+    }
+}
+
+pub(crate) fn push_dirent(out: &mut Vec<u8>, ino: u64, next: u64, kind: u8, name: &[u8]) {
+    let start = out.len();
+    let len = dirent_len(name);
+    out.extend_from_slice(&ino.to_le_bytes());
+    out.extend_from_slice(&next.to_le_bytes());
+    out.extend_from_slice(&(len as u16).to_le_bytes());
+    out.push(kind);
+    out.extend_from_slice(name);
+    out.resize(start + len, 0);
+}
+
+pub(crate) fn dirent_len(name: &[u8]) -> usize {
+    (20 + name.len()).next_multiple_of(8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_aarch64_offsets_and_alignment() {
+        let stat = Stat { mode: 0o100644, size: 42, times: [(1, 2), (3, 4), (5, 6)], ..Stat::default() }.encode();
+        assert_eq!(stat[16..20], 0o100644u32.to_le_bytes());
+        assert_eq!(stat[48..56], 42i64.to_le_bytes());
+        assert_eq!(stat[96..104], 4i64.to_le_bytes());
+        assert_eq!(stat[24..32], [0; 8]);
+        let mut buf = Vec::new();
+        push_dirent(&mut buf, 1, 2, 4, b"foo");
+        push_dirent(&mut buf, 2, 3, 8, b"foobar");
+        assert_eq!(buf.len(), 56);
+        assert_eq!(&buf[16..24], b"\x18\0\x04foo\0\0");
+        assert_eq!(&buf[40..49], b" \0\x08foobar");
+    }
+}
