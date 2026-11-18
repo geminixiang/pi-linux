@@ -31,7 +31,7 @@ static const Leaf leaves[] = {
     I(0x3fe00800,0x1a800000,RD|RN|RM,ANY),
     I(0x7fe0f800,0x1ac00800,RD|RN|RM,ANY),
     I(0x7fe0f000,0x1ac02000,RD|RN|RM,ANY),
-    I(0x3fe0fc00,0x1a000000,RD|RN|RM,ANY),
+    I(0x1fe0fc00,0x1a000000,RD|RN|RM,ANY),
     I(0x3fe00c10,0x3a400000,RN|RM,ANY),
     I(0x3fe00c10,0x3a400800,RN,ANY),
     I(0x7ffffc00,0x5ac00000,RD|RN,ANY),
@@ -56,7 +56,7 @@ static const Leaf leaves[] = {
     {0x3fff7c00,0x085f7c00,XL_EXCLUSIVE,0,EXCL},
     {0x3fe07c00,0x08007c00,XL_EXCLUSIVE,0,EXCL},
     R(0x3fbffc00,0x089ffc00,XL_ORDERED),
-    R(0xffffff1f,0xd503301f,XL_HINT), // CLREX
+    R(0xfffff0ff,0xd503305f,XL_HINT), // CLREX
     {0xfffff0ff,0xd50330bf,XL_BARRIER,0,BARRIER}, // DMB
     {0xfffff0ff,0xd503309f,XL_BARRIER,0,BARRIER}, // DSB
     R(0xffffffff,0xd5033fdf,XL_BARRIER), // ISB SY

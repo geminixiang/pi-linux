@@ -1,0 +1,204 @@
+#include "xlat.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+// Operand field bits are specified by the tests, independently of xl_decode.
+enum { D=1, N=2, M=4, A=8, PAGE=4096, DATA=PAGE*3, POOL=PAGE*10 };
+static const struct Case {
+    int cls;
+    uint32_t word, imm;
+    unsigned regs, gprs, bytes;
+    int off, index;
+} cases[] = {
+#define G(c,w,r)       { XL_##c, w, 0, r, r, 0, 0, 0 }
+#define A(c,w,r,i)     { XL_##c, w, i, r, r, 0, 0, 0 }
+#define V(c,w,r,g)     { XL_##c, w, 0, r, g, 0, 0, 0 }
+#define T(c,w,r,g,s,o,i) { XL_##c, w, 0, r, g, s, o, i }
+#include "t1-cases.inc"
+#undef G
+#undef A
+#undef V
+#undef T
+};
+extern const uint8_t t1_native_begin[], t1_native_word[], t1_native_end[];
+static uint64_t rng = 0x4317848f27d76302;
+static uint64_t random64(void) {
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    return rng ^= rng << 17;
+}
+static void *pages(size_t size, int shared) {
+    void *p = mmap(NULL, size, PROT_READ|PROT_WRITE,
+                   MAP_ANON | (shared ? MAP_SHARED : MAP_PRIVATE), -1, 0);
+    assert(p != MAP_FAILED);
+    return p;
+}
+
+// Frames 0..3 and 8..9 are reserved for tables; code and data use 4..7.
+static unsigned next_table = 1;
+static uint64_t *table(uint8_t *pool, uint64_t *entry) {
+    if (!*entry) {
+        if (next_table == 4) next_table = 8;
+        assert(next_table < 10);
+        *entry = (uintptr_t)(pool + PAGE * next_table++);
+    }
+    return (void *)(uintptr_t)*entry;
+}
+static void map(uint8_t *pool, unsigned frame, uint64_t va, unsigned perm) {
+    assert(va < (UINT64_C(1) << 39));
+    uint64_t *root = (void *)pool;
+    uint64_t *l1 = table(pool, &root[(va >> 30) & 511]);
+    uint64_t *l2 = table(pool, &l1[(va >> 21) & 511]);
+    l2[(va >> 12) & 511] = (uintptr_t)(pool + frame*PAGE) | perm;
+}
+static uint32_t variant(const struct Case *t) {
+    static const unsigned shifts[] = {0, 5, 16, 10};
+    uint32_t w = (t->word & ~t->imm) | ((uint32_t)random64() & t->imm);
+    for (unsigned i = 0, used = 0; i < 4; i++) {
+        if (!(t->regs & (1u << i))) continue;
+        unsigned r;
+        do { r = random64() % 32; }
+        while ((used & (1u << r)) || ((t->gprs >> i & 1) &&
+              (r == 18 || r >= 30 || (t->bytes && (r == 12 || r == 13)))));
+        used |= 1u << r;
+        w = (w & ~(31u << shifts[i])) | r << shifts[i];
+    }
+    return w;
+}
+static void setup(XlCpu *s, uint8_t *data, const struct Case *t, unsigned sample, uint64_t pc) {
+    memset(s,0,sizeof *s);
+    for (unsigned i = 0; i < 31; i++) s->x[i] = random64();
+    for (unsigned i = 0; i < sizeof s->v; i++) ((uint8_t *)s->v)[i] = random64();
+    s->nzcv = (random64() & 15) << 28;
+    s->fpcr = (random64() & 3) << 22; // rounding only; never enable traps
+    s->fpsr = random64() & 31;
+    s->sp = (uintptr_t)data + (sample & 1 ? PAGE-16 : PAGE+64);
+    s->x[12] = (uintptr_t)data + (sample & 1 ? PAGE - t->off - (t->bytes+1)/2 : PAGE+64);
+    if (t->cls == XL_ORDERED) s->x[12] &= ~(uint64_t)(t->bytes-1);
+    s->x[13] = (uint64_t)t->index;
+    s->pc = pc;
+}
+static void events(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint8_t *data) {
+    // LDAXR x14,[x12]; STLXR w15,x13,[x12]; SVC. Both result registers spill.
+    const uint32_t a[] = {0xc85ffd8e, 0xc80ffd8d, 0xd4000001};
+    const uint64_t old = 42, value = 43;
+    for (unsigned clear = 0; clear <= 1; clear++) {
+        memcpy(data, &old, 8);
+        code[0] = a[0];
+        code[1] = clear ? 0xd5033f5f : 0xd503201f;
+        code[2] = a[1];
+        code[3] = a[2];
+        xl_cache_flush(cache);
+        cpu->pc = pc;
+        cpu->x[12] = (uintptr_t)data;
+        cpu->x[13] = value;
+        assert(xl_run(cpu) == XL_SYSCALL && cpu->pc == pc + 16);
+        assert(cpu->x[14] == old && cpu->x[15] == clear);
+        uint64_t memory;
+        memcpy(&memory,data,8);
+        assert(memory == (clear ? old : value));
+    }
+    // A vector pair store crossing off the end of the mapped data must leave
+    // both first-page bytes and the pre-index base exactly as before the store.
+    code[0] = 0xd503201f;
+    code[1] = 0xad811181; // stp q1,q4,[x12,#32]!
+    code[2] = 0xd4000001;
+    memset(data + DATA - 16, 0xc5, 16);
+    xl_cache_flush(cache);
+    cpu->pc = pc;
+    uint64_t original = (uintptr_t)data + DATA - 48;
+    cpu->x[12] = original;
+    assert(xl_run(cpu) == XL_FAULT && cpu->pc == pc + 4);
+    assert(cpu->fault_addr == (uintptr_t)data + DATA && cpu->fault_access == XL_WRITE);
+    assert(cpu->x[12] == original);
+    for (unsigned i = 1; i <= 16; i++) assert(data[DATA-i] == 0xc5);
+
+    // Unknown encoding on the untaken side of a branch is not executed.
+    code[0] = 0xb4000040; // cbz x0, pc+8
+    code[1] = 0xffffffff;
+    code[2] = 0xd4200000;
+    xl_cache_flush(cache);
+    cpu->pc = pc;
+    cpu->x[0] = 0;
+    assert(xl_run(cpu) == XL_BRK && cpu->pc == pc + 8);
+    cpu->pc = pc;
+    cpu->x[0] = 1;
+    assert(xl_run(cpu) == XL_UNDEF && cpu->pc == pc + 4 && cpu->insn == code[1]);
+    puts("xlat events: exclusive success/CLREX, split-store precision, branch/BRK/UNDEF");
+}
+
+int main(void) {
+    size_t host_page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t native_len = (uintptr_t)t1_native_end - (uintptr_t)t1_native_begin;
+    assert(native_len < host_page);
+    uint8_t *native = pages(host_page,0);
+    uint8_t *pool = pages(POOL,1);
+    XlCpu *oracle = pages(sizeof *oracle,1), *guest = xl_cpu_new();
+    XlCache *cache = xl_cache_new(1u << 20);
+    assert(guest && cache);
+    uint8_t *data = pool + PAGE*5;
+    memcpy(native,t1_native_begin,native_len);
+    uint32_t *patch = (void *)(native + ((uintptr_t)t1_native_word - (uintptr_t)t1_native_begin));
+    // The PC-relative oracle uses the same numeric guest and host PC.
+    uint64_t pc = (uintptr_t)patch;
+    uint32_t *code = (void *)(pool + PAGE*4 + (pc & 4095));
+    map(pool,4,pc,XL_EXEC);
+    for (unsigned p = 0; p < 3; p++) map(pool,5+p,(uintptr_t)data+p*PAGE,XL_READ|XL_WRITE);
+    xl_cpu_set_pool(guest,pool,POOL);
+    xl_cpu_bind(guest,(const uint64_t *)pool,cache);
+    unsigned counts[XL_ILLEGAL+1] = {0};
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) for (unsigned j = 0; j < 8; j++) {
+        const struct Case *t = &cases[i];
+        uint32_t word = variant(t);
+        if (xl_classify(word) != t->cls) {
+            fprintf(stderr,"T1 fixture %zu: %08x class %d, want %d\n",i,word,xl_classify(word),t->cls);
+            return 1;
+        }
+        assert(!mprotect(native,host_page,PROT_READ|PROT_WRITE));
+        *patch = word;
+        __builtin___clear_cache((char *)native,(char *)native+native_len);
+        assert(!mprotect(native,host_page,PROT_READ|PROT_EXEC));
+        uint8_t pre[DATA], post[DATA];
+        for (size_t k = 0; k < DATA; k++) pre[k] = random64();
+        memcpy(data,pre,DATA);
+        setup(oracle,data,t,j,pc);
+        if ((word & ~31u) == 0xd51b4400) oracle->x[word & 31] &= 0x03c00000;
+        *guest = *oracle;
+        pid_t pid = fork();
+        assert(pid >= 0);
+        if (!pid) { ((void (*)(XlCpu *))(uintptr_t)native)(oracle); _exit(0); }
+        int status;
+        assert(waitpid(pid,&status,0) == pid);
+        if (status != 0) { fprintf(stderr,"T1 native fixture %zu word %08x wait=%x\n",i,word,status); return 1; }
+        memcpy(post,data,DATA);
+        memcpy(data,pre,DATA);
+        code[0] = word;
+        code[1] = 0xd4200000; // BRK before any other guest instruction can run
+        xl_cache_flush(cache);
+        enum XlExit reason = xl_run(guest);
+        if (reason != XL_BRK || guest->pc != pc+4 ||
+            memcmp(oracle->x,guest->x,sizeof guest->x) || oracle->sp != guest->sp ||
+            oracle->nzcv != guest->nzcv || oracle->fpcr != guest->fpcr || oracle->fpsr != guest->fpsr ||
+            memcmp(oracle->v,guest->v,sizeof guest->v) || memcmp(data,post,DATA)) {
+            fprintf(stderr,"T1 fixture %zu word %08x exit=%u pc=%llx fault=%llx\n",i,word,reason,
+                    (unsigned long long)guest->pc,(unsigned long long)guest->fault_addr);
+            return 1;
+        }
+        counts[t->cls]++;
+    }
+    static const char *const names[] = {NULL,"integer","FP","SIMD","memory","vector memory","PC-relative",
+        NULL,NULL,"ordered","system register","barrier","hint"};
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (names[i])
+        printf("T1 %-15s %u native comparisons\n",names[i],counts[i]);
+    events(guest,cache,code,pc,data);
+    xl_cpu_free(guest);
+    xl_cache_free(cache);
+    munmap(pool,POOL);
+    munmap(native,host_page);
+    munmap(oracle,sizeof *oracle);
+}

@@ -1,0 +1,91 @@
+#include "cpu.h"
+
+/* Build this file with -mgeneral-regs-only. No unresolved libc calls on the
+ * helper path: guest vector state is still resident in host registers. */
+static bool in_pool(const Cpu *cpu, uintptr_t frame) {
+    return frame && !(frame & 4095) && frame >= cpu->pool &&
+           cpu->pool_bytes >= PAGE_SIZE && frame - cpu->pool <= cpu->pool_bytes - PAGE_SIZE;
+}
+
+static uint64_t *pte(const Cpu *cpu, uint64_t va) {
+    if (!in_pool(cpu, (uintptr_t)cpu->root) || va >= VA_LIMIT) return NULL;
+    const uint64_t *l1 = (const void *)__atomic_load_n(cpu->root + ((va >> 30) & 511), __ATOMIC_ACQUIRE);
+    if (!in_pool(cpu, (uintptr_t)l1)) return NULL;
+    uint64_t *l2 = (void *)__atomic_load_n(l1 + ((va >> 21) & 511), __ATOMIC_ACQUIRE);
+    if (!in_pool(cpu, (uintptr_t)l2)) return NULL;
+    return l2 + ((va >> 12) & 511);
+}
+
+static uint8_t *fault(Cpu *cpu, uint64_t va, unsigned perm) {
+    cpu->guest.fault_addr = va;
+    cpu->guest.fault_access = perm;
+    return NULL;
+}
+
+static uint8_t *resolve(Cpu *cpu, uint64_t va, unsigned perm) {
+    uint64_t *slot = pte(cpu, va);
+    uint64_t entry = slot ? __atomic_load_n(slot, __ATOMIC_ACQUIRE) : 0;
+    uintptr_t frame = entry & PAGE_MASK;
+    if (!(entry & perm) || !in_pool(cpu, frame)) return fault(cpu, va, perm);
+    uint64_t page = va & PAGE_MASK;
+    unsigned i = ((va ^ (va >> TLB_BITS)) >> PAGE_BITS) & ((1u << TLB_BITS) - 1);
+    cpu->tlb[i] = (TlbEntry){page | (entry & 7), frame - page};
+    return (uint8_t *)(frame + (va & 4095));
+}
+
+uint8_t *xl_code_page(Cpu *cpu, uint64_t va, enum XlExit *reason) {
+    *reason = XL_FAULT;
+    if (va & 3) return fault(cpu, va, XL_EXEC);
+    uint64_t *slot = pte(cpu, va);
+    uint64_t entry = slot ? __atomic_load_n(slot, __ATOMIC_ACQUIRE) : 0;
+    uintptr_t frame = entry & PAGE_MASK;
+    if (!(entry & XL_EXEC) || !in_pool(cpu, frame)) return fault(cpu, va, XL_EXEC);
+    if (entry & XL_WRITE) {
+        *reason = XL_CODE_WRITABLE;
+        return fault(cpu, va, XL_EXEC);
+    }
+    /* 2a has one task per address space, with no concurrent PTE updates. */
+    if (!(entry & 8)) __atomic_store_n(slot, entry | 8, __ATOMIC_RELEASE);
+    return (uint8_t *)(frame + (va & 4095));
+}
+
+static void copy(uint8_t *dst, const uint8_t *src, unsigned len) {
+    /* Keep this byte loop out of clang's memcpy idiom recognition. */
+    for (unsigned i = 0; i < len; i++) ((volatile uint8_t *)dst)[i] = src[i];
+}
+
+/* Zero signals a fault. STXR returns status + 1; ordinary accesses return a
+ * translated pointer. The split-store commit cannot fail. */
+uint64_t xl_mmu_access(Cpu *cpu, uint64_t va, uint32_t op, uint64_t desired) {
+    if (!op) {
+        copy(cpu->split_lo, cpu->bounce, cpu->split_first);
+        copy(cpu->split_hi, cpu->bounce + cpu->split_first, cpu->split_bytes - cpu->split_first);
+        return 1;
+    }
+    unsigned bytes = op & 255, perm = (op >> 8) & 7;
+    if ((op & MM_ALIGNED) && (va & (bytes - 1))) {
+        fault(cpu, va, perm);
+        return 0;
+    }
+    uint8_t *lo = resolve(cpu, va, perm);
+    if (!lo) return 0;
+    if (op & MM_STXR) {
+        bool matches = cpu->mon_size == bytes && cpu->mon_addr == va;
+        cpu->mon_size = 0;
+        return matches ? 1 + xl_cas(lo, cpu->mon_value, desired, bytes) : 2;
+    }
+    unsigned first = PAGE_SIZE - (va & 4095);
+    if (bytes <= first) return (uintptr_t)lo;
+    uint8_t *hi = resolve(cpu, va + first, perm);
+    if (!hi) return 0;
+    if (perm == XL_READ) {
+        copy(cpu->bounce, lo, first);
+        copy(cpu->bounce + first, hi, bytes - first);
+    } else {
+        cpu->split_lo = lo;
+        cpu->split_hi = hi;
+        cpu->split_bytes = bytes;
+        cpu->split_first = first;
+    }
+    return (uintptr_t)cpu->bounce;
+}

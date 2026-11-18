@@ -1,0 +1,77 @@
+#ifndef XL_CPU_H
+#define XL_CPU_H
+
+/* Assembly offsets, checked against C below. */
+#define G_SP 248
+#define G_PC 256
+#define G_NZCV 264
+#define G_TPIDR 272
+#define G_FPCR 280
+#define G_FPSR 284
+#define G_V 288
+#define G_FAULT 800
+#define G_TLB 816
+#define G_IC 4912
+#define G_LEAVE 5936
+#define G_MMU 5944
+#define G_MON_ADDR 5952
+#define G_MON_VALUE 5960
+#define G_MON_SIZE 5968
+#define G_DESIRED 5976
+
+#ifndef __ASSEMBLER__
+#include "include/xlat.h"
+#include <stdatomic.h>
+#include <stdbool.h>
+
+enum { PAGE_BITS = 12, PAGE_SIZE = 4096, TLB_BITS = 8, IC_BITS = 6,
+       XL_DISPATCH = 8, XL_INDIRECT = 9 };
+#define PAGE_MASK (~UINT64_C(4095))
+#define VA_LIMIT (UINT64_C(1) << 39)
+typedef struct { uint64_t tag, addend; } TlbEntry;
+typedef struct { uint64_t tag; const void *code; } IcEntry;
+typedef struct {
+    XlCpu guest;
+    TlbEntry tlb[1 << TLB_BITS];
+    IcEntry ic[1 << IC_BITS];
+    void (*leave)(void), (*mmu)(void);
+    uint64_t mon_addr, mon_value, mon_size, desired;
+    _Atomic uint8_t poll;
+    const uint64_t *root;
+    XlCache *cache;
+    uint64_t generation;
+    uintptr_t pool;
+    size_t pool_bytes;
+    uint8_t *split_lo, *split_hi;
+    unsigned split_first, split_bytes;
+    _Alignas(16) uint8_t bounce[64];
+} Cpu;
+
+#define OFFSET(type, member, off) _Static_assert(offsetof(type, member) == off, #member)
+OFFSET(XlCpu, sp, G_SP);
+OFFSET(XlCpu, pc, G_PC);
+OFFSET(XlCpu, nzcv, G_NZCV);
+OFFSET(XlCpu, tpidr, G_TPIDR);
+OFFSET(XlCpu, fpcr, G_FPCR);
+OFFSET(XlCpu, fpsr, G_FPSR);
+OFFSET(XlCpu, v, G_V);
+OFFSET(XlCpu, fault_addr, G_FAULT);
+OFFSET(Cpu, tlb, G_TLB);
+OFFSET(Cpu, ic, G_IC);
+OFFSET(Cpu, leave, G_LEAVE);
+OFFSET(Cpu, mmu, G_MMU);
+OFFSET(Cpu, mon_addr, G_MON_ADDR);
+OFFSET(Cpu, mon_value, G_MON_VALUE);
+OFFSET(Cpu, mon_size, G_MON_SIZE);
+OFFSET(Cpu, desired, G_DESIRED);
+#undef OFFSET
+
+uint8_t *xl_code_page(Cpu *, uint64_t va, enum XlExit *reason);
+/* Slow path descriptor: length in bits 0..7, access in 8..10, flags below. */
+enum { MM_ALIGNED = 1 << 11, MM_STXR = 1 << 12 };
+uint64_t xl_mmu_access(Cpu *, uint64_t va, uint32_t op, uint64_t desired);
+unsigned xl_enter(Cpu *, const void *code);
+void xl_leave(void), xl_mmu(void);
+uint64_t xl_cas(uint8_t *host, uint64_t expected, uint64_t desired, unsigned bytes);
+#endif
+#endif

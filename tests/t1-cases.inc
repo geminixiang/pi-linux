@@ -1,0 +1,102 @@
+/* These templates are assembled A64 instructions. The masks describe only what
+   this generator may vary, independently of the translator's operand table. */
+G(INTEGER, 0x8b838441, D|N|M), // add x, x, x, asr #33
+G(INTEGER, 0x0b434441, D|N|M), // add w, w, w, lsr #17
+A(INTEGER, 0xb1059c41, D|N, 0x003ffc00), // adds x, x, #imm12
+G(INTEGER, 0xd10043ff, 0),     // sub sp, sp, #16
+G(INTEGER, 0x8b23cfe1, D|M),   // add x, sp, w, sxtw #3
+G(INTEGER, 0xb2089c41, D|N),   // orr x, x, #0xff00ff00ff00ff00
+A(INTEGER, 0x72b7dde1, D, 0x001fffe0), // movk w, #imm16, lsl #16
+A(INTEGER, 0x93c34441, D|N|M, 0x0000fc00), // extr x, x, x, #imm6
+G(INTEGER, 0x9365c441, D|N),   // sbfx x, x, #37, #13
+G(INTEGER, 0xb3742441, D|N),   // bfi x, x, #12, #10
+G(INTEGER, 0x2ae33041, D|N|M), // orn w, w, w, ror #12
+G(INTEGER, 0x9b031041, D|N|M|A), // madd x, x, x, x
+G(INTEGER, 0x9b039041, D|N|M|A), // msub x, x, x, x
+G(INTEGER, 0x9b231041, D|N|M|A), // smaddl x, w, w, x
+G(INTEGER, 0x9ba39041, D|N|M|A), // umsubl x, w, w, x
+G(INTEGER, 0x9bc37c41, D|N|M), // umulh x, x, x
+G(INTEGER, 0x9b437c41, D|N|M), // smulh x, x, x
+G(INTEGER, 0x9ac30c41, D|N|M), // sdiv x, x, x
+G(INTEGER, 0x1ac30841, D|N|M), // udiv w, w, w
+G(INTEGER, 0x9ac32c41, D|N|M), // rorv x, x, x
+A(INTEGER, 0xba43b048, N|M, 0xf00f), // ccmn x, x, #nzcv, cond
+A(INTEGER, 0x7a466845, N, 0x001ff00f), // ccmp w, #imm5, #nzcv, cond
+G(INTEGER, 0xba030041, D|N|M), // adcs x, x, x
+G(INTEGER, 0x5a030041, D|N|M), // sbc w, w, w
+A(INTEGER, 0xda83b441, D|N|M, 0xf000), // csneg x, x, x, cond
+G(INTEGER, 0xdac00c41, D|N),   // rev x, x
+G(INTEGER, 0x5ac01041, D|N),   // clz w, w
+G(INTEGER, 0xdac00041, D|N),   // rbit x, x
+
+T(MEM, 0x39002581, D, D, 1, 9, 0),     // strb w, [x12,#9]
+T(MEM, 0x79400d81, D, D, 2, 6, 0),     // ldrh w, [x12,#6]
+T(MEM, 0x39801581, D, D, 1, 5, 0),     // ldrsb x, [x12,#5]
+T(MEM, 0xf9400581, D, D, 8, 8, 0),     // ldr x, [x12,#8]
+T(MEM, 0xf85f8181, D, D, 8, -8, 0),    // ldur x, [x12,#-8]
+T(MEM, 0xb84047e1, D, D, 4, 0, 0),     // ldr w, [sp],#4
+T(MEM, 0xf8008d81, D, D, 8, 8, 0),     // str x, [x12,#8]!
+T(MEM, 0xf86d7981, D, D, 8, 16, 2),    // ldr x, [x12,x13,lsl #3]
+T(MEM, 0x78add981, D, D, 2, -4, -2),   // ldrsh x, [x12,w13,sxtw #1]
+T(MEM, 0xf85f0981, D, D, 8, -16, 0),   // ldtr x, [x12,#-16]
+T(MEM, 0x69418981, D|A, D|A, 8, 12, 0),// ldpsw x,x,[x12,#12]
+T(MEM, 0xa9c08981, D|A, D|A, 16, 8, 0),// ldp x,x,[x12,#8]!
+T(MEM, 0x28be0be1, D|A, D|A, 8, 0, 0), // stp w,w,[sp],#-16
+T(MEM, 0xa8010981, D|A, D|A, 16, 16, 0),// stnp x,x,[x12,#16]
+T(VECMEM, 0x3d000581, D, 0, 1, 1, 0),  // str b, [x12,#1]
+T(VECMEM, 0x7d000581, D, 0, 2, 2, 0),  // str h, [x12,#2]
+T(VECMEM, 0xbd4007e1, D, 0, 4, 4, 0),  // ldr s, [sp,#4]
+T(VECMEM, 0xfc6d7981, D, 0, 8, 16, 2), // ldr d, [x12,x13,lsl #3]
+T(VECMEM, 0x3cdfb181, D, 0, 16, -5, 0),// ldur q, [x12,#-5]
+T(VECMEM, 0x3cc10d81, D, 0, 16, 16, 0),// ldr q, [x12,#16]!
+T(VECMEM, 0x3c8107e1, D, 0, 16, 0, 0), // str q, [sp],#16
+T(VECMEM, 0xad7f0981, D|A, 0, 32, -32, 0),// ldp q,q,[x12,#-32]
+T(VECMEM, 0xad810be1, D|A, 0, 32, 32, 0), // stp q,q,[sp,#32]!
+T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
+T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
+T(ORDERED, 0x08dffd81, D, D, 1, 0, 0), // ldarb w,[x12]
+T(ORDERED, 0x489ffd81, D, D, 2, 0, 0), // stlrh w,[x12]
+A(PC_REL, 0x10000261, D, 0x60ffffe0), // adr x, .+imm21
+A(PC_REL, 0x90000001, D, 0x60ffffe0), // adrp x, .+imm21*4096
+
+V(FP, 0x1e222020, N|M, 0), // fcmp s, s
+V(FP, 0x1e62143b, N|M, 0), // fccmpe d,d,#11,ne
+V(FP, 0x1e23bc41, D|N|M, 0), // fcsel s,s,s,lt
+V(FP, 0x1f439041, D|N|M|A, 0), // fmsub d,d,d,d
+V(FP, 0x1e231841, D|N|M, 0), // fdiv s,s,s
+V(FP, 0x1e644041, D|N, 0), // frintn d,d
+V(FP, 0x1e21c041, D|N, 0), // fsqrt s,s
+V(FP, 0x9e660041, D|N, D), // fmov x,d
+V(FP, 0x9e670041, D|N, N), // fmov d,x
+V(FP, 0x9eae0041, D|N, D), // fmov x,v.d[1]
+V(FP, 0x9eaf0041, D|N, N), // fmov v.d[1],x
+V(FP, 0x9e58d041, D|N, D), // fcvtzs x,d,#12
+V(FP, 0x9e43cc41, D|N, N), // ucvtf d,x,#13
+V(FP, 0x1e2a1001, D, 0),   // fmov s,#0.25
+V(SIMD, 0x4e080c41, D|N, N), // dup v.2d,x
+V(SIMD, 0x4e141c41, D|N, N), // ins v.s[2],w
+V(SIMD, 0x4e183c41, D|N, D), // umov x,v.d[1]
+V(SIMD, 0x0e1d3c41, D|N, D), // umov w,v.b[14]
+V(SIMD, 0x6e0e7441, D|N, 0), // ins v.h[3],v.h[7]
+V(SIMD, 0x4ee38441, D|N|M, 0), // add v.2d,v.2d,v.2d
+V(SIMD, 0x6ee31c41, D|N|M, 0), // bif v.16b,v.16b,v.16b
+V(SIMD, 0x4e205841, D|N, 0), // cnt v.16b,v.16b
+V(SIMD, 0x4e31b841, D|N, 0), // addv b,v.16b
+V(SIMD, 0x6f390441, D|N, 0), // ushr v.4s,v.4s,#7
+V(SIMD, 0x5f655441, D|N, 0), // shl d,d,#37
+V(SIMD, 0x0f13a441, D|N, 0), // sshll v.4s,v.4h,#3
+V(SIMD, 0x4f0525a1, D, 0), // movi v.4s,#0xad,lsl #8
+V(SIMD, 0x4e030041, D|N|M, 0), // tbl v.16b,{v.16b},v.16b
+V(SIMD, 0x4e9e1bff, D|N|M, 0), // uzp1 v.4s,v.4s,v.4s
+
+G(SYSTEM, 0xd53b4201, D), // mrs x,nzcv
+G(SYSTEM, 0xd51b4201, D), // msr nzcv,x
+G(SYSTEM, 0xd53b4401, D), // mrs x,fpcr
+G(SYSTEM, 0xd51b4401, D), // msr fpcr,x
+G(SYSTEM, 0xd53b4421, D), // mrs x,fpsr
+G(SYSTEM, 0xd51b4421, D), // msr fpsr,x
+G(BARRIER, 0xd5033bbf, 0), // dmb ish
+G(BARRIER, 0xd5033b9f, 0), // dsb ish
+G(BARRIER, 0xd5033fdf, 0), // isb
+G(HINT, 0xd503201f, 0), // nop
+G(HINT, 0xd503203f, 0), // yield

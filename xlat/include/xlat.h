@@ -4,7 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef struct XlCpu XlCpu;
+typedef struct XlCpu {
+    uint64_t x[31], sp, pc, nzcv, tpidr;
+    uint32_t fpcr, fpsr;
+    _Alignas(16) uint8_t v[32][16];
+    uint64_t fault_addr;
+    uint32_t fault_access, insn;
+} XlCpu; /* public prefix; always allocated by xl_cpu_new */
 typedef struct XlCache XlCache;
 
 enum XlClass {
@@ -17,6 +23,9 @@ int xl_classify(uint32_t word);
 enum XlExit { XL_SYSCALL, XL_FAULT, XL_UNDEF, XL_BRK, XL_POLL,
               XL_CODE_WRITABLE, XL_CACHE_FULL, XL_HOST_ERROR };
 enum XlAccess { XL_READ = 1, XL_WRITE = 2, XL_EXEC = 4 };
+XlCpu *xl_cpu_new(void);
+void xl_cpu_free(XlCpu *);
+void xl_cpu_set_pool(XlCpu *, const void *base, size_t bytes);
 XlCache *xl_cache_new(size_t max_bytes);
 void xl_cache_flush(XlCache *);
 void xl_cache_free(XlCache *);
@@ -25,8 +34,11 @@ enum XlExit xl_run(XlCpu *);
 void xl_tlb_flush(XlCpu *);
 void xl_tlb_flush_range(XlCpu *, uint64_t start, uint64_t len);
 void xl_kick(XlCpu *);
+/* {sizeof(XlCpu), alignof(XlCpu), offsets of x,sp,pc,nzcv,tpidr,fpcr,fpsr,v,
+    fault_addr,fault_access,insn}, in that order. */
 int xl_abi_check(const uint32_t *offsets, size_t n);
 void xl_cache_stats(const XlCache *, uint64_t out[2]);
+void xl_cache_set_regprof(XlCache *, int enable);
 void xl_regprof(const XlCache *, uint64_t out[32]);
 
 #endif

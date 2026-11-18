@@ -30,8 +30,9 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
-check: check-local build/decode-check
+check: check-local build/decode-check build/t1-mac
 	./build/decode-check
+	./build/t1-mac
 
 build/decode-check: tests/decode.c xlat/decode.c xlat/decode.h xlat/fp-leaves.inc xlat/include/xlat.h | build
 	$(CC) -O2 -std=c11 $(WARN) -Ixlat/include tests/decode.c xlat/decode.c -o $@
@@ -39,7 +40,30 @@ build/decode-check: tests/decode.c xlat/decode.c xlat/decode.h xlat/fp-leaves.in
 check-local: build/probe-mac $(EDGES)
 	bash tests/check.sh ./build/probe-mac
 
-build:
+XLAT_SRC := cache decode emit mem mmu entry
+XLAT_DEPS := $(wildcard xlat/*.h xlat/include/*.h xlat/*.inc)
+XLAT_FLAGS := -O2 -std=c11 $(WARN) -Ixlat/include
+MAC_CC := $(CC) -arch arm64 -D_DARWIN_C_SOURCE
+ANDROID_CC := $(CLANG) --target=aarch64-linux-android26 -D_GNU_SOURCE
+
+build/mac/%.o: xlat/%.c $(XLAT_DEPS) | build/mac
+	$(MAC_CC) $(XLAT_FLAGS) $(if $(filter mmu,$*),-mgeneral-regs-only) -c $< -o $@
+build/android/%.o: xlat/%.c $(XLAT_DEPS) | build/android
+	$(ANDROID_CC) $(XLAT_FLAGS) $(if $(filter mmu,$*),-mgeneral-regs-only) -c $< -o $@
+build/mac/entry.o: xlat/entry.S $(XLAT_DEPS) | build/mac
+	$(MAC_CC) -c $< -o $@
+build/android/entry.o: xlat/entry.S $(XLAT_DEPS) | build/android
+	$(ANDROID_CC) -c $< -o $@
+build/mac/libxlat.a: $(XLAT_SRC:%=build/mac/%.o)
+	$(AR) rcs $@ $^
+build/android/libxlat.a: $(XLAT_SRC:%=build/android/%.o)
+	$(TOOLCHAIN)/llvm-ar rcs $@ $^
+build/t1-mac: tests/t1.c tests/t1-native.S tests/t1-cases.inc build/mac/libxlat.a
+	$(MAC_CC) $(XLAT_FLAGS) $(filter-out %.inc,$^) -o $@
+build/t1-android: tests/t1.c tests/t1-native.S tests/t1-cases.inc build/android/libxlat.a
+	$(ANDROID_CC) $(XLAT_FLAGS) $(filter-out %.inc,$^) -o $@
+
+build build/mac build/android:
 	mkdir -p $@
 
 clean:
