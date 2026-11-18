@@ -149,10 +149,21 @@ static void branch(Gen *g) {
     if (delta <= 0) poll(g);
     uint32_t bw = w;
     if (w >> 24 != 0x54) bw = (w & ~31u) | read_gpr(g, w & 31, T, false);
+    uint64_t target = pc + (int64_t)delta * 4;
+    const Block *b = block_slot(g->jit, target);
     Pos taken = emit(g, bw);
-    direct(g, pc + 4);
-    patch(g->jit, taken, g->jit->end, 5, width);
-    direct(g, pc + (int64_t)delta * 4);
+    // Backward hot edges (including self-loops) usually already have code.
+    // Link the condition itself if its signed immediate reaches that block.
+    int32_t distance = (int32_t)b->code_plus1 - 1 - (int32_t)taken;
+    int32_t reach = 1 << (width - 1);
+    if (b->code_plus1 && distance >= -reach && distance < reach) {
+        patch(g->jit, taken, b->code_plus1 - 1, 5, width);
+        direct(g, pc + 4);
+    } else {
+        direct(g, pc + 4);
+        patch(g->jit, taken, g->jit->end, 5, width);
+        direct(g, target);
+    }
 }
 
 static void system_reg(Gen *g) {
