@@ -1,8 +1,8 @@
 # Probe 1：Galaxy S24 實測
 
-Stage 4 的 geometric mean 是 **2.613× native**，落在規格的 **≤ 3×，照計畫繼續**
+Stage 4 第一次量到 **2.613× native**，兩個後續優化做完是 **1.799×**，都落在規格的 **≤ 3×，照計畫繼續**
 
-`copy` 還是慢了 **15.69×**，這個是下一個要處理的問題，不是被 geometric mean 平均掉就算了
+`copy` 從 **15.69×** 降到 **5.07×**，還是這組最慢的 workload
 
 ## 設定
 
@@ -44,10 +44,36 @@ Stage 4 的 geometric mean 是 **2.613× native**，落在規格的 **≤ 3×，
 | hash | 14 | 99.9998% | 672,137,864 | 14 | 14 | 14 |
 | qsort | 42 | 99.9383% | 617,458,585 | 11,203,004 | 11,203,004 | 42 |
 
-## 下一步
+## 第一次實測看到的問題
 
-- **先改 TLB index，再單獨量一次。** `llvm-nm` 顯示 `copy` 的 `src` / `dst` 剛好差 `0x400000`（1024 pages），256-entry direct map 用低 8 位 page number，對應的頁會打在同一格。`copy` 實測有約 15.1 億次 miss。我會先把較高的 page bits XOR 進 index，不改 guest ELF，比對 hit rate、`copy` 時間和其他 workloads 有沒有退步
-- **`arith` 看 spill。** Chaining 把 3.5 億次 exits 降到 10，最小時間卻還是 2.96×。guest disassembly 的熱迴圈用到 x15–x17，這三個在目前的 register mapping 都要 spill，先換 mapping 做 A/B 比直接改 memory model 有用
+- **先改 TLB index，再單獨量一次。** `llvm-nm` 顯示 `copy` 的 `src` / `dst` 剛好差 `0x400000`（1024 pages），256-entry direct map 用低 8 位 page number，對應的頁會打在同一格。`copy` 實測有約 15.1 億次 miss。後面用同一份 guest ELF 驗證 index 改動
+- **`arith` 看 spill。** Chaining 把 3.5 億次 exits 降到 10，最小時間卻還是 2.96×。guest disassembly 的熱迴圈用到 x15–x17，這三個在原本的 register mapping 都要 spill，所以第二步單獨換 mapping
 - **Indirect cache 消掉 exits，不等於整體有明顯加速。** `qsort` 的 indirect exits 從 11,202,969 掉到 7，min 是 2.16 → 2.06 s；`copy` 的 min 反而從 13.40 到 13.96 s。樣本範圍有重疊，不能把這個差異判成 cache 本身的回歸
 
 一開始校準時 `sieve`、`copy`、`qsort` 的 native 時間偏短，調了 rounds 才正式量。最早的一輪 preflight 因 stack pointer 算式修正後 binary 變了而中止，沒有混進這份結果。正式的 `arith` 第一輪也有明顯離群值，原始 log 有保留，表格照規格取 min，沒有剔除樣本
+
+## 兩個優化分開量：Stage 4
+
+2026-11-18，在同一台 S24 用 `scripts/run-s24.sh --stage4-only` 跑兩次，NDK 和 build flags 同上
+先量 [TLB index XOR](probe-s24-tlb-xor.txt)（`e4f4695`），再加上 [register remapping](probe-s24-hot-regs.txt)（`7e5aa49`）重跑六個 benchmarks
+每次都重測 native 和 stage 4，各跑 5 次取 min。每次 preflight、timing 和 `--stats` 的 checksum 都跟 native 一致，六個 benchmark 的 checksum 也跟第一次實測一樣
+
+每格依序是 `native min (s) / stage 4 min (s) / ratio`，ratio 用該次的 native min 算
+
+| Benchmark | 原始 Stage 4 | + TLB index XOR | + Register remapping |
+| --- | ---: | ---: | ---: |
+| arith | 1.08 / 3.20 / 2.96× | 1.15 / 3.66 / 3.18× | 1.08 / 1.09 / 1.01× |
+| sieve | 0.55 / 1.37 / 2.49× | 0.87 / 2.37 / 2.72× | 0.50 / 1.16 / 2.32× |
+| copy | 0.89 / 13.96 / 15.69× | 0.88 / 4.53 / 5.15× | 0.67 / 3.40 / 5.07× |
+| chase | 1.36 / 1.79 / 1.32× | 1.36 / 1.79 / 1.32× | 1.28 / 1.66 / 1.30× |
+| hash | 0.81 / 0.83 / 1.02× | 0.82 / 0.82 / 1.00× | 0.70 / 0.72 / 1.03× |
+| qsort | 1.01 / 2.06 / 2.04× | 0.83 / 1.77 / 2.13× | 0.79 / 1.69 / 2.14× |
+| Geometric mean | 2.613× | 2.237× | **1.799×** |
+
+- TLB index XOR 把 `copy` 的 hit rate 從 **48.5491% 拉到 99.9330%**，miss 從 1,510,605,942 降到 1,967,924。其他五個 workload 的 hit rate 變動不到 0.002 個百分點
+- 把 guest x15–x17 放到 host x25–x27 之後，`arith` 從 **3.18× 降到 1.01×**。這步的六筆 stats 都跟只改 TLB 時一樣，block、exit、TLB hit / miss 數都沒變
+- 有幾格 ratio 上升，像只改 TLB 時的 `arith` / `sieve`，以及兩步都做完的 `qsort`。不同批的 native min 也有變動（像 `sieve` 是 0.55 / 0.87 / 0.50 s），不能把所有時間差都歸因到單一改動
+
+`make check-local` 四個 stages 都通過，包含 4 MiB 間隔的 TLB collision fixture、remap 前後受影響的 registers、跨頁 MMU helper 和 dispatcher round trip
+
+Probe 1 到這裡結束，沒有開始 kernel 或 loader 工作
