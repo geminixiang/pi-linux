@@ -37,6 +37,9 @@ void xl_kick(XlCpu *);
 /* {sizeof(XlCpu), alignof(XlCpu), offsets of x,sp,pc,nzcv,tpidr,fpcr,fpsr,v,
     fault_addr,fault_access,insn}, in that order. */
 int xl_abi_check(const uint32_t *offsets, size_t n);
+/* Save/reuse code only while no CPU is executing this cache. */
+int xl_cache_snapshot(XlCpu *);
+int xl_cache_reuse(XlCpu *);
 void xl_cache_stats(const XlCache *, uint64_t out[2]);
 /* Only before translation. Disabling is for single-task benchmarks. */
 void xl_cache_set_poll(XlCache *, int enable);

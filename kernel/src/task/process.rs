@@ -63,7 +63,7 @@ impl Instance {
         std::thread::Builder::new().stack_size(512 * 1024)
             .spawn(move || inst.run_task(child)).map_err(|_| EAGAIN)?;
         let syscalls = task.syscalls.fork(&mut k.files);
-        let child_task = Task { image, syscalls, state };
+        let child_task = Task { image, syscalls, state, execed: false };
         child_task.bind(self.regprof, regs);
         k.procs.insert(child, Process::new(pid, child_task, k.procs[&pid].signals.fork()));
         k.next_pid = next;
@@ -85,25 +85,30 @@ impl Instance {
         task.syscalls.close_on_exec(&mut k.files);
         task.syscalls.clear_child_tid = 0;
         k.procs.get_mut(&pid).unwrap().signals.exec();
-        task.flush(Change { flush_tlb: false, flush_code: true });
+        let reuse = k.idle_cache.as_ref().is_some_and(|(path, _)| *path == task.image.path);
+        if reuse {
+            k.account(&task.state.cache, self.regprof);
+            task.state.cache = k.idle_cache.take().unwrap().1;
+        } else {
+            task.flush(Change { flush_tlb: false, flush_code: true });
+        }
         task.bind(self.regprof, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        if reuse { unsafe { xl::xl_cache_reuse(task.state.cpu.as_ptr()); } }
+        task.execed = true;
         drop(prior);
         self.wake.notify_all();
         Ok(())
     }
 
     pub(super) fn finish(&self, k: &mut Kernel, pid: u32, mut task: Task, status: i32) {
-        let cache = task.state.cache.as_ptr();
-        let mut stats = [0u64; 2];
-        let mut regs = [0u64; 32];
-        unsafe {
-            xl::xl_cache_stats(cache, stats.as_mut_ptr());
-            if self.regprof { xl::xl_regprof(cache, regs.as_mut_ptr()); }
-        }
-        for (total, n) in k.stats.iter_mut().zip(stats) { *total += n; }
-        for (total, n) in k.regprof.iter_mut().zip(regs) { *total += n; }
+        k.account(&task.state.cache, self.regprof);
         task.syscalls.close_all(&mut k.files);
-        drop(task);
+        if task.execed && !k.stopping && unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) } != 0 {
+            let Task { image, state, .. } = task;
+            k.idle_cache = Some((image.path, state.into_cache()));
+        } else {
+            drop(task);
+        }
         k.procs.retain(|_, p| {
             if p.ppid != pid { return true; }
             p.ppid = 0;
@@ -126,6 +131,17 @@ impl Instance {
 }
 
 impl Kernel {
+    fn account(&mut self, cache: &xl::CacheOwner, profile: bool) {
+        let mut stats = [0; 2];
+        unsafe { xl::xl_cache_stats(cache.as_ptr(), stats.as_mut_ptr()); }
+        for (total, n) in self.stats.iter_mut().zip(stats) { *total += n; }
+        if profile {
+            let mut regs = [0; 32];
+            unsafe { xl::xl_regprof(cache.as_ptr(), regs.as_mut_ptr()); }
+            for (total, n) in self.regprof.iter_mut().zip(regs) { *total += n; }
+        }
+    }
+
     fn wait4(&mut self, pid: u32, mm: &mut Mm, [selector, status, flags, usage, ..]: [u64; 6]) -> Call {
         let selector = selector as i32;
         const WNOHANG: u32 = 1;

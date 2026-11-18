@@ -86,11 +86,57 @@ void xl_cache_stats(const XlCache *cache, uint64_t out[2]) {
 void xl_cache_flush(XlCache *cache) {
     collect(cache, cache->regs);
     cache->generation++;
+    cache->nsaved = 0;
     cache->end = cache->nslots = cache->nlinks = 0;
     memset(cache->blocks, 0, sizeof(cache->blocks));
 }
 void xl_cache_free(XlCache *cache) {
-    if (cache) { munmap(cache->code, cache->map_bytes); free(cache); }
+    if (cache) { free(cache->snapshot); munmap(cache->code, cache->map_bytes); free(cache); }
+}
+
+int xl_cache_snapshot(XlCpu *guest) {
+    Cpu *cpu = (Cpu *)guest;
+    XlCache *cache = cpu->cache;
+    if (cache->profile || cache->failed || !cache->end) return 0;
+    if (!cache->snapshot) {
+        cache->snapshot = malloc(REUSE_PAGES * sizeof(*cache->snapshot));
+        if (!cache->snapshot) return 0;
+    }
+    cache->nsaved = 0;
+    for (unsigned i = 0; i < BLOCKS; i++) {
+        const Block *block = &cache->blocks[i];
+        if (!block->code_plus1) continue;
+        uint64_t va = block->pc & PAGE_MASK;
+        unsigned j = 0;
+        while (j < cache->nsaved && cache->snapshot[j].va != va) j++;
+        if (j < cache->nsaved) continue;
+        enum XlExit reason;
+        const uint8_t *page = xl_code_page(cpu, va, &reason);
+        if (!page || j == REUSE_PAGES) return 0;
+        cache->snapshot[j].va = va;
+        memcpy(cache->snapshot[j].bytes, page, PAGE_SIZE);
+        cache->nsaved++;
+    }
+    return cache->nsaved != 0;
+}
+
+int xl_cache_reuse(XlCpu *guest) {
+    Cpu *cpu = (Cpu *)guest;
+    XlCache *cache = cpu->cache;
+    // The caller bound an entirely fresh mm and CPU state. Validating each
+    // page also reinstates CODE protection for every chained block, not just
+    // the entry block. Never keep generated code if any backing bytes differ.
+    bool reuse = cache->nsaved != 0;
+    for (unsigned i = 0; reuse && i < cache->nsaved; i++) {
+        const SavedPage *saved = &cache->snapshot[i];
+        enum XlExit reason;
+        const uint8_t *page = xl_code_page(cpu, saved->va, &reason);
+        reuse = page && !memcmp(page, saved->bytes, PAGE_SIZE);
+    }
+    if (!reuse) xl_cache_flush(cache);
+    cache->nsaved = 0;
+    cache->nblocks = cache->nbytes = 0;
+    return reuse;
 }
 
 Block *block_slot(XlCache *cache, uint64_t pc) {

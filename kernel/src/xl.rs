@@ -44,6 +44,8 @@ unsafe extern "C" {
     pub fn xl_clear_exclusive(cpu: *mut Cpu);
     fn xl_abi_check(offsets: *const u32, count: usize) -> c_int;
     pub fn xl_cache_set_regprof(cache: *mut Cache, enable: c_int);
+    pub fn xl_cache_snapshot(cpu: *mut Cpu) -> c_int;
+    pub fn xl_cache_reuse(cpu: *mut Cpu) -> c_int;
     pub fn xl_cache_stats(cache: *const Cache, out: *mut u64);
     pub fn xl_regprof(cache: *const Cache, out: *mut u64);
     pub fn xl_classify(word: u32) -> c_int;
@@ -51,13 +53,29 @@ unsafe extern "C" {
 
 pub(crate) struct State {
     pub cpu: NonNull<Cpu>,
-    pub cache: NonNull<Cache>,
+    pub cache: CacheOwner,
+}
+
+pub(crate) struct CacheOwner(NonNull<Cache>);
+// Owning, non-shared arena; it only moves between tasks after their lease ends.
+unsafe impl Send for CacheOwner {}
+impl CacheOwner {
+    pub fn as_ptr(&self) -> *mut Cache { self.0.as_ptr() }
+}
+impl Drop for CacheOwner {
+    fn drop(&mut self) { unsafe { xl_cache_free(self.as_ptr()); } }
 }
 // The allocations have a single owner and no C thread affinity. A Task
 // transfers ownership once to its worker; concurrent kicks are atomic in C.
 unsafe impl Send for State {}
 
 impl State {
+    pub fn into_cache(self) -> CacheOwner {
+        let state = std::mem::ManuallyDrop::new(self);
+        // No run lease remains; destroy CPU before moving out the arena.
+        unsafe { xl_cpu_free(state.cpu.as_ptr()); std::ptr::read(&state.cache) }
+    }
+
     pub fn new() -> Result<Self, i32> {
         use crate::abi::{EINVAL, ENOMEM};
         let offsets = [size_of::<Cpu>(), align_of::<Cpu>(), offset_of!(Cpu, x),
@@ -73,12 +91,12 @@ impl State {
                 xl_cpu_free(cpu.as_ptr());
                 return Err(ENOMEM);
             };
-            Ok(Self { cpu, cache })
+            Ok(Self { cpu, cache: CacheOwner(cache) })
         }
     }
 }
 impl Drop for State {
     fn drop(&mut self) {
-        unsafe { xl_cpu_free(self.cpu.as_ptr()); xl_cache_free(self.cache.as_ptr()); }
+        unsafe { xl_cpu_free(self.cpu.as_ptr()); }
     }
 }

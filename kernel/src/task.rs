@@ -32,6 +32,7 @@ struct Task {
     image: loader::Image,
     syscalls: Syscalls,
     state: xl::State,
+    execed: bool,
 }
 
 // Only used by Process::running while the kernel lock is held. The Task
@@ -68,6 +69,7 @@ struct Kernel {
     log: Vec<u8>,
     stats: [u64; 2],
     regprof: [u64; 32],
+    idle_cache: Option<(Vec<u8>, xl::CacheOwner)>,
 }
 
 struct Instance {
@@ -107,11 +109,11 @@ pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i
     signal::map_trampoline(&mut image.mm)?;
     let state = xl::State::new()?;
     let (syscalls, files) = Syscalls::new()?;
-    let task = Task { image, syscalls, state };
+    let task = Task { image, syscalls, state, execed: false };
     task.bind(opts.regprof, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
     let inst = Arc::new(Instance {
         k: Mutex::new(Kernel { fs, files, procs: BTreeMap::from([(ROOT, Process::new(0, task, Signals::default()))]),
-            next_pid: ROOT + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32] }),
+            next_pid: ROOT + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], idle_cache: None }),
         wake: Condvar::new(), interpreter: opts.interpreter.map(<[u8]>::to_vec), trace: opts.trace, regprof: opts.regprof,
     });
     if opts.trace { eprintln!("[1] execve({:?}, ...) = 0", String::from_utf8_lossy(path)); }

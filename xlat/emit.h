@@ -14,7 +14,11 @@ typedef struct {
     bool used;
 } Block;
 typedef struct { Pos site; unsigned next; } Link;
+enum { REUSE_PAGES = 64 };
+typedef struct { uint64_t va; uint8_t bytes[PAGE_SIZE]; } SavedPage;
 struct XlCache {
+    SavedPage *snapshot;
+    unsigned nsaved;
     uint32_t *code;
     size_t map_bytes;
     uint64_t generation, nblocks, nbytes, regs[32];

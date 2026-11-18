@@ -174,6 +174,27 @@ static void safe_points(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc,
     puts("xlat safe points: direct loop and indirect loop preserve PC and NZCV");
 }
 
+static void cache_reuse(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc) {
+    xl_cache_flush(cache);
+    code[0] = 0xd2800020; // mov x0, #1
+    code[1] = 0xd4000001;
+    cpu->pc = pc;
+    assert(xl_run(cpu) == XL_SYSCALL && cpu->x[0] == 1);
+    assert(xl_cache_snapshot(cpu));
+    assert(xl_cache_reuse(cpu));
+    cpu->pc = pc;
+    assert(xl_run(cpu) == XL_SYSCALL && cpu->x[0] == 1);
+    uint64_t stats[2];
+    xl_cache_stats(cache, stats);
+    assert(stats[0] == 0 && stats[1] == 0);
+    assert(xl_cache_snapshot(cpu));
+    code[0] = 0xd2800040; // a different executable at the same guest address
+    assert(!xl_cache_reuse(cpu));
+    cpu->pc = pc;
+    assert(xl_run(cpu) == XL_SYSCALL && cpu->x[0] == 2);
+    puts("xlat exec reuse: identical code hits, changed bytes invalidate");
+}
+
 int main(void) {
     size_t host_page = (size_t)sysconf(_SC_PAGESIZE);
     size_t native_len = (uintptr_t)t1_native_end - (uintptr_t)t1_native_begin;
@@ -242,6 +263,7 @@ int main(void) {
         printf("T1 %-15s %u native comparisons\n",names[i],counts[i]);
     events(guest,cache,code,pc,data);
     safe_points(guest,cache,code,pc,data);
+    cache_reuse(guest,cache,code,pc);
     xl_cpu_free(guest);
     xl_cache_free(cache);
     munmap(pool,POOL);
