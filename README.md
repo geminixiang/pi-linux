@@ -4,7 +4,7 @@
 
 Probe 1 在 S24 上是 1.799× native（[規格](docs/probe.md)、[build 和測試](probe/README.md)、[結果](docs/probe-results.md)）。
 
-Step 2a 先跑 `busybox ls /`，還沒有 shell pipeline 或 App integration。看 [設計](docs/design.md)、[結果](docs/step2a-results.md) 和 [設計差異](docs/design-notes.md)。
+Step 2a 跑 `busybox ls /`，step 2b 跑 `busybox sh -c 'echo hi | cat'`，還沒有 App integration。看 [設計](docs/design.md)、[2a 結果](docs/step2a-results.md)、[2b 結果](docs/step2b-results.md) 和 [設計差異](docs/design-notes.md)。
 
 ```sh
 make check
