@@ -2,6 +2,14 @@
 
 在手機 App 自己的程序裡跑真的 Linux（busybox、apk、Python、git、curl），給 pi mobile 的 Bot 用。pi 只透過跑指令、讀寫檔案的介面使用它。
 
-現在只做第一步：驗證速度（[規格](docs/probe.md)、[build 和測試](probe/README.md)、[S24 實測](docs/probe-results.md)）。最後是 1.799× native，達到繼續的門檻。
+Probe 1 在 S24 上是 1.799× native（[規格](docs/probe.md)、[build 和測試](probe/README.md)、[結果](docs/probe-results.md)）。
+
+Step 2a 先跑 `busybox ls /`，還沒有 shell pipeline 或 App integration。看 [設計](docs/design.md)、[結果](docs/step2a-results.md) 和 [設計差異](docs/design-notes.md)。
+
+```sh
+make check
+build/pilinux-mac run --root /path/to/alpine-rootfs --log build/guest.log /bin/busybox ls /
+build/pilinux-mac census /path/to/alpine-rootfs/bin/busybox /path/to/alpine-rootfs/lib/ld-musl-aarch64.so.1
+```
 
 授權：MIT。乾淨室：不讀、不抄 Appine、iSH、QEMU 等模擬器或轉譯器的原始碼（規則見 docs/probe.md 最後一節）。
