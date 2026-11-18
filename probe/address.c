@@ -46,7 +46,9 @@ const void *guest_page(Cpu *cpu, uint64_t address, unsigned perms) {
 
 static unsigned char *resolve(Cpu *cpu, uint64_t address, unsigned perm) {
     uint64_t page = address & PAGE_MASK;
-    TlbEntry *entry = &cpu->tlb[(address >> PAGE_BITS) & ((1 << TLB_BITS) - 1)];
+    // Fold in the next group of VPN bits; mirror the JIT in memory().
+    uint64_t mixed = address ^ (address >> TLB_BITS);
+    TlbEntry *entry = &cpu->tlb[(mixed >> PAGE_BITS) & ((1 << TLB_BITS) - 1)];
     if ((entry->tag & PAGE_MASK) == page && (entry->tag & perm)) {
         if (cpu->stats) cpu->hits++;
     } else {

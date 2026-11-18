@@ -25,7 +25,7 @@ Host x18 不碰，留給 Android
 
 ## 記憶體和 branch
 
-- Guest page 大小是 4 KiB；連續且權限、host addend 相同的 page 共用一筆 page table record。256-entry direct-mapped TLB 的 tag 含 virtual page 和權限。跨頁的 scalar / pair access 走 bounce buffer，寫入前先檢查兩頁
+- Guest page 大小是 4 KiB；連續且權限、host addend 相同的 page 共用一筆 page table record。256-entry direct-mapped TLB 用 VPN 的低 8 位 XOR 接下來 8 位作 index，tag 含完整 virtual page 和權限。跨頁的 scalar / pair access 走 bounce buffer，寫入前先檢查兩頁
 - Code arena 在 dispatcher 裡切 RW / RX，不會同時 writable + executable。翻譯完 flush I-cache；direct branch 等 target 翻譯出來，再把原本跳 dispatcher 的 branch patch 成 host `B`
 - Stage 4 用 64-entry direct-mapped cache 記 indirect target；miss 還是回 dispatcher。`--stats` 額外記 TLB hit/miss 和 exits，不拿這個模式計時
 - 只支援 static ELF（沒有重疊的 4 KiB `PT_LOAD` pages、TLS 或 self-modifying code），以及寫 stdout / stderr 的 `write` 和 `exit_group`

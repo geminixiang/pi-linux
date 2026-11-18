@@ -14,5 +14,7 @@ for stage in 1 2 3 4; do
         esac
         [[ $out == "probe: $pattern"* ]] || { printf '%s\n' "$out" >&2; exit 1; }
     done
-    printf 'stage %s: stack, spills, cross-page load/store/write, indirect branches, permission faults and diagnostics passed\n' "$stage"
+    out=$("$probe" --stage="$stage" --stats build/edge-TLB_COLLISION 2>&1)
+    [[ $out == *' tlb_hits=2 tlb_misses=2 '* ]] || { printf 'stage %s: TLB conflict: %s\n' "$stage" "$out" >&2; exit 1; }
+    printf 'stage %s: stack, spills, cross-page access, branches, faults and TLB conflict passed\n' "$stage"
 done

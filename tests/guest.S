@@ -13,6 +13,19 @@ _start:
     str xzr, [x0, #-4] // second half is in a separate read-only mapping
 #elif defined(BAD_INSN)
     .inst 0xd53b4200    // MRS x0, NZCV (not part of the guest subset)
+#elif defined(TLB_COLLISION)
+    adrp x0, lo
+    adrp x1, far
+    mov w2, #13
+    mov w3, #29
+    strb w2, [x0]
+    strb w3, [x1]
+    ldrb w4, [x0]
+    ldrb w5, [x1]
+    cmp w2, w4
+    b.ne bad
+    cmp w3, w5
+    b.ne bad
 #else
     mov x16, sp
     tst x16, #15
@@ -89,10 +102,14 @@ text:
     .ascii "edge-ok\n"
 
     .section .lo,"aw",%nobits
-    .skip 4096
+lo: .skip 4096
     .section .hi,"aw",%nobits
 hi: .skip 4096
 hi_end:
     .section .ro,"a",%progbits
 ro: .word 0xd65f03c0
+#ifdef TLB_COLLISION
+    .section .far,"aw",%nobits
+far: .skip 4096
+#endif
     .section .note.GNU-stack,"",%progbits

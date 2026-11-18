@@ -23,7 +23,7 @@ build/probe-mac: $(PROBE_SRC) probe/cpu.h | build
 build/%: bench/%.c bench/common.h bench/start.S bench/checksum.c | build
 	$(CLANG) $(GUEST_FLAGS) bench/start.S bench/checksum.c $< -o $@
 
-EDGE_CASES := ok BAD_WRITE BAD_EXEC BAD_SPLIT BAD_INSN
+EDGE_CASES := ok BAD_WRITE BAD_EXEC BAD_SPLIT BAD_INSN TLB_COLLISION
 EDGES := $(EDGE_CASES:%=build/edge-%)
 
 build/edge-%: tests/guest.S tests/guest.ld | build

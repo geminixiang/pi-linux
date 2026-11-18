@@ -99,8 +99,8 @@ static void addr(Gen *g, unsigned rd, unsigned rn, unsigned rm, unsigned lsl) {
 static void ubfx(Gen *g, unsigned rd, unsigned rn, unsigned shift, unsigned width) {
     emit(g, 0xd3400000 | shift << 16 | (shift + width - 1) << 10 | rn << 5 | rd);
 }
-static void eor(Gen *g, unsigned rd, unsigned rn, unsigned rm) {
-    emit(g, 0xca000000 | rm << 16 | rn << 5 | rd);
+static void eor_lsr(Gen *g, unsigned rd, unsigned rn, unsigned rm, unsigned shift) {
+    emit(g, 0xca400000 | rm << 16 | shift << 10 | rn << 5 | rd);
 }
 static void ldp_entry(Gen *g) { emit(g, 0xa9400000 | H << 10 | H << 5 | T); }
 static void br(Gen *g, unsigned reg) { emit(g, 0xd61f0000 | reg << 5); }
@@ -221,11 +221,13 @@ static void memory(Gen *g, Mem m) {
         c.split = emit(g, 0x37000000 | PAGE_BITS << 19 | T) + 1; // TBNZ
     }
     if (g->cpu->stage >= 3) {
-        ubfx(g, T, A, PAGE_BITS, TLB_BITS);
+        // Same folded VPN as resolve(); the tag still uses the full VPN.
+        eor_lsr(g, T, A, A, TLB_BITS);
+        ubfx(g, T, T, PAGE_BITS, TLB_BITS);
         addr(g, H, TLB, T, 4);
         ldp_entry(g); // tag/permissions in x16, host addend in x17
         c.no_perm = emit(g, 0x36000000 | (m.perm == WRITE) << 19 | T) + 1;
-        eor(g, T, T, A);
+        eor_lsr(g, T, T, A, 0);
         ubfx(g, T, T, PAGE_BITS, 64 - PAGE_BITS);
         c.bad_tag = emit(g, 0xb5000000 | T) + 1;
         addr(g, H, A, H, 0);
@@ -376,7 +378,7 @@ static void indirect(Gen *g, unsigned rn, bool link) {
         addi(g, H, TLB, 16 << TLB_BITS);
         addr(g, H, H, T, 4);
         ldp_entry(g);
-        eor(g, T, T, A);
+        eor_lsr(g, T, T, A, 0);
         Pos miss = emit(g, 0xb5000000 | T);
         br(g, H);
         patch(g->jit, miss, g->jit->end, 5, 19);
