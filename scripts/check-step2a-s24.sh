@@ -7,12 +7,15 @@ serial=${1:?pass the S24 adb serial}
 work=${2:-/tmp/pi-linux-design-work}
 out=${3:-build/step2a-s24}
 mkdir -p "$out"
-remote=/data/local/tmp/pi-linux/step2a
+adb=(adb -s "$serial")
+base=/data/local/tmp/pi-linux
+remote=$("${adb[@]}" shell -T "mkdir -p $base && mktemp -d $base/step2a.XXXXXX")
+[[ $remote =~ ^/data/local/tmp/pi-linux/step2a\.[[:alnum:]]{6}$ ]] || exit 2
+trap '"${adb[@]}" shell -T "rm -rf -- $remote" >/dev/null || true' EXIT
 mini=$remote/rootfs
 app=$remote/pilinux
 loader=$mini/lib/ld-musl-aarch64.so.1
 busybox=$mini/bin/busybox
-adb=(adb -s "$serial")
 "${adb[@]}" shell -T "mkdir -p $mini"
 "${adb[@]}" push build/pilinux-android "$app"
 "${adb[@]}" push build/t1-android "$remote/t1"
@@ -40,17 +43,21 @@ for mode in android-root minirootfs; do
     for field in stdout stderr status; do
         diff -u "$out/$mode.native.$field" "$out/$mode.guest.$field"
     done
-    grep -qx 0 "$out/$mode.guest.status"
+    [[ $mode != minirootfs ]] || grep -qx 0 "$out/$mode.guest.status"
     for attempt in 1 2 3 4 5; do
         invoke "$mode.stats.$attempt" "$app run --stats --log $remote/$mode.log $program ls /"
-        grep -qx 0 "$out/$mode.stats.$attempt.status"
+        cmp "$out/$mode.native.status" "$out/$mode.stats.$attempt.status"
         cmp "$out/$mode.native.stdout" "$out/$mode.stats.$attempt.stdout"
+        grep -v '^blocks=' "$out/$mode.stats.$attempt.stderr" > "$out/$mode.stats.$attempt.guest-stderr" || [[ $? == 1 ]]
+        cmp "$out/$mode.native.stderr" "$out/$mode.stats.$attempt.guest-stderr"
     done
     awk -F= '/^blocks=/{print $4, $0}' "$out/$mode".stats.*.stderr | sort -n | head -n 1 > "$out/$mode.min"
     [[ -s $out/$mode.min ]]
     invoke "$mode.regprof" "$app run --regprof --log $remote/$mode.log $program ls /"
-    grep -qx 0 "$out/$mode.regprof.status"
+    cmp "$out/$mode.native.status" "$out/$mode.regprof.status"
     cmp "$out/$mode.native.stdout" "$out/$mode.regprof.stdout"
+    grep -v '^regprof ' "$out/$mode.regprof.stderr" > "$out/$mode.regprof.guest-stderr" || [[ $? == 1 ]]
+    cmp "$out/$mode.native.stderr" "$out/$mode.regprof.guest-stderr"
     grep '^regprof ' "$out/$mode.regprof.stderr"
     "${adb[@]}" pull "$remote/$mode.log" "$out/$mode.log" >/dev/null
     printf '%s: stdout, stderr and status match\n' "$mode"

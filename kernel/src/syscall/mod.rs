@@ -63,15 +63,13 @@ impl Syscalls {
     pub(crate) fn call(&mut self, mm: &mut Mm, fs: &HostFs, nr: u64, args: [u64; 6]) -> Outcome {
         let r = match nr {
             EXIT_GROUP => return Outcome::Exit(args[0] as u8),
-            #[cfg(feature = "probe-bench")]
-            64 => self.probe_write(mm, args),
             SET_TID_ADDRESS => { self.clear_child_tid = args[0]; Ok((1, Change::default())) }
             GETUID => Ok((0, Change::default())),
             BRK => Ok(mm.brk(args[0])),
             MUNMAP => mm.munmap(args[0], args[1]).map(|change| (0, change)),
             MPROTECT => protection(args[2]).and_then(|p| mm.mprotect(args[0], args[1], p)).map(|change| (0, change)),
             MMAP => mmap(mm, args),
-            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | GETDENTS64 | WRITEV => self.file_call(mm, fs, nr, args),
+            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | GETDENTS64 | SYS_WRITE | WRITEV => self.file_call(mm, fs, nr, args),
             // Initial execve is load+bind during spawn. Live execve belongs to 2b.
             _ => return Outcome::Unsupported,
         };
@@ -79,15 +77,6 @@ impl Syscalls {
             Ok((value, change)) => Outcome::Return(value as i64, change),
             Err(errno) => Outcome::Return(-i64::from(errno), Change::default()),
         }
-    }
-
-    #[cfg(feature = "probe-bench")]
-    fn probe_write(&mut self, mm: &mut Mm, [fd, ptr, len, ..]: [u64; 6]) -> Result<(u64, Change), i32> {
-        if !matches!(fd, 1 | 2) { return Err(EBADF); }
-        let Fd::Host(stream) = &self.fd(fd)?.kind else { return Err(EBADF); };
-        let mut data = vec![0; len.min(4096) as usize];
-        mm.copy_in(ptr, &mut data)?;
-        Ok((stream.writev(&[data])? as u64, Change::default()))
     }
 
     fn file_call(&mut self, mm: &mut Mm, fs: &HostFs, nr: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<(u64, Change), i32> {
@@ -137,9 +126,11 @@ impl Syscalls {
                 dirents.commit(used);
                 return Ok((bytes.len() as u64, change));
             }
-            WRITEV => {
+            SYS_WRITE | WRITEV => {
                 let Fd::Host(s) = &self.fd(a)?.kind else { return Err(EBADF); };
-                s.writev(&read_iov(mm, b, c as i32)?)? as u64
+                let data = if nr == SYS_WRITE { vec![read_write_buffer(mm, b, c)?] }
+                           else { read_iov(mm, b, c as i32)? };
+                s.writev(&data)? as u64
             }
             _ => unreachable!(),
         };
@@ -176,11 +167,22 @@ fn user_path(mm: &mut Mm, mut ptr: u64) -> Result<Vec<u8>, i32> {
     Err(ENAMETOOLONG)
 }
 
+const WRITE_CAP: usize = 16 * 1024 * 1024;
+
+fn read_write_buffer(mm: &mut Mm, ptr: u64, len: u64) -> Result<Vec<u8>, i32> {
+    let len = len.min(WRITE_CAP as u64) as usize;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+    buf.resize(len, 0);
+    mm.copy_in(ptr, &mut buf)?;
+    Ok(buf)
+}
+
 fn read_iov(mm: &mut Mm, ptr: u64, count: i32) -> Result<Vec<Vec<u8>>, i32> {
     if !(0..=1024).contains(&count) { return Err(EINVAL); }
     let mut desc = vec![0; count as usize * 16];
     mm.copy_in(ptr, &mut desc)?;
-    let mut left = 16 * 1024 * 1024;
+    let mut left = WRITE_CAP;
     let mut data = Vec::new();
     for d in desc.chunks_exact(16) {
         let base = u64::from_le_bytes(d[..8].try_into().unwrap());
@@ -188,11 +190,7 @@ fn read_iov(mm: &mut Mm, ptr: u64, count: i32) -> Result<Vec<Vec<u8>>, i32> {
         if size == 0 { continue; }
         if size > i64::MAX as u64 { return Err(EINVAL); }
         let len = left.min(size as usize);
-        let mut buf = Vec::new();
-        buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
-        buf.resize(len, 0);
-        mm.copy_in(base, &mut buf)?;
-        data.push(buf);
+        data.push(read_write_buffer(mm, base, len as u64)?);
         left -= len;
         if left == 0 { break; }
     }
@@ -202,7 +200,7 @@ fn read_iov(mm: &mut Mm, ptr: u64, count: i32) -> Result<Vec<Vec<u8>>, i32> {
 pub(crate) fn name(nr: u64) -> &'static str {
     match nr {
         FCNTL => "fcntl", IOCTL => "ioctl", OPENAT => "openat", CLOSE => "close",
-        GETDENTS64 => "getdents64", WRITEV => "writev", NEWFSTATAT => "newfstatat",
+        GETDENTS64 => "getdents64", SYS_WRITE => "write", WRITEV => "writev", NEWFSTATAT => "newfstatat",
         EXIT_GROUP => "exit_group", SET_TID_ADDRESS => "set_tid_address", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
         _ => "unknown",

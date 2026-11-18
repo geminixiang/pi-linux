@@ -30,10 +30,16 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
-check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android
+check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android build/write-stderr
 	CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib
 	./build/decode-check
 	./build/t1-mac
+	@status=0; ./build/pilinux-mac run --root . /build/write-stderr >build/write.stdout 2>build/write.stderr || status=$$?; \
+		test $$status = 1 && test ! -s build/write.stdout && \
+		printf 'ls: /unreadable: Permission denied\n' | diff -u - build/write.stderr
+
+build/write-stderr: tests/write-stderr.S | build
+	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
 build/decode-check: tests/decode.c xlat/decode.c xlat/decode.h xlat/fp-leaves.inc xlat/include/xlat.h | build
 	$(CC) -O2 -std=c11 $(WARN) -Ixlat/include tests/decode.c xlat/decode.c -o $@
@@ -68,9 +74,6 @@ RUST_FILES := $(shell find kernel/src cli -name '*.rs') kernel/build.rs kernel/C
 CARGO_BUILD = CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo build --locked --manifest-path kernel/Cargo.toml --release --features xlat
 build/pilinux-mac: $(RUST_FILES) build/mac/libxlat.a
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" RUSTFLAGS="-D warnings" $(CARGO_BUILD) --target aarch64-apple-darwin
-	cp build/cargo/aarch64-apple-darwin/release/pilinux $@
-build/pilinux-probe-bench: $(RUST_FILES) build/mac/libxlat.a
-	XLAT_LIB_DIR="$(CURDIR)/build/mac" RUSTFLAGS="-D warnings" $(CARGO_BUILD) --target aarch64-apple-darwin --features probe-bench
 	cp build/cargo/aarch64-apple-darwin/release/pilinux $@
 build/pilinux-android: $(RUST_FILES) build/android/libxlat.a
 	CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$(TOOLCHAIN)/aarch64-linux-android26-clang" XLAT_LIB_DIR="$(CURDIR)/build/android" RUSTFLAGS="-D warnings -C link-arg=$$($(ANDROID_CC) -print-libgcc-file-name)" $(CARGO_BUILD) --target aarch64-linux-android

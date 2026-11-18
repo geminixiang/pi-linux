@@ -10,7 +10,7 @@ ratios = []
 for bench in ('arith', 'sieve', 'copy', 'chase', 'hash', 'qsort'):
     commands = [
         ['build/probe-mac', '--stage=4', f'build/{bench}'],
-        ['build/pilinux-probe-bench', 'run', '--root', '.', f'/build/{bench}'],
+        ['build/pilinux-mac', 'run', '--root', '.', f'/build/{bench}'],
     ]
     samples = [[], []]
     checksum = None

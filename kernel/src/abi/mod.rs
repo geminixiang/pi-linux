@@ -28,6 +28,7 @@ pub(crate) const IOCTL: u64 = 29;
 pub(crate) const OPENAT: u64 = 56;
 pub(crate) const CLOSE: u64 = 57;
 pub(crate) const GETDENTS64: u64 = 61;
+pub(crate) const SYS_WRITE: u64 = 64;
 pub(crate) const WRITEV: u64 = 66;
 pub(crate) const NEWFSTATAT: u64 = 79;
 pub(crate) const EXIT_GROUP: u64 = 94;
