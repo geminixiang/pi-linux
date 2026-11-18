@@ -14,7 +14,7 @@ x16=1121 x17=642 x18=1323 x19=15138 x20=7835 x21=5288 x22=7440 x23=4726
 x24=3201 x25=2944 x26=4290 x27=2668 x28=2101 x29=6798 x30=10713 sp=19761
 ```
 
-All six frozen benchmark ELFs printed the same checksum under both translators. Mac-only sanity ratio (new translator with kernel runner / frozen probe stage 4, minimum of five per runner): arith 2.292×, sieve 1.129×, copy 1.053×, chase 1.073×, hash 1.842×, qsort 1.174×, geometric mean **1.360×**. This compares two translated runners; it is not a native slowdown measurement, does not isolate the register map, and does not predict S24 performance.
+All six frozen benchmark ELFs printed the same checksum under both translators. Mac-only sanity ratio (new translator with kernel runner / frozen probe stage 4, minimum of five per runner): arith 2.291×, sieve 1.126×, copy 1.053×, chase 1.111×, hash 1.890×, qsort 1.173×, geometric mean **1.373×**. This compares two translated runners; it is not a native slowdown measurement, does not isolate the register map, and does not predict S24 performance.
 
 ## S24
 
