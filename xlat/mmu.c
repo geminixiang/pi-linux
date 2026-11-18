@@ -35,7 +35,7 @@ static uint8_t *resolve(Cpu *cpu, uint64_t va, unsigned perm) {
 
 uint8_t *xl_code_page(Cpu *cpu, uint64_t va, enum XlExit *reason) {
     *reason = XL_FAULT;
-    if (va & 3) return fault(cpu, va, XL_EXEC);
+    if (va & 3) return fault(cpu, va, XL_EXEC | XL_ALIGN);
     uint64_t *slot = pte(cpu, va);
     uint64_t entry = slot ? __atomic_load_n(slot, __ATOMIC_ACQUIRE) : 0;
     uintptr_t frame = entry & PAGE_MASK;
@@ -64,7 +64,7 @@ uint64_t xl_mmu_access(Cpu *cpu, uint64_t va, uint32_t op, uint64_t desired) {
     }
     unsigned bytes = op & 255, perm = (op >> 8) & 7;
     if ((op & MM_ALIGNED) && (va & (bytes - 1))) {
-        fault(cpu, va, perm);
+        fault(cpu, va, perm | XL_ALIGN);
         return 0;
     }
     uint8_t *lo = resolve(cpu, va, perm);

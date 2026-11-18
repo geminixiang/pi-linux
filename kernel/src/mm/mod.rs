@@ -24,7 +24,6 @@ pub(crate) const MAP_ANON: u64 = 0x20;
 pub(crate) mod errno {
     pub(crate) const EIO: i32 = 5;
     pub(crate) const E2BIG: i32 = 7;
-    pub(crate) const ENOEXEC: i32 = 8;
     pub(crate) const ENOMEM: i32 = 12;
     pub(crate) const EFAULT: i32 = 14;
     pub(crate) const EINVAL: i32 = 22;

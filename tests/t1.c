@@ -103,6 +103,13 @@ static void events(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint
         memcpy(&memory,data,8);
         assert(memory == (clear ? old : value));
     }
+    cpu->pc = pc;
+    cpu->x[12] = (uintptr_t)data + 1;
+    assert(xl_run(cpu) == XL_FAULT && cpu->pc == pc);
+    assert(cpu->fault_addr == (uintptr_t)data + 1 && cpu->fault_access == (XL_READ | XL_ALIGN));
+    cpu->pc = pc + 2;
+    assert(xl_run(cpu) == XL_FAULT && cpu->fault_access == (XL_EXEC | XL_ALIGN));
+
     // A vector pair store crossing off the end of the mapped data must leave
     // both first-page bytes and the pre-index base exactly as before the store.
     code[0] = 0xd503201f;
@@ -147,7 +154,8 @@ int main(void) {
     // The PC-relative oracle uses the same numeric guest and host PC.
     uint64_t pc = (uintptr_t)patch;
     uint32_t *code = (void *)(pool + PAGE*4 + (pc & 4095));
-    map(pool,4,pc,XL_EXEC);
+    assert((pc & 4095) + 1024 + 16 <= PAGE);
+    map(pool,4,pc,XL_READ|XL_EXEC);
     for (unsigned p = 0; p < 3; p++) map(pool,5+p,(uintptr_t)data+p*PAGE,XL_READ|XL_WRITE);
     xl_cpu_set_pool(guest,pool,POOL);
     xl_cpu_bind(guest,(const uint64_t *)pool,cache);
@@ -161,6 +169,8 @@ int main(void) {
         }
         assert(!mprotect(native,host_page,PROT_READ|PROT_WRITE));
         *patch = word;
+        for (unsigned k = 0; k < 16; k++) ((uint8_t *)(patch + 256))[k] = random64();
+        memcpy(code + 256, patch + 256, 16);
         __builtin___clear_cache((char *)native,(char *)native+native_len);
         assert(!mprotect(native,host_page,PROT_READ|PROT_EXEC));
         uint8_t pre[DATA], post[DATA];

@@ -22,7 +22,7 @@ int xl_classify(uint32_t word);
 
 enum XlExit { XL_SYSCALL, XL_FAULT, XL_UNDEF, XL_BRK, XL_POLL,
               XL_CODE_WRITABLE, XL_CACHE_FULL, XL_HOST_ERROR };
-enum XlAccess { XL_READ = 1, XL_WRITE = 2, XL_EXEC = 4 };
+enum XlAccess { XL_READ = 1, XL_WRITE = 2, XL_EXEC = 4, XL_ALIGN = 8 };
 XlCpu *xl_cpu_new(void);
 void xl_cpu_free(XlCpu *);
 void xl_cpu_set_pool(XlCpu *, const void *base, size_t bytes);

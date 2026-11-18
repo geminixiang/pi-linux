@@ -2,7 +2,7 @@ mod fs;
 mod stdio;
 pub(crate) mod pool;
 pub(crate) use stdio::Stdio;
-pub(crate) use fs::{DirStream, HostDirent, HostFile, open_at, open_root, read_link_at, stat_at};
+pub(crate) use fs::{DirStream, HostDirent, HostFile, open_at, open_root, read_link_at, stat_at, search_at};
 
 use crate::abi;
 use std::io;

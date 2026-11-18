@@ -27,6 +27,7 @@ pub(crate) const BRK: c_int = 3;
 pub(crate) const POLL: c_int = 4;
 pub(crate) const CODE_WRITABLE: c_int = 5;
 pub(crate) const CACHE_FULL: c_int = 6;
+pub(crate) const ALIGN_FAULT: u32 = 8;
 
 unsafe extern "C" {
     fn xl_cpu_new() -> *mut Cpu;

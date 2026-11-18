@@ -63,6 +63,8 @@ impl Syscalls {
     pub(crate) fn call(&mut self, mm: &mut Mm, fs: &HostFs, nr: u64, args: [u64; 6]) -> Outcome {
         let r = match nr {
             EXIT_GROUP => return Outcome::Exit(args[0] as u8),
+            #[cfg(feature = "probe-bench")]
+            64 => self.probe_write(mm, args),
             SET_TID_ADDRESS => { self.clear_child_tid = args[0]; Ok((1, Change::default())) }
             GETUID => Ok((0, Change::default())),
             BRK => Ok(mm.brk(args[0])),
@@ -77,6 +79,15 @@ impl Syscalls {
             Ok((value, change)) => Outcome::Return(value as i64, change),
             Err(errno) => Outcome::Return(-i64::from(errno), Change::default()),
         }
+    }
+
+    #[cfg(feature = "probe-bench")]
+    fn probe_write(&mut self, mm: &mut Mm, [fd, ptr, len, ..]: [u64; 6]) -> Result<(u64, Change), i32> {
+        if !matches!(fd, 1 | 2) { return Err(EBADF); }
+        let Fd::Host(stream) = &self.fd(fd)?.kind else { return Err(EBADF); };
+        let mut data = vec![0; len.min(4096) as usize];
+        mm.copy_in(ptr, &mut data)?;
+        Ok((stream.writev(&[data])? as u64, Change::default()))
     }
 
     fn file_call(&mut self, mm: &mut Mm, fs: &HostFs, nr: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<(u64, Change), i32> {

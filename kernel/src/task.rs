@@ -1,4 +1,5 @@
 use crate::{abi, fs::HostFs, loader, mm::Change, syscall::{self, Outcome, Syscalls}, xl};
+use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -15,8 +16,10 @@ pub struct Options<'a> {
     pub interpreter: Option<&'a [u8]>,
     pub trace: bool,
     pub regprof: bool,
+    pub log: &'a mut dyn Write,
 }
 
+pub const XL_ILLEGAL: i32 = 15; // enum XlClass in xlat.h
 pub fn classify(word: u32) -> i32 { unsafe { xl::xl_classify(word) } }
 
 pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i32> {
@@ -56,20 +59,24 @@ pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i
                     Outcome::Return(v, change) => { regs.x[0] = v as u64; change }
                     Outcome::Exit(status) => break status,
                     Outcome::Unsupported => {
-                        eprintln!("ENOSYS nr={nr} pc={:#x}", regs.pc - 4);
+                        let _ = writeln!(opts.log, "ENOSYS nr={nr} pc={:#x}", regs.pc - 4);
                         regs.x[0] = (-i64::from(abi::ENOSYS)) as u64;
                         Change::default()
                     }
                 }
             }
             xl::FAULT | xl::CODE_WRITABLE => {
+                if regs.fault_access & xl::ALIGN_FAULT != 0 {
+                    let _ = writeln!(opts.log, "SIGBUS pc={:#x} addr={:#x} alignment", regs.pc, regs.fault_addr);
+                    break 135;
+                }
                 let fix = if event == xl::FAULT {
                     image.mm.fault(regs.fault_addr, regs.fault_access as u8)
                 } else { image.mm.protect_code(regs.fault_addr) };
                 match fix {
                     Ok(change) => change,
                     Err(e) => {
-                        eprintln!("fault pc={:#x} addr={:#x} access={} errno={e}", regs.pc, regs.fault_addr, regs.fault_access);
+                        let _ = writeln!(opts.log, "fault pc={:#x} addr={:#x} access={} errno={e}", regs.pc, regs.fault_addr, regs.fault_access);
                         break if e == abi::ENOMEM { 137 } else { 139 };
                     }
                 }
@@ -79,7 +86,7 @@ pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i
                     image.interpreter.as_ref()?.file_offset(regs.pc).map(|offset| (
                         opts.interpreter.unwrap_or(image.interpreter_path.as_deref().unwrap_or(b"<interpreter>")), offset))
                 });
-                eprintln!("{} pc={:#x} word={:#010x} file={:?} offset={:#x}",
+                let _ = writeln!(opts.log, "{} pc={:#x} word={:#010x} file={:?} offset={:#x}",
                     if event == xl::UNDEF { "SIGILL" } else { "SIGTRAP" }, regs.pc, regs.insn,
                     String::from_utf8_lossy(loc.map_or(b"?", |l| l.0)), loc.map_or(0, |l| l.1));
                 break if event == xl::UNDEF { 132 } else { 133 };

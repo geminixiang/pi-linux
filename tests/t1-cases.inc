@@ -56,6 +56,9 @@ T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
 T(ORDERED, 0x08dffd81, D, D, 1, 0, 0), // ldarb w,[x12]
 T(ORDERED, 0x489ffd81, D, D, 2, 0, 0), // stlrh w,[x12]
+G(MEM, 0x18002001, D),      // ldr w, [pc + 1024]
+G(MEM, 0x98002001, D),      // ldrsw x, [pc + 1024]
+V(VECMEM, 0x9c002001, D, 0),// ldr q, [pc + 1024]
 A(PC_REL, 0x10000261, D, 0x60ffffe0), // adr x, .+imm21
 A(PC_REL, 0x90000001, D, 0x60ffffe0), // adrp x, .+imm21*4096
 

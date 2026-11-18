@@ -7,8 +7,15 @@ license = "MIT"
 [lib]
 crate-type = ["staticlib", "rlib"]
 
+[[bin]]
+name = "pilinux"
+path = "../cli/main.rs"
+required-features = ["xlat"]
+
 [features]
 xlat = []
+# Only the separate Mac comparison runner implements the probe's raw write.
+probe-bench = ["xlat"]
 
 [dependencies]
 libc = "0.2"

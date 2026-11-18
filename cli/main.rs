@@ -1,0 +1,64 @@
+use pilinux::task::{Options, run};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::process::ExitCode;
+
+mod census;
+
+const USAGE: &str = "usage: pilinux run [--root DIR] [--interp PATH] [--strace] [--log FILE] [--stats] [--regprof] [--] /PROGRAM [ARGS...]\n       pilinux census ELF...";
+
+fn drive(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
+    match args.next().as_deref().and_then(|a| a.to_str()) {
+        Some("census") => census::run(args),
+        Some("run") => {
+            let mut root = OsString::from(".");
+            let mut interp = None;
+            let mut log_path = None;
+            let (mut trace, mut stats, mut regprof) = (false, false, false);
+            let first = loop {
+                let arg = args.next().ok_or(USAGE)?;
+                match arg.as_bytes() {
+                    b"--root" => root = args.next().ok_or(USAGE)?,
+                    b"--interp" => interp = Some(args.next().ok_or(USAGE)?),
+                    b"--strace" => trace = true,
+                    b"--log" => log_path = Some(args.next().ok_or(USAGE)?),
+                    b"--stats" => stats = true,
+                    b"--regprof" => regprof = true,
+                    b"--" => break args.next().ok_or(USAGE)?,
+                    b if b.starts_with(b"-") => return Err(USAGE.into()),
+                    _ => break arg,
+                }
+            };
+            let args: Vec<_> = std::iter::once(first).chain(args).collect();
+            let argv: Vec<_> = args.iter().map(|a| a.as_bytes()).collect();
+            // Do not propagate host credentials, terminal settings or environment paths.
+            let env: &[&[u8]] = &[b"PATH=/bin:/usr/bin:/sbin:/usr/sbin", b"HOME=/root", b"LC_ALL=C"];
+            let mut log: Box<dyn std::io::Write> = match log_path {
+                Some(path) => Box::new(std::fs::File::create(&path).map_err(|e| format!("log {path:?}: {e}"))?),
+                None => Box::new(std::io::stderr()),
+            };
+            let report = run(Options { root: Path::new(&root), interpreter: interp.as_ref().map(|a| a.as_bytes()), trace, regprof, log: &mut log }, &argv, env)
+                .map_err(|errno| format!("run {:?}: Linux errno {errno}", args[0]))?;
+            if stats {
+                eprint!("blocks={} bytes={}", report.blocks, report.bytes);
+                if cfg!(target_os = "android") { eprint!(" spawn_to_exit_ns={}", report.elapsed.as_nanos()); }
+                eprintln!();
+            }
+            if regprof {
+                eprint!("regprof");
+                for (r, n) in report.regprof[..31].iter().enumerate() { eprint!(" x{r}={n}"); }
+                eprintln!(" sp={}", report.regprof[31]);
+            }
+            Ok(report.status)
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn main() -> ExitCode {
+    match drive(std::env::args_os().skip(1)) {
+        Ok(status) => ExitCode::from(status),
+        Err(err) => { eprintln!("pilinux: {err}"); ExitCode::from(2) }
+    }
+}

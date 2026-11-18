@@ -76,7 +76,7 @@ impl HostFs {
             } else if todo.is_empty() {
                 return Ok(Node { parent: dirs, name, stat });
             } else if stat.mode & S_IFMT == S_IFDIR {
-                let fd = host::open_at(dirs.file(), &name, true)?;
+                let fd = host::search_at(dirs.file(), &name)?;
                 dirs.0.push(Rc::new(fd));
             } else {
                 return Err(abi::ENOTDIR);

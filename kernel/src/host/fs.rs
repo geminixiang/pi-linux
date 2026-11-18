@@ -27,6 +27,16 @@ pub(crate) fn open_at(parent: &HostFile, name: &CStr, dir: bool) -> Result<HostF
     owned(fd)
 }
 
+pub(crate) fn search_at(parent: &HostFile, name: &CStr) -> Result<HostFile, i32> {
+    // A directory may be searchable without being listable (Android /data).
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    const ACCESS: i32 = libc::O_PATH;
+    #[cfg(target_os = "macos")]
+    const ACCESS: i32 = libc::O_SEARCH;
+    let flags = ACCESS | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    owned(unsafe { libc::openat(parent.0.as_raw_fd(), name.as_ptr(), flags) })
+}
+
 fn owned(fd: i32) -> Result<HostFile, i32> {
     if fd < 0 {
         Err(errno())
