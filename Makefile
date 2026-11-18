@@ -29,7 +29,13 @@ EDGES := $(EDGE_CASES:%=build/edge-%)
 build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
-.PHONY: check-local
+.PHONY: check check-local
+check: check-local build/decode-check
+	./build/decode-check
+
+build/decode-check: tests/decode.c xlat/decode.c xlat/decode.h xlat/fp-leaves.inc xlat/include/xlat.h | build
+	$(CC) -O2 -std=c11 $(WARN) -Ixlat/include tests/decode.c xlat/decode.c -o $@
+
 check-local: build/probe-mac $(EDGES)
 	bash tests/check.sh ./build/probe-mac
 

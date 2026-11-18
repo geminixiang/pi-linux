@@ -1,0 +1,33 @@
+#include "xlat.h"
+#include <stdio.h>
+
+int main(void) {
+    static const struct { uint32_t word; int cls; } cases[] = {
+        {0x7a401804, XL_INTEGER}, // ccmp w0, #0, #4, ne
+        {0xdac00c42, XL_INTEGER}, // rev x2, x2
+        {0x9bd37ee0, XL_INTEGER}, // umulh x0, x23, x19
+        {0x9a000022, XL_INTEGER}, // adc x2, x1, x0
+        {0x1e23083c, XL_FP},      // fmul s28, s1, s3
+        {0x1e2603e0, XL_FP},      // fmov w0, s31
+        {0x4e040c39, XL_SIMD},    // dup v25.4s, w1
+        {0x3cc0c03f, XL_VECMEM},  // ldur q31, [x1, #12]
+        {0xad007e7f, XL_VECMEM},  // stp q31, q31, [x19]
+        {0xc85ffc21, XL_EXCLUSIVE}, {0xc801fc82, XL_EXCLUSIVE},
+        {0xc8dffc01, XL_ORDERED}, {0xc89ffc01, XL_ORDERED},
+        {0xd53bd057, XL_SYSTEM}, {0xd51bd040, XL_SYSTEM},
+        {0xd53b4200, XL_SYSTEM}, {0xd5033bbf, XL_BARRIER},
+        {0xd4207d00, XL_BREAK}, {0xd503233f, XL_HINT},
+        {0xd503245f, XL_HINT}, {0xd50b7423, XL_ILLEGAL},
+        {0xffffffff, XL_CLASS_UNKNOWN}, {0x04000000, XL_CLASS_UNKNOWN},
+        {0xd53bd060, XL_CLASS_UNKNOWN}, {0xd65f0bff, XL_CLASS_UNKNOWN},
+        {0xa9bf0000, XL_CLASS_UNKNOWN}, // writeback overlaps x0
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        int cls = xl_classify(cases[i].word);
+        if (cls != cases[i].cls) {
+            fprintf(stderr, "%08x: class %d != %d\n", cases[i].word, cls, cases[i].cls);
+            return 1;
+        }
+    }
+    puts("decoder: allocated and rejected encodings pass");
+}
