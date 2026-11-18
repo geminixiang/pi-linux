@@ -38,6 +38,9 @@ void xl_kick(XlCpu *);
     fault_addr,fault_access,insn}, in that order. */
 int xl_abi_check(const uint32_t *offsets, size_t n);
 void xl_cache_stats(const XlCache *, uint64_t out[2]);
+/* Only before translation. Disabling is for single-task benchmarks. */
+void xl_cache_set_poll(XlCache *, int enable);
+void xl_clear_exclusive(XlCpu *);
 void xl_cache_set_regprof(XlCache *, int enable);
 void xl_regprof(const XlCache *, uint64_t out[32]);
 

@@ -10,14 +10,15 @@
 #define G_FPSR 284
 #define G_V 288
 #define G_FAULT 800
-#define G_TLB 816
-#define G_IC 4912
-#define G_LEAVE 5936
-#define G_MMU 5944
-#define G_MON_ADDR 5952
-#define G_MON_VALUE 5960
-#define G_MON_SIZE 5968
-#define G_DESIRED 5976
+#define G_POLL 816
+#define G_TLB 832
+#define G_IC 4928
+#define G_LEAVE 5952
+#define G_MMU 5960
+#define G_MON_ADDR 5968
+#define G_MON_VALUE 5976
+#define G_MON_SIZE 5984
+#define G_DESIRED 5992
 
 #ifndef __ASSEMBLER__
 #include "include/xlat.h"
@@ -32,11 +33,11 @@ typedef struct { uint64_t tag, addend; } TlbEntry;
 typedef struct { uint64_t tag; const void *code; } IcEntry;
 typedef struct {
     XlCpu guest;
-    TlbEntry tlb[1 << TLB_BITS];
+    _Atomic uint8_t poll;
+    _Alignas(16) TlbEntry tlb[1 << TLB_BITS];
     IcEntry ic[1 << IC_BITS];
     void (*leave)(void), (*mmu)(void);
     uint64_t mon_addr, mon_value, mon_size, desired;
-    _Atomic uint8_t poll;
     const uint64_t *root;
     XlCache *cache;
     uint64_t generation;
@@ -64,6 +65,7 @@ OFFSET(Cpu, mon_addr, G_MON_ADDR);
 OFFSET(Cpu, mon_value, G_MON_VALUE);
 OFFSET(Cpu, mon_size, G_MON_SIZE);
 OFFSET(Cpu, desired, G_DESIRED);
+OFFSET(Cpu, poll, G_POLL);
 #undef OFFSET
 
 uint8_t *xl_code_page(Cpu *, uint64_t va, enum XlExit *reason);

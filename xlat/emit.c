@@ -97,7 +97,20 @@ void direct(Gen *g, uint64_t target) {
     imm(g, A, target);
     leave(g, XL_DISPATCH);
 }
+static void poll(Gen *g) {
+    if (!g->jit->poll) return;
+    emit(g, 0x39400000 | G_POLL << 10 | C << 5 | T); // LDRB w13, [x10, #poll]
+    g->poll_site = 1 + emit(g, 0x35000000 | T);      // CBNZ w13, cold exit
+}
+void poll_exit(Gen *g, uint64_t pc) {
+    if (!g->poll_site) return;
+    patch(g->jit, g->poll_site - 1, g->jit->end, 5, 19);
+    imm(g, A, pc);
+    leave(g, XL_POLL);
+}
+
 static void indirect(Gen *g, unsigned rn, bool link) {
+    poll(g);
     addi(g, A, read_gpr(g, rn, A, false), 0);
     if (link) imm(g, gpr_dest(g, 30, T, false), g->pc + 4);
     ubfx(g, T, A, 2, IC_BITS);
@@ -117,8 +130,10 @@ static void branch(Gen *g) {
     uint32_t w = g->w;
     uint64_t pc = g->pc;
     if ((w & 0x7c000000) == 0x14000000) {
+        int32_t delta = sext(bits(w, 0, 26), 26);
+        if (delta <= 0) poll(g);
         if (w >> 31) imm(g, gpr_dest(g, 30, A, false), pc + 4);
-        direct(g, pc + (int64_t)sext(bits(w, 0, 26), 26) * 4);
+        direct(g, pc + (int64_t)delta * 4);
         return;
     }
     if ((w & 0xfe000000) == 0xd6000000) {
@@ -126,12 +141,14 @@ static void branch(Gen *g) {
         return;
     }
     unsigned width = (w & 0x7e000000) == 0x36000000 ? 14 : 19;
+    int32_t delta = sext(bits(w, 5, width), width);
+    if (delta <= 0) poll(g);
     uint32_t bw = w;
     if (w >> 24 != 0x54) bw = (w & ~31u) | read_gpr(g, w & 31, T, false);
     Pos taken = emit(g, bw);
     direct(g, pc + 4);
     patch(g->jit, taken, g->jit->end, 5, width);
-    direct(g, pc + sext(bits(w, 5, width), width) * 4);
+    direct(g, pc + (int64_t)delta * 4);
 }
 
 static void system_reg(Gen *g) {

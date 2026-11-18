@@ -20,7 +20,7 @@ struct XlCache {
     uint64_t generation, nblocks, nbytes, regs[32];
     Pos end;
     unsigned nslots, nlinks;
-    bool profile, failed;
+    bool profile, failed, poll;
     Block blocks[BLOCKS];
     Link links[LINKS];
 };
@@ -43,6 +43,7 @@ typedef struct {
     uint32_t regs;
     Cold cold[MAX_INSNS];
     unsigned ncold;
+    Pos poll_site;
 } Gen;
 
 Pos emit(Gen *, uint32_t w);
@@ -63,6 +64,7 @@ void save_gpr(Gen *, unsigned r, unsigned from);
 void leave(Gen *, unsigned reason);
 void direct(Gen *, uint64_t target);
 void cold_paths(Gen *);
+void poll_exit(Gen *, uint64_t pc);
 void memory_insn(Gen *);
 void atomic_insn(Gen *, enum XlClass);
 bool instruction(Gen *, Decode);

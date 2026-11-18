@@ -57,8 +57,13 @@ XlCache *xl_cache_new(size_t max_bytes) {
     if (code == MAP_FAILED) { free(cache); return NULL; }
     cache->code = code;
     cache->map_bytes = len;
+    cache->poll = true;
     return cache;
 }
+void xl_cache_set_poll(XlCache *cache, int enable) {
+    if (!cache->end) cache->poll = enable != 0;
+}
+void xl_clear_exclusive(XlCpu *guest) { ((Cpu *)guest)->mon_size = 0; }
 void xl_cache_set_regprof(XlCache *cache, int enable) {
     if (!cache->end) cache->profile = enable != 0;
 }
@@ -116,9 +121,11 @@ static enum XlExit translate(Cpu *cpu, Block *block) {
     unsigned n = (PAGE_SIZE - (block->pc & (PAGE_SIZE - 1))) / 4;
     if (n > MAX_INSNS) n = MAX_INSNS;
     bool terminal = false;
+    uint64_t last_pc = g.pc;
     for (unsigned i = 0; i < n; i++, g.pc += 4) {
         memcpy(&g.w, code + 4 * i, 4);
         g.regs = 0;
+        last_pc = g.pc;
         terminal = instruction(&g, xl_decode(g.w));
         if (cache->profile)
             for (unsigned r = 0; r < 32; r++) block->regs[r] += (g.regs >> r) & 1;
@@ -126,6 +133,7 @@ static enum XlExit translate(Cpu *cpu, Block *block) {
     }
     if (!terminal) direct(&g, g.pc);
     cold_paths(&g);
+    poll_exit(&g, last_pc);
     for (unsigned link = block->pending; link; link = cache->links[link - 1].next) {
         Pos site = cache->links[link - 1].site;
         patch(cache, site, start, 0, 26);
@@ -161,5 +169,6 @@ enum XlExit xl_run(XlCpu *guest) {
         if (reason == XL_INDIRECT) cpu->ic[(guest->pc >> 2) & ((1 << IC_BITS) - 1)] = (IcEntry){guest->pc, code};
         reason = xl_enter(cpu, code);
     } while (reason == XL_DISPATCH || reason == XL_INDIRECT);
+    if (reason == XL_POLL) atomic_exchange_explicit(&cpu->poll, 0, memory_order_relaxed);
     return (enum XlExit)reason;
 }

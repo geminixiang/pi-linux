@@ -1,5 +1,8 @@
 #include "xlat.h"
 #include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,6 +142,38 @@ static void events(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint
     puts("xlat events: exclusive success/CLREX, split-store precision, branch/BRK/UNDEF");
 }
 
+struct Kick { XlCpu *cpu; _Atomic uint32_t *ready; };
+
+static void *kick_running(void *arg) {
+    const struct Kick *kick = arg;
+    while (!atomic_load_explicit(kick->ready, memory_order_acquire)) sched_yield();
+    xl_kick(kick->cpu);
+    return NULL;
+}
+
+static void safe_points(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint8_t *data) {
+    _Atomic uint32_t *ready = (void *)data;
+    for (unsigned indirect = 0; indirect < 2; indirect++) {
+        atomic_init(ready, 0);
+        code[0] = 0x889ffc20; // stlr w0, [x1]: tell helper we are inside the JIT
+        code[1] = indirect ? 0xd61f0040 : 0x14000000; // br x2 or b .
+        xl_cache_flush(cache);
+        cpu->pc = pc;
+        cpu->x[0] = 1;
+        cpu->x[1] = (uintptr_t)data;
+        cpu->x[2] = pc + 4;
+        cpu->nzcv = 0x90000000;
+        struct Kick kick = {cpu, ready};
+        pthread_t thread;
+        alarm(5);
+        assert(!pthread_create(&thread, NULL, kick_running, &kick));
+        assert(xl_run(cpu) == XL_POLL && cpu->pc == pc + 4 && cpu->nzcv == 0x90000000);
+        assert(!pthread_join(thread, NULL));
+        alarm(0);
+    }
+    puts("xlat safe points: direct loop and indirect loop preserve PC and NZCV");
+}
+
 int main(void) {
     size_t host_page = (size_t)sysconf(_SC_PAGESIZE);
     size_t native_len = (uintptr_t)t1_native_end - (uintptr_t)t1_native_begin;
@@ -206,6 +241,7 @@ int main(void) {
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (names[i])
         printf("T1 %-15s %u native comparisons\n",names[i],counts[i]);
     events(guest,cache,code,pc,data);
+    safe_points(guest,cache,code,pc,data);
     xl_cpu_free(guest);
     xl_cache_free(cache);
     munmap(pool,POOL);
