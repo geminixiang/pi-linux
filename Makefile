@@ -30,13 +30,18 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
-check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android build/write-stderr
+check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android build/write-stderr build/step2b-process
 	CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib
 	./build/decode-check
 	./build/t1-mac
 	@status=0; ./build/pilinux-mac run --root . /build/write-stderr >build/write.stdout 2>build/write.stderr || status=$$?; \
 		test $$status = 1 && test ! -s build/write.stdout && \
 		printf 'ls: /unreadable: Permission denied\n' | diff -u - build/write.stderr
+
+	./build/pilinux-mac run --root . /build/step2b-process
+
+build/step2b-process: tests/step2b-process.S | build
+	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
 build/write-stderr: tests/write-stderr.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
