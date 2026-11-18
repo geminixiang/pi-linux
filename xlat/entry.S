@@ -62,12 +62,16 @@ NAME(xl_enter):
     \op x19, x20, [x10, #152]
     \op x21, x22, [x10, #168]
     \op x23, x24, [x10, #184]
-    \op x25, x26, [x10, #200]
-    \op x27, x28, [x10, #216]
+    \op x25, x26, [x10, #80]      // guest x10/x11
     \op x29, x30, [x10, #232]
+    .endm
+    .macro hot op
+    \op x27, [x10, #96]           // guest x12
+    \op x28, [x10, #120]          // guest x15
     .endm
     vector_lanes ldp
     gp ldp
+    hot ldr
     br x15
 
 // x12 = next guest pc, x13 = exit reason.
@@ -77,6 +81,7 @@ NAME(xl_leave):
     str x12, [x10, #G_NZCV]
     str x11, [x10, #G_SP]
     gp stp
+    hot str
     vector_lanes stp
     mrs x14, fpcr
     mrs x15, fpsr

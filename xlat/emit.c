@@ -42,9 +42,13 @@ void eor_lsr(Gen *g, unsigned rd, unsigned rn, unsigned rm, unsigned shift) {
 void ldp_entry(Gen *g) { emit(g, 0xa9400000 | H << 10 | H << 5 | T); }
 void br(Gen *g, unsigned reg) { emit(g, 0xd61f0000 | reg << 5); }
 
-static bool spilled(unsigned r) { return (r >= 10 && r <= 15) || r == 18; }
+// Keep the hot loop operands in callee-saved registers, including across
+// the TLB helper. The matching loads and stores are in entry.S.
+static bool spilled(unsigned r) { return r == 13 || r == 14 || r == 18 || (r >= 25 && r <= 28); }
 unsigned dest(unsigned r, unsigned scratch, bool sp) {
     if (r == Z && sp) return SP;
+    if (r >= 10 && r <= 12) return r + 15;
+    if (r == 15) return 28;
     return spilled(r) ? scratch : r;
 }
 unsigned gpr_dest(Gen *g, unsigned r, unsigned scratch, bool sp) {

@@ -9,9 +9,18 @@ runs=${RUNS:-5}
 [[ $runs =~ ^[0-9]+$ && $runs -ge 5 ]] || { echo 'RUNS must be at least 5' >&2; exit 2; }
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
-for sample in before after; do
-    rev=857a053
-    [[ $sample == after ]] || rev=857a053^
+comparison=${COMPARE_MAP:-}
+if [[ -n $comparison ]]; then
+    variants=(oldmap)
+else
+    variants=(before after)
+fi
+for sample in "${variants[@]}"; do
+    case "$sample" in
+        before) rev=857a053^ ;;
+        after) rev=857a053 ;;
+        oldmap) rev=$comparison ;;
+    esac
     tree="$out/src-$sample"
     mkdir -p "$tree"
     git archive "$rev" | tar -xf - -C "$tree"
@@ -26,8 +35,15 @@ remote=$("${adb[@]}" shell -T "mkdir -p $base && mktemp -d $base/bench2b.XXXXXX"
 [[ $remote =~ ^/data/local/tmp/pi-linux/bench2b\.[[:alnum:]]{6}$ ]] || exit 2
 trap '"${adb[@]}" shell -T "rm -rf -- $remote" >/dev/null || true' EXIT
 benches=(arith sieve copy chase hash qsort)
-modes=(native probe4 before after integrated)
-files=(build/probe "$out/before" "$out/after" "$out/integrated")
+if [[ -n $comparison ]]; then
+    modes=(native oldmap integrated)
+    left=oldmap right=integrated
+else
+    modes=(native probe4 before after integrated)
+    left=before right=after
+fi
+files=(build/probe "$out/integrated")
+for v in "${variants[@]}"; do files+=("$out/$v"); done
 for b in "${benches[@]}"; do files+=("build/$b"); done
 "${adb[@]}" push "${files[@]}" "$remote/" >&2
 "${adb[@]}" shell -T "chmod 700 $remote/*"
@@ -35,6 +51,7 @@ for b in "${benches[@]}"; do files+=("build/$b"); done
 {
     printf '# S24 step 2b, %s, %s runs; before=%s after=%s integrated=%s\n' \
         "$(date +%F)" "$runs" "$(git rev-parse --short 857a053^)" 857a053 "$(git rev-parse --short HEAD)"
+    if [[ -n $comparison ]]; then printf '# Original map revision: %s\n' "$(git rev-parse --short "$comparison")"; fi
     printf '# Android release flags: -O2 for probe/xlat, Cargo --release for pilinux\n'
 } | tee "$out/samples.txt"
 for b in "${benches[@]}"; do
@@ -59,18 +76,21 @@ for b in "${benches[@]}"; do
                 "$(cat "$sample.stdout")" | tee -a "$out/samples.txt"
         done
     done
-    for mode in before after integrated; do
+    for mode in "${variants[@]}" integrated; do
         "${adb[@]}" shell -T "cd $remote && ./$mode run --stats --regprof --root . /$b" \
             > "$out/$b.$mode.stats.stdout" 2> "$out/$b.$mode.stats.stderr"
         cmp "$out/$b.expected" "$out/$b.$mode.stats.stdout"
     done
 done
-awk -v benches="${benches[*]}" -v modes="${modes[*]}" '
+awk -v benches="${benches[*]}" -v modes="${modes[*]}" -v left="$left" -v right="$right" '
     $1 == "sample" { key=$2 SUBSEP $3; if (!(key in min) || $5 < min[key]) min[key]=$5 }
     END {
         n=split(benches,b," "); m=split(modes,mode," ")
-        print "| Bench | Native min (s) | Probe stage 4 | Before poll | After poll | Integrated | Poll delta |"
-        print "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+        printf "| Bench | Native min (s) |"
+        for(j=2;j<=m;j++) printf " %s |", mode[j]
+        printf " %s/%s delta |\n| --- | ---: |", right, left
+        for(j=2;j<=m;j++) printf " ---: |"
+        print " ---: |"
         for (i=1;i<=n;i++) {
             native=min[b[i],mode[1]]; if (native<=0) exit 1
             printf "| %s | %.3f |",b[i],native
@@ -79,7 +99,7 @@ awk -v benches="${benches[*]}" -v modes="${modes[*]}" '
                 ratio=t/native; sum[j]+=log(ratio)
                 printf " %.3f s / %.3fx |",t,ratio
             }
-            delta=min[b[i],"after"]/min[b[i],"before"]
+            delta=min[b[i],right]/min[b[i],left]
             delta_sum+=log(delta)
             printf " %+.1f%% |\n",100*(delta-1)
         }
