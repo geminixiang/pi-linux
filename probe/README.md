@@ -14,8 +14,9 @@ scripts/run-s24.sh | tee build/s24-results.txt
 
 | Guest | Host / state |
 | --- | --- |
-| x0–x14、x21–x27 | 同名 host register |
-| x15–x20、x28–x30 | `Cpu.x[]`；碰到才 load / store |
+| x0–x14、x21–x24 | 同名 host register |
+| x15–x17 | host x25–x27；MMU call 不用另外存 |
+| x18–x20、x25–x30 | `Cpu.x[]`；碰到才 load / store |
 | SP | x20，只在指令的 register 31 代表 SP 時使用 |
 | NZCV | host NZCV；進出 dispatcher 或 call MMU 時保留 |
 

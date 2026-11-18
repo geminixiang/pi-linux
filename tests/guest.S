@@ -79,6 +79,14 @@ literal:
 literal2:
     .quad 0xfedcba9876543210
 message:
+    // Keep distinct values in each remapped and displaced guest register
+    // across a split-store helper and a syscall/dispatcher round trip.
+    mov x15, #15
+    mov x16, #16
+    mov x17, #17
+    mov x25, #25
+    mov x26, #26
+    mov x27, #27
     adr x1, hi
     sub x1, x1, #4
     adr x29, text
@@ -89,6 +97,18 @@ message:
     mov x8, #64
     svc #0
     cmp x0, #8
+    b.ne bad
+    cmp x15, #15
+    b.ne bad
+    cmp x16, #16
+    b.ne bad
+    cmp x17, #17
+    b.ne bad
+    cmp x25, #25
+    b.ne bad
+    cmp x26, #26
+    b.ne bad
+    cmp x27, #27
     b.ne bad
 #endif
     mov x0, #0

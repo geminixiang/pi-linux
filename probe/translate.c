@@ -105,16 +105,17 @@ static void eor_lsr(Gen *g, unsigned rd, unsigned rn, unsigned rm, unsigned shif
 static void ldp_entry(Gen *g) { emit(g, 0xa9400000 | H << 10 | H << 5 | T); }
 static void br(Gen *g, unsigned reg) { emit(g, 0xd61f0000 | reg << 5); }
 
-static bool spilled(unsigned r) { return (r >= 15 && r <= 20) || (r >= 28 && r <= 30); }
-static unsigned read_gpr(Gen *g, unsigned r, unsigned scratch, bool sp) {
-    if (r == Z && sp) return SP;
-    if (!spilled(r)) return r;
-    ldr(g, scratch, C, 8 * r);
-    return scratch;
-}
+// Keep the hot caller-saved guest x15-x17 in callee-saved hosts, which are
+// unused by the six benchmark ELFs. entry.S loads/saves the same mapping.
+static bool spilled(unsigned r) { return (r >= 18 && r <= 20) || (r >= 25 && r <= 30); }
 static unsigned dest(unsigned r, unsigned scratch, bool sp) {
     if (r == Z && sp) return SP;
+    if (r >= 15 && r <= 17) return r + 10;
     return spilled(r) ? scratch : r;
+}
+static unsigned read_gpr(Gen *g, unsigned r, unsigned scratch, bool sp) {
+    if (spilled(r)) ldr(g, scratch, C, 8 * r);
+    return dest(r, scratch, sp);
 }
 static void save_gpr(Gen *g, unsigned r, unsigned from) {
     if (spilled(r)) str(g, from, C, 8 * r);

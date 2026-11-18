@@ -34,8 +34,9 @@ NAME(guest_enter):
     ldr x14, [x19, #112]
     ldp x21, x22, [x19, #168]
     ldp x23, x24, [x19, #184]
-    ldp x25, x26, [x19, #200]
-    ldr x27, [x19, #216]
+    // Host x25-x27 hold guest x15-x17 across the MMU's AAPCS64 call.
+    ldp x25, x26, [x19, #120]
+    ldr x27, [x19, #136]
     add x28, x19, #G_TLB
     br x15
 
@@ -55,8 +56,8 @@ NAME(guest_leave):
     str x14, [x19, #112]
     stp x21, x22, [x19, #168]
     stp x23, x24, [x19, #184]
-    stp x25, x26, [x19, #200]
-    str x27, [x19, #216]
+    stp x25, x26, [x19, #120]
+    str x27, [x19, #136]
     ldp x21, x22, [sp, #16]
     ldp x23, x24, [sp, #32]
     ldp x25, x26, [sp, #48]
