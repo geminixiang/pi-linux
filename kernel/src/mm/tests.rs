@@ -63,3 +63,79 @@ fn resource_exhaustion_and_sparse_unmap_are_bounded_by_resident_frames() {
     mm.copy_in(b, &mut byte).unwrap();
     assert_eq!(byte, [0]);
 }
+
+#[test]
+fn fork_shares_present_frames_and_splits_only_on_write() {
+    use super::{pt::FLAGS, CODE};
+    let mut parent = Mm::new(24 * PAGE as usize).unwrap();
+    let (a, _) = parent.mmap(0, 3 * PAGE, READ | WRITE | EXEC, MAP_ANON | MAP_PRIVATE).unwrap();
+    parent.copy_out(a, b"parent").unwrap();
+    parent.copy_out(a + PAGE, b"protected").unwrap();
+    parent.mprotect(a + PAGE, PAGE, 0).unwrap();
+    parent.protect_code(a).unwrap();
+    let old = parent.pt.get(a);
+    let mut child = parent.fork().unwrap();
+    assert_eq!(parent.pt.get(a), old);
+    assert_eq!(child.pt.get(a), old & !CODE);
+    assert_eq!(child.pt.get(a + PAGE), parent.pt.get(a + PAGE));
+    assert_eq!(child.pt.get(a + 2 * PAGE), 0);
+    assert_ne!(child.root(), parent.root());
+    assert_eq!(child.pool_bounds(), parent.pool_bounds());
+
+    // The parent's write fault replaces its frame and invalidates its code;
+    // the child still sees the original and has no inherited code bit.
+    let change = parent.fault(a, WRITE).unwrap();
+    assert!(change.flush_tlb && change.flush_code);
+    parent.copy_out(a, b"new").unwrap();
+    let mut data = [0; 6];
+    child.copy_in(a, &mut data).unwrap();
+    assert_eq!(&data, b"parent");
+    assert_ne!(parent.pt.get(a) & !FLAGS, child.pt.get(a) & !FLAGS);
+    let change = child.copy_out(a, b"child!").unwrap();
+    assert!(change.flush_tlb && !change.flush_code);
+    assert_eq!(child.pt.get(a) & !FLAGS, old & !FLAGS);
+    parent.copy_in(a, &mut data).unwrap();
+    assert_eq!(&data, b"newent");
+
+    // A previously unwriteable resident frame still needs COW after mprotect.
+    child.mprotect(a + PAGE, PAGE, READ | WRITE).unwrap();
+    child.copy_out(a + PAGE, b"modified!").unwrap();
+    parent.mprotect(a + PAGE, PAGE, READ).unwrap();
+    let mut data = [0; 9];
+    parent.copy_in(a + PAGE, &mut data).unwrap();
+    assert_eq!(&data, b"protected");
+}
+
+#[test]
+fn failed_fork_preserves_parent_permissions_and_releases_partial_child() {
+    let mut parent = Mm::new(6 * PAGE as usize).unwrap();
+    let (a, _) = parent.mmap(0, PAGE, READ | WRITE, MAP_ANON | MAP_PRIVATE).unwrap();
+    parent.copy_out(a, b"x").unwrap();
+    // Four frames in parent, leaving a root and one branch frame for child.
+    assert!(matches!(parent.fork(), Err(super::errno::ENOMEM)));
+    assert_ne!(parent.pt.get(a) & u64::from(WRITE), 0);
+    let first = parent.empty_peer().unwrap();
+    let second = first.empty_peer().unwrap();
+    assert!(matches!(second.empty_peer(), Err(super::errno::ENOMEM)));
+    assert_eq!(first.pt.get(a), 0);
+    drop(second);
+    assert!(first.empty_peer().is_ok());
+}
+
+#[test]
+fn out_of_memory_across_cow_boundary_changes_neither_pte() {
+    let mut parent = Mm::new(9 * PAGE as usize).unwrap();
+    let (a, _) = parent.mmap(0, 2 * PAGE, READ | WRITE | EXEC, MAP_ANON | MAP_PRIVATE).unwrap();
+    let split = a + PAGE - 1;
+    parent.copy_out(split, b"AB").unwrap();
+    parent.protect_code(split).unwrap();
+    let child = parent.fork().unwrap();
+    let before = [parent.pt.get(split), parent.pt.get(split + 1)];
+    assert_eq!(parent.copy_out(split, b"xy"), Err(super::errno::ENOMEM));
+    assert_eq!([parent.pt.get(split), parent.pt.get(split + 1)], before);
+    let mut data = [0; 2];
+    parent.copy_in(split, &mut data).unwrap();
+    assert_eq!(&data, b"AB");
+    drop(child);
+    assert!(parent.copy_out(split, b"XY").unwrap().flush_code);
+}

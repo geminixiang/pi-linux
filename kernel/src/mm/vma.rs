@@ -8,7 +8,7 @@ struct Vma {
     prot: u8,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Vmas(BTreeMap<u64, Vma>);
 
 impl Vmas {

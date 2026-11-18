@@ -1,19 +1,25 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::ptr;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::host::pool::Mapping;
 
-use super::{errno, PAGE};
+use super::{errno, CODE, LIMIT, PAGE, WRITE};
 
 pub(super) const FLAGS: u64 = PAGE - 1;
 
 struct FramePool {
     mapping: Mapping,
-    next: usize,
+    refs: Vec<u32>,
     free: BinaryHeap<Reverse<usize>>,
 }
+
+// The reservation owns raw bytes, not Rust references. A frame cannot be
+// recycled while any page table owns it. All allocation state is under the
+// pool mutex; translated code accesses only frames already installed in its mm.
+unsafe impl Send for FramePool {}
 
 impl FramePool {
     fn new(bytes: usize) -> Result<Self, i32> {
@@ -25,124 +31,209 @@ impl FramePool {
         if mapping.base.as_ptr().addr() & FLAGS as usize != 0 {
             return Err(errno::ENOMEM);
         }
-        Ok(Self { mapping, next: 0, free: BinaryHeap::new() })
+        Ok(Self { mapping, refs: Vec::new(), free: BinaryHeap::new() })
+    }
+
+    fn available(&self) -> usize {
+        self.mapping.len / PAGE as usize - self.refs.len() + self.free.len()
     }
 
     fn alloc(&mut self) -> Result<u64, i32> {
-        if let Some(Reverse(offset)) = self.free.pop() {
-            let frame = unsafe { self.mapping.base.as_ptr().add(offset) };
+        let index = if let Some(Reverse(index)) = self.free.pop() {
+            debug_assert_eq!(self.refs[index], 0);
+            self.refs[index] = 1;
+            let frame = unsafe { self.mapping.base.as_ptr().add(index * PAGE as usize) };
             unsafe { ptr::write_bytes(frame, 0, PAGE as usize) };
             return Ok(frame as u64);
-        }
-        if self.next == self.mapping.len {
-            return Err(errno::ENOMEM);
-        }
-        let frame = unsafe { self.mapping.base.as_ptr().add(self.next) };
-        self.next += PAGE as usize;
-        Ok(frame as u64)
+        } else {
+            if self.available() == 0 { return Err(errno::ENOMEM); }
+            self.refs.push(1);
+            self.refs.len() - 1
+        };
+        Ok(unsafe { self.mapping.base.as_ptr().add(index * PAGE as usize) } as u64)
     }
 
-    fn free(&mut self, frame: u64) {
-        let offset = frame as usize - self.mapping.base.as_ptr().addr();
-        debug_assert!(offset < self.next && offset & FLAGS as usize == 0);
-        self.free.push(Reverse(offset));
+    fn index(&self, pte: u64) -> usize {
+        ((pte & !FLAGS) as usize - self.mapping.base.as_ptr().addr()) / PAGE as usize
+    }
+
+    fn retain(&mut self, pte: u64) {
+        let index = self.index(pte);
+        debug_assert_ne!(self.refs[index], 0);
+        self.refs[index] += 1;
+    }
+
+    fn release(&mut self, pte: u64) {
+        let index = self.index(pte);
+        self.refs[index] -= 1;
+        if self.refs[index] == 0 { self.free.push(Reverse(index)); }
+    }
+
+    fn shared(&self, pte: u64) -> bool { self.refs[self.index(pte)] > 1 }
+
+    fn copy_frame(&mut self, old: u64) -> Result<u64, i32> {
+        let frame = self.alloc()?;
+        unsafe { ptr::copy_nonoverlapping((old & !FLAGS) as *const u8, frame as *mut u8, PAGE as usize) };
+        self.release(old);
+        Ok(frame | (old & FLAGS))
     }
 }
 
 pub(super) struct PageTable {
-    pool: FramePool,
+    pool: Arc<Mutex<FramePool>>,
     root: u64,
 }
 
 impl PageTable {
     pub(super) fn new(bytes: usize) -> Result<Self, i32> {
-        let mut pool = FramePool::new(bytes)?;
-        let root = pool.alloc()?;
+        Self::with_pool(Arc::new(Mutex::new(FramePool::new(bytes)?)))
+    }
+
+    fn with_pool(pool: Arc<Mutex<FramePool>>) -> Result<Self, i32> {
+        let root = pool.lock().unwrap().alloc()?;
         Ok(Self { pool, root })
     }
 
-    pub(super) fn root(&self) -> *mut u64 {
-        self.root as *mut u64
+    pub(super) fn empty_peer(&self) -> Result<Self, i32> { Self::with_pool(self.pool.clone()) }
+
+    pub(super) fn fork(&mut self) -> Result<Self, i32> {
+        let child = self.empty_peer()?;
+        let mut pool = self.pool.lock().unwrap();
+        // The parent's writable entries are untouched until the whole child
+        // table is allocated; on ENOMEM the child's Drop unwinds all retains.
+        visit(self.root, 0, LIMIT, |va, _, old| {
+            let table = path(child.root, va, &mut pool)?;
+            pool.retain(old);
+            slot(table, va >> 12).store(old & !(u64::from(WRITE) | CODE), Relaxed);
+            Ok(())
+        })?;
+        visit(self.root, 0, LIMIT, |_, pte, old| {
+            pte.store(old & !u64::from(WRITE), Relaxed);
+            Ok(())
+        })?;
+        Ok(child)
     }
 
+    pub(super) fn root(&self) -> *mut u64 { self.root as *mut u64 }
+
     pub(super) fn bounds(&self) -> (*mut u8, usize) {
-        (self.pool.mapping.base.as_ptr(), self.pool.mapping.len)
+        let pool = self.pool.lock().unwrap();
+        (pool.mapping.base.as_ptr(), pool.mapping.len)
     }
 
     pub(super) fn get(&self, va: u64) -> u64 {
-        let l1 = slot(self.root, va >> 30).load(Relaxed);
-        if l1 == 0 { return 0; }
-        let l2 = slot(l1, va >> 21).load(Relaxed);
-        if l2 == 0 { return 0; }
-        slot(l2, va >> 12).load(Relaxed)
+        self.leaf(va).map_or(0, |pte| pte.load(Relaxed))
     }
 
-    fn path(&mut self, va: u64) -> Result<u64, i32> {
-        let mut table = self.root;
-        for shift in [30, 21] {
-            let entry = slot(table, va >> shift);
-            let mut child = entry.load(Relaxed);
-            if child == 0 {
-                child = self.pool.alloc()?;
-                entry.store(child, Relaxed);
-            }
-            table = child;
-        }
-        Ok(table)
+    fn leaf(&self, va: u64) -> Option<&AtomicU64> {
+        let l1 = slot(self.root, va >> 30).load(Relaxed);
+        if l1 == 0 { return None; }
+        let l2 = slot(l1, va >> 21).load(Relaxed);
+        if l2 == 0 { return None; }
+        Some(slot(l2, va >> 12))
     }
 
     pub(super) fn ensure(&mut self, va: u64, perms: u8) -> Result<u64, i32> {
-        let l2 = self.path(va)?;
-        let pte = slot(l2, va >> 12);
-        let old = pte.load(Relaxed);
+        let old = self.get(va);
         if old != 0 { return Ok(old); }
-        let new = self.pool.alloc()? | u64::from(perms);
-        pte.store(new, Relaxed);
+        let mut pool = self.pool.lock().unwrap();
+        let l2 = path(self.root, va, &mut pool)?;
+        let new = pool.alloc()? | u64::from(perms);
+        slot(l2, va >> 12).store(new, Relaxed);
         Ok(new)
     }
 
+    pub(super) fn make_private(&mut self, start: u64, end: u64) -> Result<(), i32> {
+        let mut pool = self.pool.lock().unwrap();
+        if end - start > PAGE {
+            let mut needed = 0;
+            visit(self.root, start, end, |_, _, old| {
+                needed += usize::from(pool.shared(old));
+                Ok(())
+            })?;
+            if needed > pool.available() { return Err(errno::ENOMEM); }
+        }
+        visit(self.root, start, end, |_, pte, old| {
+            if pool.shared(old) { pte.store(pool.copy_frame(old)?, Relaxed); }
+            Ok(())
+        })
+    }
+
     pub(super) fn change(&mut self, va: u64, f: impl FnOnce(u64) -> u64) {
-        let l1 = slot(self.root, va >> 30).load(Relaxed);
-        if l1 == 0 { return; }
-        let l2 = slot(l1, va >> 21).load(Relaxed);
-        if l2 == 0 { return; }
-        let pte = slot(l2, va >> 12);
+        let Some(pte) = self.leaf(va) else { return; };
         let old = pte.load(Relaxed);
         if old != 0 { pte.store(f(old), Relaxed); }
     }
 
     /// Visit only allocated page-table subtrees. Zero returned by `f` frees the leaf.
     pub(super) fn change_range(&mut self, start: u64, end: u64, mut f: impl FnMut(u64) -> u64) {
-        let mut va = start;
-        while va < end {
-            let l1 = slot(self.root, va >> 30).load(Relaxed);
-            if l1 == 0 {
-                va = ((va >> 30) + 1) << 30;
-                continue;
-            }
-            let l2 = slot(l1, va >> 21).load(Relaxed);
-            let limit = end.min(((va >> 21) + 1) << 21);
-            if l2 == 0 {
-                va = limit;
-                continue;
-            }
-            while va < limit {
-                let pte = slot(l2, va >> 12);
-                let old = pte.load(Relaxed);
-                if old != 0 {
-                    let new = f(old);
-                    pte.store(new, Relaxed);
-                    if new == 0 { self.pool.free(old & !FLAGS); }
-                }
-                va += PAGE;
-            }
-        }
+        let mut pool = self.pool.lock().unwrap();
+        visit(self.root, start, end, |_, pte, old| {
+            let new = f(old);
+            pte.store(new, Relaxed);
+            if new == 0 { pool.release(old); }
+            Ok(())
+        }).unwrap();
     }
 }
 
-// Used only on installed table frames, retained until PageTable drops. Every slot
-// is zero-initialized and naturally aligned. C atomically sets the CODE bit; the
-// single-task kernel never runs or frees an mm concurrently with an xl_run call.
+impl Drop for PageTable {
+    fn drop(&mut self) {
+        let mut pool = self.pool.lock().unwrap();
+        fn drop_tree(pool: &mut FramePool, table: u64, depth: u8) {
+            for index in 0..512 {
+                let child = slot(table, index).load(Relaxed);
+                if child == 0 { continue; }
+                if depth == 0 { pool.release(child); } else { drop_tree(pool, child, depth - 1); }
+            }
+            pool.release(table);
+        }
+        drop_tree(&mut pool, self.root, 2);
+    }
+}
+
+fn path(root: u64, va: u64, pool: &mut FramePool) -> Result<u64, i32> {
+    let mut table = root;
+    for shift in [30, 21] {
+        let entry = slot(table, va >> shift);
+        let mut child = entry.load(Relaxed);
+        if child == 0 {
+            child = pool.alloc()?;
+            entry.store(child, Relaxed);
+        }
+        table = child;
+    }
+    Ok(table)
+}
+
+fn visit(
+    root: u64, start: u64, end: u64, mut f: impl FnMut(u64, &AtomicU64, u64) -> Result<(), i32>,
+) -> Result<(), i32> {
+    let mut va = start;
+    while va < end {
+        let l1 = slot(root, va >> 30).load(Relaxed);
+        if l1 == 0 {
+            va = ((va >> 30) + 1) << 30;
+            continue;
+        }
+        let l2 = slot(l1, va >> 21).load(Relaxed);
+        let limit = end.min(((va >> 21) + 1) << 21);
+        if l2 == 0 {
+            va = limit;
+            continue;
+        }
+        while va < limit {
+            let pte = slot(l2, va >> 12);
+            let old = pte.load(Relaxed);
+            if old != 0 { f(va, pte, old)?; }
+            va += PAGE;
+        }
+    }
+    Ok(())
+}
+
+// Installed table frames are aligned and retained until that table drops.
+// C atomically marks CODE; the kernel never edits a table during its xl_run.
 fn slot(table: u64, index: u64) -> &'static AtomicU64 {
     unsafe { &*(table as *const AtomicU64).add((index & 511) as usize) }
 }

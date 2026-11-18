@@ -55,6 +55,19 @@ impl Mm {
         Ok(Self { pt: PageTable::new(ram_bytes)?, vmas: Vmas::default(), brk_start: 0, brk: 0 })
     }
 
+    /// Called with no run lease. Success revokes writable entries in the
+    /// parent, so its TLB must be flushed before the next `xl_run`.
+    #[allow(dead_code)] // Used by the step 2b process loop.
+    pub(crate) fn fork(&mut self) -> Result<Self, i32> {
+        Ok(Self { pt: self.pt.fork()?, vmas: self.vmas.clone(), brk_start: self.brk_start, brk: self.brk })
+    }
+
+    /// Build an exec image in the same pool without touching this mm.
+    #[allow(dead_code)] // Used by the step 2b loader.
+    pub(crate) fn empty_peer(&self) -> Result<Self, i32> {
+        Ok(Self { pt: self.pt.empty_peer()?, vmas: Vmas::default(), brk_start: 0, brk: 0 })
+    }
+
     pub(crate) fn root(&self) -> *mut u64 { self.pt.root() }
     pub(crate) fn pool_bounds(&self) -> (*mut u8, usize) { self.pt.bounds() }
 
@@ -162,13 +175,13 @@ impl Mm {
         let pte = self.pt.ensure(addr, prot)?;
         let mut change = Change::default();
         if pte & u64::from(access) == 0 {
-            if access == WRITE && pte & CODE != 0 {
-                change.flush_code = true;
-                self.pt.change(addr, |p| (p | u64::from(WRITE)) & !CODE);
+            if access == WRITE {
+                self.pt.make_private(page_down(addr), page_down(addr) + PAGE)?;
+                self.enable_write(addr, &mut change);
             } else {
                 self.pt.change(addr, |p| p | u64::from(access));
+                change.flush_tlb = true;
             }
-            change.flush_tlb = true;
         }
         Ok(change)
     }
@@ -221,13 +234,22 @@ impl Mm {
         Ok(())
     }
 
+    fn enable_write(&mut self, addr: u64, change: &mut Change) {
+        self.pt.change(addr, |old| {
+            change.flush_tlb |= old & u64::from(WRITE) == 0;
+            change.flush_code |= old & CODE != 0;
+            (old | u64::from(WRITE)) & !CODE
+        });
+    }
+
     pub(crate) fn copy_out(&mut self, addr: u64, bytes: &[u8]) -> Result<Change, i32> {
+        if bytes.is_empty() { return Ok(Change::default()); }
         self.prepare(addr, bytes.len(), WRITE)?;
+        // Reserve every COW copy before changing any page or guest bytes.
+        self.pt.make_private(page_down(addr), page_up(addr + bytes.len() as u64).unwrap())?;
         let mut change = Change::default();
         for (a, offset, n) in Self::segments(addr, bytes.len())? {
-            let upgraded = self.fault(a, WRITE)?;
-            change.flush_tlb |= upgraded.flush_tlb;
-            change.flush_code |= upgraded.flush_code;
+            self.enable_write(a, &mut change);
             let dst = self.host_addr(a);
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), dst, n) };
         }
@@ -236,7 +258,9 @@ impl Mm {
 
     /// ELF initialization, before giving a task a run lease. Can write RX pages.
     pub(crate) fn populate(&mut self, addr: u64, bytes: &[u8]) -> Result<(), i32> {
+        if bytes.is_empty() { return Ok(()); }
         self.prepare(addr, bytes.len(), 0)?;
+        self.pt.make_private(page_down(addr), page_up(addr + bytes.len() as u64).unwrap())?;
         for (a, offset, n) in Self::segments(addr, bytes.len())? {
             let dst = self.host_addr(a);
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), dst, n) };
