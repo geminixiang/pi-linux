@@ -1,21 +1,24 @@
 use crate::abi::{self, *};
 use crate::fs::{DirPath, HostFs, OpenNode};
-use crate::host::Stdio;
+use crate::host::{HostWait, Stdio};
 use crate::mm::{Change, Mm, PAGE};
+use std::sync::Arc;
+
+mod files;
+mod io;
+mod pipe;
+pub(crate) use files::Files;
+use files::{Descriptor, Fd};
+use io::{IoError, IoResult};
+use pipe::Pipe;
 
 pub(crate) enum Outcome {
     Return(i64, Change),
     Exit(u8),
+    Block,
+    Sigpipe,
+    HostWait(HostWait),
     Unsupported,
-}
-
-struct Descriptor {
-    kind: Fd,
-    cloexec: bool,
-}
-enum Fd {
-    Host(Stdio),
-    File(OpenNode),
 }
 
 pub(crate) struct Syscalls {
@@ -24,12 +27,32 @@ pub(crate) struct Syscalls {
 }
 
 impl Syscalls {
-    pub(crate) fn new() -> Result<Self, i32> {
+    pub(crate) fn new() -> Result<(Self, Files), i32> {
         let mut fds = Vec::new();
+        let mut files = Files::default();
         for fd in 0..3 {
-            fds.push(Stdio::capture(fd)?.map(|s| Descriptor { kind: Fd::Host(s), cloexec: false }));
+            fds.push(Stdio::capture(fd)?.map(|s| {
+                let stdio = Arc::new(s);
+                files.inherited.push(Arc::clone(&stdio));
+                files.new_open(Fd::Host(stdio, Vec::new()), false)
+            }));
         }
-        Ok(Self { fds, clear_child_tid: 0 })
+        Ok((Self { fds, clear_child_tid: 0 }, files))
+    }
+
+    pub(crate) fn fork(&self, files: &mut Files) -> Self {
+        for desc in self.fds.iter().flatten() { files.retain(*desc); }
+        Self { fds: self.fds.clone(), clear_child_tid: 0 }
+    }
+
+    pub(crate) fn close_on_exec(&mut self, files: &mut Files) {
+        for slot in &mut self.fds {
+            if slot.is_some_and(|d| d.cloexec) { files.release(slot.take().unwrap()); }
+        }
+    }
+
+    pub(crate) fn close_all(&mut self, files: &mut Files) {
+        for desc in self.fds.drain(..).flatten() { files.release(desc); }
     }
 
     fn slot(&mut self, fd: u64) -> Result<&mut Option<Descriptor>, i32> {
@@ -37,40 +60,30 @@ impl Syscalls {
         if slot.is_none() { Err(EBADF) } else { Ok(slot) }
     }
 
-    fn fd(&mut self, fd: u64) -> Result<&mut Descriptor, i32> {
-        Ok(self.slot(fd)?.as_mut().unwrap())
+    fn fd(&self, fd: u64) -> Result<Descriptor, i32> {
+        self.fds.get(fd as u32 as usize).and_then(|slot| *slot).ok_or(EBADF)
     }
 
-    fn dir(&mut self, fd: u64, path: &[u8]) -> Result<Option<&DirPath>, i32> {
+    fn dir<'a>(&self, files: &'a Files, fd: u64, path: &[u8]) -> Result<Option<&'a DirPath>, i32> {
         if path.starts_with(b"/") || fd as i32 == AT_FDCWD { return Ok(None); }
-        if let Fd::File(f) = &self.fd(fd)?.kind {
+        if let Fd::File(f) = files.kind(self.fd(fd)?) {
             if let Some(dir) = &f.dir { return Ok(Some(dir)); }
         }
         Err(ENOTDIR)
     }
 
-    fn push(&mut self, descriptor: Descriptor) -> Result<u64, i32> {
-        if let Some(fd) = self.fds.iter().position(Option::is_none) {
-            self.fds[fd] = Some(descriptor);
-            return Ok(fd as u64);
-        }
-        if self.fds.len() >= 1024 { return Err(EMFILE); }
-        let fd = self.fds.len() as u64;
-        self.fds.push(Some(descriptor));
-        Ok(fd)
-    }
-
-    pub(crate) fn call(&mut self, mm: &mut Mm, fs: &HostFs, nr: u64, args: [u64; 6]) -> Outcome {
+    pub(crate) fn call(&mut self, files: &mut Files, mm: &mut Mm, fs: &HostFs, nr: u64, args: [u64; 6]) -> Outcome {
         let r = match nr {
             EXIT_GROUP => return Outcome::Exit(args[0] as u8),
-            SET_TID_ADDRESS => { self.clear_child_tid = args[0]; Ok((1, Change::default())) }
             GETUID => Ok((0, Change::default())),
             BRK => Ok(mm.brk(args[0])),
             MUNMAP => mm.munmap(args[0], args[1]).map(|change| (0, change)),
             MPROTECT => protection(args[2]).and_then(|p| mm.mprotect(args[0], args[1], p)).map(|change| (0, change)),
             MMAP => mmap(mm, args),
-            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | GETDENTS64 | SYS_WRITE | WRITEV => self.file_call(mm, fs, nr, args),
-            // Initial execve is load+bind during spawn. Live execve belongs to 2b.
+            PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
+            SYS_READ | SYS_WRITE | WRITEV => return self.io_call(files, mm, nr, args).into(),
+            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | GETDENTS64 | DUP3 | SENDFILE => self.file_call(files, mm, fs, nr, args),
+            // Live execve and the process and signal calls are dispatched by the task loop.
             _ => return Outcome::Unsupported,
         };
         match r {
@@ -79,21 +92,28 @@ impl Syscalls {
         }
     }
 
-    fn file_call(&mut self, mm: &mut Mm, fs: &HostFs, nr: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<(u64, Change), i32> {
+    fn file_call(&mut self, files: &mut Files, mm: &mut Mm, fs: &HostFs, nr: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<(u64, Change), i32> {
         let value = match nr {
             IOCTL => {
                 self.fd(a)?;
                 if b as u32 == TIOCGWINSZ { return Err(ENOTTY); }
                 return Err(EINVAL);
             }
-            CLOSE => { *self.slot(a)? = None; 0 }
+            CLOSE => { files.release(self.slot(a)?.take().unwrap()); 0 }
             FCNTL => {
-                let f = self.fd(a)?;
+                let f = self.slot(a)?.as_mut().unwrap();
                 match b as u32 {
                     F_GETFD => u64::from(f.cloexec),
                     F_SETFD => { f.cloexec = c as u32 & FD_CLOEXEC != 0; 0 }
                     _ => return Err(EINVAL),
                 }
+            }
+            DUP3 => self.dup3(files, a, b, c as u32)?,
+            SENDFILE => {
+                self.fd(a)?;
+                self.fd(b)?;
+                // Step 2b's input is a pipe. Let cat use its read/write fallback.
+                return Err(EINVAL);
             }
             OPENAT => {
                 let flags = c as u32;
@@ -101,23 +121,30 @@ impl Syscalls {
                 let known = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_LARGEFILE | O_NONBLOCK;
                 if flags & !known != 0 { return Err(EINVAL); }
                 let path = user_path(mm, b)?;
-                let f = fs.open(self.dir(a, &path)?, &path, flags)?;
-                self.push(Descriptor { kind: Fd::File(f), cloexec: flags & O_CLOEXEC != 0 })?
+                let [fd] = self.slots()?;
+                let f = fs.open(self.dir(files, a, &path)?, &path, flags)?;
+                self.set(fd, files.new_open(Fd::File(f), flags & O_CLOEXEC != 0));
+                fd as u64
             }
             NEWFSTATAT => {
                 let flags = d as u32;
                 if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 { return Err(EINVAL); }
                 let path = if b == 0 && flags & AT_EMPTY_PATH != 0 { Vec::new() } else { user_path(mm, b)? };
                 let stat = if path.is_empty() && flags & AT_EMPTY_PATH != 0 && a as i32 != AT_FDCWD {
-                    match &self.fd(a)?.kind { Fd::Host(s) => s.stat()?, Fd::File(f) => f.file.stat()? }
+                    match files.kind(self.fd(a)?) {
+                        Fd::Host(s, _) => s.stat()?,
+                        Fd::File(f) => f.file.stat()?,
+                        Fd::Pipe { id, .. } => Stat { ino: *id as u64 + 1, mode: 0o010600,
+                            nlink: 1, blksize: PAGE as i32, ..Stat::default() },
+                    }
                 } else {
                     let path: &[u8] = if path.is_empty() && flags & AT_EMPTY_PATH != 0 { b"." } else { &path };
-                    fs.stat(self.dir(a, path)?, path, flags & AT_SYMLINK_NOFOLLOW == 0)?
+                    fs.stat(self.dir(files, a, path)?, path, flags & AT_SYMLINK_NOFOLLOW == 0)?
                 };
                 return mm.copy_out(c, &stat.encode()).map(|change| (0, change));
             }
             GETDENTS64 => {
-                let Fd::File(f) = &mut self.fd(a)?.kind else { return Err(ENOTDIR); };
+                let Fd::File(f) = files.kind_mut(self.fd(a)?) else { return Err(ENOTDIR); };
                 let dirents = f.dirents()?;
                 // Returning a short buffer is legal and keeps transient allocations bounded.
                 let limit = (c as u32 as usize).min(64 * 1024);
@@ -125,12 +152,6 @@ impl Syscalls {
                 let change = mm.copy_out(b, &bytes)?;
                 dirents.commit(used);
                 return Ok((bytes.len() as u64, change));
-            }
-            SYS_WRITE | WRITEV => {
-                let Fd::Host(s) = &self.fd(a)?.kind else { return Err(EBADF); };
-                let data = if nr == SYS_WRITE { vec![read_write_buffer(mm, b, c)?] }
-                           else { read_iov(mm, b, c as i32)? };
-                s.writev(&data)? as u64
             }
             _ => unreachable!(),
         };
@@ -151,7 +172,7 @@ fn mmap(mm: &mut Mm, args: [u64; 6]) -> Result<(u64, Change), i32> {
     mm.mmap(addr, len, protection(prot)?, u64::from(flags))
 }
 
-fn user_path(mm: &mut Mm, mut ptr: u64) -> Result<Vec<u8>, i32> {
+pub(crate) fn user_path(mm: &mut Mm, mut ptr: u64) -> Result<Vec<u8>, i32> {
     let mut path = Vec::new();
     let mut chunk = [0; PATH_MAX];
     while path.len() < PATH_MAX {
@@ -167,42 +188,15 @@ fn user_path(mm: &mut Mm, mut ptr: u64) -> Result<Vec<u8>, i32> {
     Err(ENAMETOOLONG)
 }
 
-const WRITE_CAP: usize = 16 * 1024 * 1024;
-
-fn read_write_buffer(mm: &mut Mm, ptr: u64, len: u64) -> Result<Vec<u8>, i32> {
-    let len = len.min(WRITE_CAP as u64) as usize;
-    let mut buf = Vec::new();
-    buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
-    buf.resize(len, 0);
-    mm.copy_in(ptr, &mut buf)?;
-    Ok(buf)
-}
-
-fn read_iov(mm: &mut Mm, ptr: u64, count: i32) -> Result<Vec<Vec<u8>>, i32> {
-    if !(0..=1024).contains(&count) { return Err(EINVAL); }
-    let mut desc = vec![0; count as usize * 16];
-    mm.copy_in(ptr, &mut desc)?;
-    let mut left = WRITE_CAP;
-    let mut data = Vec::new();
-    for d in desc.chunks_exact(16) {
-        let base = u64::from_le_bytes(d[..8].try_into().unwrap());
-        let size = u64::from_le_bytes(d[8..].try_into().unwrap());
-        if size == 0 { continue; }
-        if size > i64::MAX as u64 { return Err(EINVAL); }
-        let len = left.min(size as usize);
-        data.push(read_write_buffer(mm, base, len as u64)?);
-        left -= len;
-        if left == 0 { break; }
-    }
-    Ok(data)
-}
-
 pub(crate) fn name(nr: u64) -> &'static str {
     match nr {
         FCNTL => "fcntl", IOCTL => "ioctl", OPENAT => "openat", CLOSE => "close",
         GETDENTS64 => "getdents64", SYS_WRITE => "write", WRITEV => "writev", NEWFSTATAT => "newfstatat",
+        DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", SENDFILE => "sendfile",
         EXIT_GROUP => "exit_group", SET_TID_ADDRESS => "set_tid_address", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
+        CLONE => "clone", WAIT4 => "wait4", GETPID => "getpid", GETPPID => "getppid",
+        RT_SIGACTION => "rt_sigaction", RT_SIGPROCMASK => "rt_sigprocmask", RT_SIGRETURN => "rt_sigreturn",
         _ => "unknown",
     }
 }

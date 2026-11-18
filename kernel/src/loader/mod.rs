@@ -18,6 +18,8 @@ pub(crate) struct Image {
     pub main: Mapped,
     pub interpreter: Option<Mapped>,
     pub interpreter_path: Option<Vec<u8>>,
+    #[cfg(feature = "xlat")]
+    pub path: Vec<u8>,
 }
 
 struct Elf<'a> {
@@ -29,6 +31,7 @@ struct Elf<'a> {
     interp: Option<&'a [u8]>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Mapped {
     pub bias: u64,
     end: u64,
@@ -117,9 +120,35 @@ impl<'a> Elf<'a> {
 pub(crate) fn load(
     fs: &HostFs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
 ) -> Result<Image, i32> {
-    let bytes = fs.read_elf(path)?;
+    load_in(Mm::new(1 << 30)?, fs, path, argv, env, interpreter)
+}
+
+pub(crate) fn load_in(
+    mut mm: Mm, fs: &HostFs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
+) -> Result<Image, i32> {
+    let mut resolved = path.to_vec();
+    let mut args: Vec<Vec<u8>> = argv.iter().map(|arg| arg.to_vec()).collect();
+    let mut depth = 0;
+    let bytes = loop {
+        let bytes = fs.read_elf(&resolved)?;
+        let Some(script) = bytes.strip_prefix(b"#!") else { break bytes; };
+        if depth == 5 { return Err(crate::abi::ELOOP); }
+        depth += 1;
+        let head = &script[..script.len().min(254)];
+        let line = head.split(|&b| b == b'\n' || b == 0).next().unwrap();
+        let line = trim_right(trim_left(line));
+        if line.is_empty() { return Err(ENOEXEC); }
+        let end = line.iter().position(|b| matches!(b, b' ' | b'\t')).unwrap_or(line.len());
+        if line.len() == end && line.len() == 254 && script.len() > 254 { return Err(ENOEXEC); }
+        let name = line[..end].to_vec();
+        let arg = trim_left(&line[end..]);
+        let mut next = vec![name.clone()];
+        if !arg.is_empty() { next.push(arg.to_vec()); }
+        next.push(std::mem::replace(&mut resolved, name));
+        next.extend(args.into_iter().skip(1));
+        args = next;
+    };
     let elf = Elf::parse(&bytes)?;
-    let mut mm = Mm::new(1 << 30)?;
     let main = elf.map(&mut mm, MAIN_BASE)?;
     // Tiny freestanding ELFs may omit mapped program headers; musl cannot.
     if elf.interp.is_some() && main.phdr.is_none() { return Err(ENOEXEC); }
@@ -130,9 +159,19 @@ pub(crate) fn load(
         if interp.kind != ET_DYN || interp.interp.is_some() { return Err(ENOEXEC); }
         Some(interp.map(&mut mm, INTERP_BASE)?)
     } else { None };
-    let sp = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, argv, env)?;
+    let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
+    let sp = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, &args, env)?;
     let pc = interpreter.as_ref().unwrap_or(&main).entry;
-    Ok(Image { mm, pc, sp, main, interpreter, interpreter_path: elf.interp.map(<[u8]>::to_vec) })
+    Ok(Image { mm, pc, sp, main, interpreter, interpreter_path: elf.interp.map(<[u8]>::to_vec),
+        #[cfg(feature = "xlat")]
+        path: resolved })
+}
+
+fn trim_left(bytes: &[u8]) -> &[u8] {
+    &bytes[bytes.iter().position(|b| !matches!(b, b' ' | b'\t')).unwrap_or(bytes.len())..]
+}
+fn trim_right(bytes: &[u8]) -> &[u8] {
+    &bytes[..bytes.iter().rposition(|b| !matches!(b, b' ' | b'\t')).map_or(0, |i| i + 1)]
 }
 
 fn add(a: u64, b: u64) -> Result<u64, i32> { a.checked_add(b).ok_or(ENOEXEC) }

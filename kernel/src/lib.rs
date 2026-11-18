@@ -6,6 +6,7 @@ mod host;
 mod loader;
 mod mm;
 mod syscall;
+mod signal;
 #[cfg(feature = "xlat")]
 pub mod task;
 #[cfg(feature = "xlat")]

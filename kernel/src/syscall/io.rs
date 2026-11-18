@@ -1,0 +1,130 @@
+use super::*;
+
+pub(super) enum IoError {
+    Errno(i32),
+    Block,
+    HostWait(HostWait),
+    Sigpipe,
+}
+pub(super) type IoResult = Result<(u64, Change), IoError>;
+
+impl IoError {
+    pub(super) fn would_block(nonblock: bool) -> Self {
+        if nonblock { Self::Errno(EAGAIN) } else { Self::Block }
+    }
+}
+
+impl From<i32> for IoError {
+    fn from(errno: i32) -> Self { Self::Errno(errno) }
+}
+
+impl From<IoResult> for Outcome {
+    fn from(r: IoResult) -> Self {
+        match r {
+            Ok((n, change)) => Self::Return(n as i64, change),
+            Err(IoError::Errno(e)) => Self::Return(-i64::from(e), Change::default()),
+            Err(IoError::Block) => Self::Block,
+            Err(IoError::HostWait(w)) => Self::HostWait(w),
+            Err(IoError::Sigpipe) => Self::Sigpipe,
+        }
+    }
+}
+
+const READ_CAP: usize = 64 * 1024;
+const WRITE_CAP: usize = 16 * 1024 * 1024;
+
+impl Syscalls {
+    pub(super) fn io_call(&self, files: &mut Files, mm: &mut Mm, nr: u64, [fd, addr, count, ..]: [u64; 6]) -> IoResult {
+        let desc = self.fd(fd)?;
+        if nr == SYS_READ { return read(files, mm, desc, addr, count); }
+        let iov = if nr == WRITEV { iovecs(mm, addr, count as i32)? } else { vec![(addr, count)] };
+        let len = iov.iter().fold(0, |acc: u64, (_, n)| acc.saturating_add(*n)).min(WRITE_CAP as u64) as usize;
+        match files.kind(desc) {
+            Fd::Host(s, _) if s.can_write() => {
+                let data = write_buffers(mm, &iov, len)?;
+                let n = match s.writev(&data) {
+                    Err(EAGAIN) => return Err(IoError::HostWait(s.wait_for(true))),
+                    Err(EPIPE) => return Err(IoError::Sigpipe),
+                    r => r?,
+                };
+                Ok((n as u64, Change::default()))
+            }
+            Fd::Pipe { id, write: true, nonblock } => {
+                let (id, nonblock) = (*id, *nonblock);
+                let pipe = files.pipes[id].as_mut().unwrap();
+                let bytes = pipe.writable(len, nonblock)?;
+                let data = write_buffers(mm, &iov, bytes)?;
+                pipe.write(&data, bytes)
+            }
+            _ => Err(EBADF.into()),
+        }
+    }
+}
+
+fn read(files: &mut Files, mm: &mut Mm, d: Descriptor, addr: u64, count: u64) -> IoResult {
+    let len = count.min(READ_CAP as u64) as usize;
+    if let Fd::Pipe { id, write, nonblock } = *files.kind(d) {
+        if write { return Err(EBADF.into()); }
+        return files.pipes[id].as_mut().unwrap().read(mm, addr, len as u64, nonblock);
+    }
+    match files.kind_mut(d) {
+        Fd::File(f) => {
+            if f.dir.is_some() { return Err(EISDIR.into()); }
+            let mut data = buffer(len)?;
+            let n = if len == 0 { 0 } else { f.file.read_at(&mut data, f.offset)? };
+            let change = mm.copy_out(addr, &data[..n])?;
+            f.offset += n as u64;
+            Ok((n as u64, change))
+        }
+        Fd::Host(s, pending) if s.can_read() => {
+            if len != 0 && pending.is_empty() {
+                let mut data = buffer(len)?;
+                let n = match s.read(&mut data) {
+                    Err(EAGAIN) => return Err(IoError::HostWait(s.wait_for(false))),
+                    r => r?,
+                };
+                data.truncate(n);
+                // Preserve bytes consumed from the host if the guest copy fails.
+                *pending = data;
+            }
+            let n = len.min(pending.len());
+            let change = mm.copy_out(addr, &pending[..n])?;
+            pending.drain(..n);
+            Ok((n as u64, change))
+        }
+        _ => Err(EBADF.into()),
+    }
+}
+
+fn buffer(len: usize) -> Result<Vec<u8>, i32> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+    buf.resize(len, 0);
+    Ok(buf)
+}
+
+fn write_buffers(mm: &mut Mm, iov: &[(u64, u64)], mut left: usize) -> Result<Vec<Vec<u8>>, i32> {
+    let mut data = Vec::new();
+    for &(ptr, size) in iov {
+        if left == 0 { break; }
+        if size == 0 { continue; }
+        let len = left.min(size as usize);
+        let mut segment = buffer(len)?;
+        mm.copy_in(ptr, &mut segment)?;
+        data.push(segment);
+        left -= len;
+    }
+    Ok(data)
+}
+
+fn iovecs(mm: &mut Mm, ptr: u64, count: i32) -> Result<Vec<(u64, u64)>, i32> {
+    if !(0..=1024).contains(&count) { return Err(EINVAL); }
+    let mut desc = buffer(count as usize * 16)?;
+    mm.copy_in(ptr, &mut desc)?;
+    desc.chunks_exact(16).map(|d| {
+        let base = u64::from_le_bytes(d[..8].try_into().unwrap());
+        let size = u64::from_le_bytes(d[8..].try_into().unwrap());
+        if size > i64::MAX as u64 { return Err(EINVAL); }
+        Ok((base, size))
+    }).collect()
+}

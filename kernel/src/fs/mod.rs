@@ -5,7 +5,7 @@ use crate::host::{self, DirStream, HostFile};
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
 
 const S_IFMT: u32 = 0o170000;
 const S_IFDIR: u32 = 0o040000;
@@ -17,7 +17,7 @@ pub(crate) struct HostFs {
 }
 
 #[derive(Clone)]
-pub(crate) struct DirPath(Vec<Rc<HostFile>>);
+pub(crate) struct DirPath(Vec<Arc<HostFile>>);
 
 impl DirPath {
     fn file(&self) -> &HostFile {
@@ -32,14 +32,15 @@ struct Node {
 }
 
 pub(crate) struct OpenNode {
-    pub file: Rc<HostFile>,
+    pub file: Arc<HostFile>,
     pub dir: Option<DirPath>,
     pub dirents: Option<Dirents>,
+    pub offset: u64,
 }
 
 impl HostFs {
     pub(crate) fn open_root(path: &Path) -> Result<Self, i32> {
-        Ok(Self { root: DirPath(vec![Rc::new(host::open_root(path)?)]) })
+        Ok(Self { root: DirPath(vec![Arc::new(host::open_root(path)?)]) })
     }
 
     fn resolve(&self, base: Option<&DirPath>, path: &[u8], follow: bool) -> Result<Node, i32> {
@@ -77,7 +78,7 @@ impl HostFs {
                 return Ok(Node { parent: dirs, name, stat });
             } else if stat.mode & S_IFMT == S_IFDIR {
                 let fd = host::search_at(dirs.file(), &name)?;
-                dirs.0.push(Rc::new(fd));
+                dirs.0.push(Arc::new(fd));
             } else {
                 return Err(abi::ENOTDIR);
             }
@@ -97,7 +98,7 @@ impl HostFs {
         if flags & abi::O_DIRECTORY != 0 && kind != S_IFDIR { return Err(abi::ENOTDIR); }
         // Opening host device nodes is not supported by the read-only mount.
         if kind != S_IFDIR && kind != S_IFREG { return Err(abi::EACCES); }
-        let file = Rc::new(host::open_at(node.parent.file(), &node.name, kind == S_IFDIR)?);
+        let file = Arc::new(host::open_at(node.parent.file(), &node.name, kind == S_IFDIR)?);
         let actual = file.stat()?.mode & S_IFMT;
         if actual != kind { return Err(abi::EAGAIN); }
         if kind == S_IFDIR {
@@ -105,9 +106,9 @@ impl HostFs {
             if node.name.as_c_str() != c"." {
                 dir.0.push(file.clone());
             }
-            Ok(OpenNode { file, dir: Some(dir), dirents: None })
+            Ok(OpenNode { file, dir: Some(dir), dirents: None, offset: 0 })
         } else {
-            Ok(OpenNode { file, dir: None, dirents: None })
+            Ok(OpenNode { file, dir: None, dirents: None, offset: 0 })
         }
     }
 

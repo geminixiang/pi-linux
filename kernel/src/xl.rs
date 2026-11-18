@@ -3,6 +3,7 @@ use std::mem::{align_of, offset_of, size_of};
 use std::ptr::NonNull;
 
 #[repr(C, align(16))]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Cpu {
     pub x: [u64; 31],
     pub sp: u64,
@@ -39,6 +40,8 @@ unsafe extern "C" {
     pub fn xl_tlb_flush(cpu: *mut Cpu);
     pub fn xl_cache_flush(cache: *mut Cache);
     pub fn xl_run(cpu: *mut Cpu) -> c_int;
+    pub fn xl_kick(cpu: *mut Cpu);
+    pub fn xl_clear_exclusive(cpu: *mut Cpu);
     fn xl_abi_check(offsets: *const u32, count: usize) -> c_int;
     pub fn xl_cache_set_regprof(cache: *mut Cache, enable: c_int);
     pub fn xl_cache_stats(cache: *const Cache, out: *mut u64);
@@ -50,6 +53,10 @@ pub(crate) struct State {
     pub cpu: NonNull<Cpu>,
     pub cache: NonNull<Cache>,
 }
+// The allocations have a single owner and no C thread affinity. A Task
+// transfers ownership once to its worker; concurrent kicks are atomic in C.
+unsafe impl Send for State {}
+
 impl State {
     pub fn new() -> Result<Self, i32> {
         use crate::abi::{EINVAL, ENOMEM};

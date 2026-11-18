@@ -1,0 +1,239 @@
+use super::*;
+use crate::abi::*;
+use crate::mm::Mm;
+
+pub(super) enum Call {
+    Io(Outcome),
+    Gone,
+    Killed(u8),
+}
+
+fn ret(v: i64) -> Call { Call::Io(Outcome::Return(v, Change::default())) }
+fn result(r: Result<Change, i32>) -> Call {
+    match r { Ok(change) => Call::Io(Outcome::Return(0, change)), Err(e) => ret(neg(e)) }
+}
+
+impl Instance {
+    pub(super) fn syscall(self: &Arc<Self>, k: &mut Kernel, pid: u32, task: &mut Task, nr: u64, a: [u64; 6]) -> Call {
+        match nr {
+            GETPID => ret(i64::from(pid)),
+            GETPPID => ret(i64::from(k.procs[&pid].ppid)),
+            SET_TID_ADDRESS => { task.syscalls.clear_child_tid = a[0]; ret(i64::from(pid)) }
+            CLONE => ret(self.fork(k, pid, task, a).map_or_else(neg, i64::from)),
+            WAIT4 => k.wait4(pid, &mut task.image.mm, a),
+            EXECVE => match self.exec(k, pid, task, a) {
+                Ok(()) => Call::Gone,
+                Err(e) => ret(neg(e)),
+            },
+            RT_SIGACTION => {
+                let p = k.procs.get_mut(&pid).unwrap();
+                let r = p.signals.action(&mut task.image.mm, a);
+                if r.is_ok() && p.signals.auto_reap() {
+                    k.procs.retain(|_, child| child.ppid != pid || child.zombie.is_none());
+                }
+                result(r)
+            }
+            RT_SIGPROCMASK => result(k.procs.get_mut(&pid).unwrap().signals.procmask(&mut task.image.mm, a)),
+            RT_SIGRETURN => {
+                let cpu = task.state.cpu.as_ptr();
+                match k.procs.get_mut(&pid).unwrap().signals.sigreturn(&mut task.image.mm, unsafe { &mut *cpu }) {
+                    Ok(()) => { unsafe { xl::xl_clear_exclusive(cpu); } Call::Gone }
+                    Err(_) => Call::Killed(signal::SIGSEGV),
+                }
+            }
+            _ => Call::Io(task.syscalls.call(&mut k.files, &mut task.image.mm, &k.fs, nr, a)),
+        }
+    }
+
+    fn fork(self: &Arc<Self>, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<u32, i32> {
+        if a[0] != u64::from(signal::SIGCHLD) || a[1] != 0 { return Err(EINVAL); }
+        let child = k.next_pid;
+        let next = child.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(EAGAIN)?;
+        let state = xl::State::new()?;
+        let mm = task.image.mm.fork()?;
+        // The parent lost W even if the host-thread allocation below fails.
+        task.flush(Change { flush_tlb: true, flush_code: false });
+        let mut regs = unsafe { *task.state.cpu.as_ptr() };
+        regs.x[0] = 0;
+        let image = loader::Image { mm, pc: regs.pc, sp: regs.sp, main: task.image.main.clone(),
+            interpreter: task.image.interpreter.clone(), interpreter_path: task.image.interpreter_path.clone(),
+            path: task.image.path.clone() };
+        let inst = self.clone();
+        // The worker cannot take its initial Task until we release the lock.
+        std::thread::Builder::new().stack_size(512 * 1024)
+            .spawn(move || inst.run_task(child)).map_err(|_| EAGAIN)?;
+        let syscalls = task.syscalls.fork(&mut k.files);
+        let child_task = Task { image, syscalls, state };
+        child_task.bind(self.regprof, regs);
+        k.procs.insert(child, Process::new(pid, child_task, k.procs[&pid].signals.fork()));
+        k.next_pid = next;
+        Ok(child)
+    }
+
+    fn exec(&self, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<(), i32> {
+        let path = syscall::user_path(&mut task.image.mm, a[0])?;
+        let mut left = (2 << 20) - (path.len() + 1);
+        let argv = read_strings(&mut task.image.mm, a[1], &mut left)?;
+        let env = read_strings(&mut task.image.mm, a[2], &mut left)?;
+        let argv: Vec<_> = argv.iter().map(Vec::as_slice).collect();
+        let env: Vec<_> = env.iter().map(Vec::as_slice).collect();
+        let mm = task.image.mm.empty_peer()?;
+        let mut image = loader::load_in(mm, &k.fs, &path, &argv, &env, self.interpreter.as_deref())?;
+        signal::map_trampoline(&mut image.mm)?;
+        // No guest-visible changes until the complete new image is viable.
+        let prior = std::mem::replace(&mut task.image, image);
+        task.syscalls.close_on_exec(&mut k.files);
+        task.syscalls.clear_child_tid = 0;
+        k.procs.get_mut(&pid).unwrap().signals.exec();
+        task.flush(Change { flush_tlb: false, flush_code: true });
+        task.bind(self.regprof, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        drop(prior);
+        self.wake.notify_all();
+        Ok(())
+    }
+
+    pub(super) fn finish(&self, k: &mut Kernel, pid: u32, mut task: Task, status: i32) {
+        let cache = task.state.cache.as_ptr();
+        let mut stats = [0u64; 2];
+        let mut regs = [0u64; 32];
+        unsafe {
+            xl::xl_cache_stats(cache, stats.as_mut_ptr());
+            if self.regprof { xl::xl_regprof(cache, regs.as_mut_ptr()); }
+        }
+        for (total, n) in k.stats.iter_mut().zip(stats) { *total += n; }
+        for (total, n) in k.regprof.iter_mut().zip(regs) { *total += n; }
+        task.syscalls.close_all(&mut k.files);
+        drop(task);
+        k.procs.retain(|_, p| {
+            if p.ppid != pid { return true; }
+            p.ppid = 0;
+            p.zombie.is_none()
+        });
+        let parent = k.procs[&pid].ppid;
+        let keep = if let Some(p) = k.procs.get_mut(&parent) {
+            p.signals.post(Event::child(pid, status));
+            if p.signals.ready() { p.kick(); }
+            !p.signals.auto_reap()
+        } else { false };
+        if keep { k.procs.get_mut(&pid).unwrap().zombie = Some(status); }
+        else { k.procs.remove(&pid); }
+        if pid == ROOT {
+            k.stopping = true;
+            for p in k.procs.values() { p.kick(); }
+        }
+        self.wake.notify_all();
+    }
+}
+
+impl Kernel {
+    fn wait4(&mut self, pid: u32, mm: &mut Mm, [selector, status, flags, usage, ..]: [u64; 6]) -> Call {
+        let selector = selector as i32;
+        const WNOHANG: u32 = 1;
+        // One initial process group; there are no group-changing calls in 2b.
+        if (flags as u32) & !(WNOHANG | 2 | 8) != 0 { return ret(neg(EINVAL)); }
+        let mut live = false;
+        let mut zombie = None;
+        for (&id, child) in &self.procs {
+            if child.ppid != pid || !(selector == -1 || selector == 0 || selector == -(ROOT as i32) || selector == id as i32) { continue; }
+            if let Some(code) = child.zombie { zombie = Some((id, code)); break; }
+            live = true;
+        }
+        let Some((child, code)) = zombie else {
+            return if !live { ret(neg(ECHILD)) }
+                else if flags as u32 & WNOHANG != 0 { ret(0) }
+                else { Call::Io(Outcome::Block) };
+        };
+        let mut change = Change::default();
+        for (addr, data) in [(status, code.to_le_bytes().as_slice()), (usage, &[0u8; 144])] {
+            if addr == 0 { continue; }
+            match mm.copy_out(addr, data) {
+                Ok(next) => { change.flush_tlb |= next.flush_tlb; change.flush_code |= next.flush_code; }
+                Err(e) => return Call::Io(Outcome::Return(neg(e), change)),
+            }
+        }
+        self.procs.remove(&child);
+        Call::Io(Outcome::Return(i64::from(child), change))
+    }
+}
+
+fn read_strings(mm: &mut Mm, mut addr: u64, left: &mut usize) -> Result<Vec<Vec<u8>>, i32> {
+    let mut out = Vec::new();
+    if addr == 0 { return Ok(out); }
+    loop {
+        let mut word = [0; 8];
+        mm.copy_in(addr, &mut word)?;
+        let mut ptr = u64::from_le_bytes(word);
+        if ptr == 0 { return Ok(out); }
+        *left = left.checked_sub(8).ok_or(E2BIG)?;
+        let mut s = Vec::new();
+        loop {
+            let n = (4096 - (ptr as usize & 4095)).min(131072 - s.len()).min(*left);
+            if n == 0 { return Err(E2BIG); }
+            let mut page = [0; 4096];
+            mm.copy_in(ptr, &mut page[..n])?;
+            if let Some(end) = page[..n].iter().position(|&b| b == 0) {
+                *left -= end + 1;
+                s.extend_from_slice(&page[..end]);
+                break;
+            }
+            *left -= n;
+            s.extend_from_slice(&page[..n]);
+            ptr = ptr.checked_add(n as u64).ok_or(EFAULT)?;
+        }
+        out.push(s);
+        addr = addr.checked_add(8).ok_or(EFAULT)?;
+    }
+}
+
+pub(super) fn trace(pid: u32, nr: u64, args: [u64; 6], result: &Call) {
+    let ret = match result {
+        Call::Io(Outcome::Return(v, _)) => v.to_string(),
+        Call::Io(Outcome::Unsupported) => "-1 ENOSYS".into(),
+        Call::Io(Outcome::Sigpipe) => "-1 EPIPE".into(),
+        Call::Io(Outcome::Block | Outcome::HostWait(_)) => "<blocked>".into(),
+        Call::Io(Outcome::Exit(_)) | Call::Killed(_) => "?".into(),
+        Call::Gone => "0".into(),
+    };
+    let [a, b, c, d, e, f] = args;
+    eprintln!("[{pid}] {}({a:#x}, {b:#x}, {c:#x}, {d:#x}, {e:#x}, {f:#x}) = {ret}", syscall::name(nr));
+}
+
+impl Instance {
+    pub(super) fn translator_exit(&self, k: &mut Kernel, pid: u32, task: &mut Task, event: i32) {
+        let regs = unsafe { &*task.state.cpu.as_ptr() };
+        let signal = match event {
+            xl::FAULT | xl::CODE_WRITABLE => {
+                if regs.fault_access & xl::ALIGN_FAULT != 0 {
+                    let _ = writeln!(k.log, "SIGBUS pc={:#x} addr={:#x} alignment", regs.pc, regs.fault_addr);
+                    Event::fault(signal::SIGBUS, 1, regs.fault_addr)
+                } else {
+                    let fix = if event == xl::FAULT { task.image.mm.fault(regs.fault_addr, regs.fault_access as u8) }
+                        else { task.image.mm.protect_code(regs.fault_addr) };
+                    match fix {
+                        Ok(change) => { task.flush(change); return; }
+                        Err(e) => {
+                            let _ = writeln!(k.log, "fault pc={:#x} addr={:#x} access={} errno={e}", regs.pc, regs.fault_addr, regs.fault_access);
+                            if e == ENOMEM { Event::simple(signal::SIGKILL) }
+                            else { Event::fault(signal::SIGSEGV, 1, regs.fault_addr) }
+                        }
+                    }
+                }
+            }
+            xl::UNDEF | xl::BRK => {
+                let image = &task.image;
+                let loc = image.main.file_offset(regs.pc).map(|off| (image.path.as_slice(), off)).or_else(|| {
+                    image.interpreter.as_ref()?.file_offset(regs.pc).map(|off| (
+                        self.interpreter.as_deref().or(image.interpreter_path.as_deref()).unwrap_or(b"<interpreter>"), off))
+                });
+                let _ = writeln!(k.log, "{} pc={:#x} word={:#010x} file={:?} offset={:#x}",
+                    if event == xl::UNDEF { "SIGILL" } else { "SIGTRAP" }, regs.pc, regs.insn,
+                    String::from_utf8_lossy(loc.map_or(b"?", |l| l.0)), loc.map_or(0, |l| l.1));
+                Event::fault(if event == xl::UNDEF { signal::SIGILL } else { signal::SIGTRAP }, 1, regs.pc)
+            }
+            xl::CACHE_FULL => { task.flush(Change { flush_code: true, flush_tlb: false }); return; }
+            xl::POLL => return,
+            _ => { let _ = writeln!(k.log, "translator error {event} pc={:#x}", regs.pc); Event::simple(signal::SIGKILL) }
+        };
+        k.procs.get_mut(&pid).unwrap().signals.post(signal);
+    }
+}

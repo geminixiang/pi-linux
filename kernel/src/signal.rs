@@ -1,0 +1,219 @@
+//! Linux arm64 signal state. Step 2b has exactly one task per process, so the
+//! process's dispositions and pending queue live with that task's mask.
+use crate::{abi, mm::{Change, Mm}};
+use std::collections::VecDeque;
+
+#[cfg(feature = "xlat")]
+mod frame;
+#[cfg(feature = "xlat")]
+pub(crate) use frame::{Delivery, map_trampoline};
+#[cfg(test)]
+mod tests;
+
+pub(crate) const SIGILL: u8 = 4;
+pub(crate) const SIGTRAP: u8 = 5;
+pub(crate) const SIGBUS: u8 = 7;
+pub(crate) const SIGKILL: u8 = 9;
+pub(crate) const SIGSEGV: u8 = 11;
+pub(crate) const SIGPIPE: u8 = 13;
+pub(crate) const SIGCHLD: u8 = 17;
+const SIGCONT: u8 = 18;
+const SIGSTOP: u8 = 19;
+const SIGURG: u8 = 23;
+const SIGWINCH: u8 = 28;
+const SIG_IGN: u64 = 1;
+const SA_NOCLDSTOP: u64 = 1;
+const SA_NOCLDWAIT: u64 = 2;
+const SA_SIGINFO: u64 = 4;
+const SA_EXPOSE_TAGBITS: u64 = 0x800;
+const SA_RESTORER: u64 = 0x0400_0000;
+const SA_ONSTACK: u64 = 0x0800_0000;
+const SA_RESTART: u64 = 0x1000_0000;
+const SA_NODEFER: u64 = 0x4000_0000;
+const SA_RESETHAND: u64 = 0x8000_0000;
+const KNOWN_FLAGS: u64 = SA_NOCLDSTOP | SA_NOCLDWAIT | SA_SIGINFO | SA_EXPOSE_TAGBITS
+    | SA_RESTORER | SA_ONSTACK | SA_RESTART | SA_NODEFER | SA_RESETHAND;
+
+const fn bit(signo: u8) -> u64 { 1 << (signo - 1) }
+fn maskable(mask: u64) -> u64 { mask & !(bit(SIGKILL) | bit(SIGSTOP)) }
+fn word(bytes: &[u8], off: usize) -> u64 { u64::from_le_bytes(bytes[off..off+8].try_into().unwrap()) }
+fn put(bytes: &mut [u8], off: usize, value: u64) { bytes[off..off+8].copy_from_slice(&value.to_le_bytes()); }
+
+#[derive(Clone, Copy, Default)]
+struct Action {
+    handler: u64,
+    flags: u64,
+    restorer: u64,
+    mask: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Event {
+    signo: u8,
+    code: i32,
+    data: Data,
+}
+
+#[derive(Clone, Copy)]
+enum Data {
+    None,
+    Fault(u64),
+    Child { pid: u32, status: i32 },
+}
+
+impl Event {
+    pub(crate) fn simple(signo: u8) -> Self { Self { signo, code: 0x80, data: Data::None } }
+    pub(crate) fn fault(signo: u8, code: i32, addr: u64) -> Self { Self { signo, code, data: Data::Fault(addr) } }
+    pub(crate) fn child(pid: u32, wait_status: i32) -> Self {
+        let signal = wait_status & 0x7f;
+        let (code, status) = if signal == 0 { (1, (wait_status >> 8) & 0xff) } else { (2, signal) };
+        Self { signo: SIGCHLD, code, data: Data::Child { pid, status } }
+    }
+    fn synchronous(self) -> bool { matches!(self.data, Data::Fault(_)) }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Disposition { Ignore, Stop, Terminate, Catch }
+
+pub(crate) struct Signals {
+    actions: [Action; 64],
+    pending: VecDeque<Event>,
+    mask: u64,
+    stopped: bool,
+}
+
+impl Default for Signals {
+    fn default() -> Self {
+        Self { actions: [Action::default(); 64], pending: VecDeque::new(), mask: 0, stopped: false }
+    }
+}
+
+impl Signals {
+    pub(crate) fn fork(&self) -> Self {
+        Self { actions: self.actions, mask: self.mask, ..Self::default() }
+    }
+
+    pub(crate) fn exec(&mut self) {
+        for action in &mut self.actions {
+            if action.handler != SIG_IGN { action.handler = 0; }
+            action.flags = 0;
+            action.restorer = 0;
+            action.mask = 0;
+        }
+        // Exec preserves the current thread's signal mask and pending signals.
+    }
+
+    fn get(&self, signo: u8) -> Action { self.actions[usize::from(signo - 1)] }
+
+    pub(crate) fn auto_reap(&self) -> bool {
+        let action = self.get(SIGCHLD);
+        action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT != 0
+    }
+
+    pub(crate) fn action(&mut self, mm: &mut Mm, [signo, new, old, size, ..]: [u64; 6]) -> Result<Change, i32> {
+        if size != 8 || !(1..=64).contains(&signo) || (new != 0 && matches!(signo as u8, SIGKILL | SIGSTOP)) {
+            return Err(abi::EINVAL);
+        }
+        let signo = signo as u8;
+        let mut wire = [0; 32];
+        let mut change = Change::default();
+        let updated = if new == 0 { None } else {
+            mm.copy_in(new, &mut wire)?;
+            Some(Action { handler: word(&wire, 0), flags: word(&wire, 8) & KNOWN_FLAGS,
+                restorer: word(&wire, 16), mask: maskable(word(&wire, 24)) })
+        };
+        if old != 0 {
+            let value = self.get(signo);
+            for (i, x) in [value.handler, value.flags, value.restorer, value.mask].into_iter().enumerate() {
+                put(&mut wire, i * 8, x);
+            }
+            change = mm.copy_out(old, &wire)?;
+        }
+        if let Some(value) = updated {
+            self.actions[usize::from(signo - 1)] = value;
+            if self.disposition(Event::simple(signo)) == Disposition::Ignore {
+                self.pending.retain(|event| event.signo != signo || event.synchronous());
+            }
+        }
+        Ok(change)
+    }
+
+    pub(crate) fn procmask(&mut self, mm: &mut Mm, [how, set, old, size, ..]: [u64; 6]) -> Result<Change, i32> {
+        if size != 8 { return Err(abi::EINVAL); }
+        let mut change = Change::default();
+        let next = if set == 0 { self.mask } else {
+            let mut value = [0; 8];
+            mm.copy_in(set, &mut value)?;
+            let value = maskable(u64::from_le_bytes(value));
+            match how as i32 {
+                0 => self.mask | value,
+                1 => self.mask & !value,
+                2 => value,
+                _ => return Err(abi::EINVAL),
+            }
+        };
+        if old != 0 { change = mm.copy_out(old, &self.mask.to_le_bytes())?; }
+        self.mask = next;
+        Ok(change)
+    }
+
+    fn disposition(&self, event: Event) -> Disposition {
+        let handler = self.get(event.signo).handler;
+        if event.synchronous() && (handler == SIG_IGN || self.mask & bit(event.signo) != 0) {
+            return Disposition::Terminate;
+        }
+        match handler {
+            SIG_IGN => Disposition::Ignore,
+            0 => match event.signo {
+                SIGCHLD | SIGCONT | SIGURG | SIGWINCH => Disposition::Ignore,
+                SIGSTOP | 20..=22 => Disposition::Stop,
+                _ => Disposition::Terminate,
+            },
+            _ => Disposition::Catch,
+        }
+    }
+
+    pub(crate) fn post(&mut self, event: Event) {
+        match event.signo {
+            SIGCONT => {
+                self.stopped = false;
+                self.pending.retain(|e| !matches!(e.signo, SIGSTOP | 20..=22));
+            }
+            SIGSTOP | 20..=22 => self.pending.retain(|e| e.signo != SIGCONT),
+            _ => (),
+        }
+        // Keep a blocked signal even if currently ignored: it might be caught by
+        // the time it is unblocked. Standard signals coalesce; RT signals do not.
+        if !event.synchronous() {
+            if self.mask & bit(event.signo) == 0 && self.disposition(event) == Disposition::Ignore { return; }
+            if event.signo < 32 && self.pending.iter().any(|e| e.signo == event.signo) { return; }
+        }
+        self.pending.push_back(event);
+    }
+
+    fn next_index(&self) -> Option<usize> {
+        self.pending.iter().enumerate().filter(|&(_, event)| {
+            (!self.stopped || event.signo == SIGKILL) &&
+            (event.synchronous() || self.mask & bit(event.signo) == 0)
+        }).min_by_key(|&(_, event)| (!event.synchronous(), event.signo)).map(|(i, _)| i)
+    }
+
+    fn take(&mut self) -> Option<(Event, Disposition)> {
+        while let Some(i) = self.next_index() {
+            let event = self.pending.remove(i).unwrap();
+            let disposition = self.disposition(event);
+            if disposition != Disposition::Ignore { return Some((event, disposition)); }
+        }
+        None
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.pending.iter().any(|&event| {
+            (!self.stopped || event.signo == SIGKILL) &&
+            (event.synchronous() || self.mask & bit(event.signo) == 0) &&
+            self.disposition(event) != Disposition::Ignore
+        })
+    }
+
+    pub(crate) fn stopped(&self) -> bool { self.stopped }
+}

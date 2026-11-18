@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::{ffi::OsStrExt, fs::FileExt};
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -85,6 +85,10 @@ pub(super) fn fstat(fd: i32) -> Result<Stat, i32> {
 impl HostFile {
     pub(crate) fn stat(&self) -> Result<Stat, i32> { fstat(self.0.as_raw_fd()) }
 
+    pub(crate) fn read_at(&self, out: &mut [u8], offset: u64) -> Result<usize, i32> {
+        self.0.read_at(out, offset).map_err(map_error)
+    }
+
     pub(crate) fn read_all(&self, limit: u64) -> Result<Vec<u8>, i32> {
         let mut out = Vec::new();
         (&self.0).take(limit + 1).read_to_end(&mut out).map_err(map_error)?;
@@ -120,6 +124,10 @@ fn linux_dev(dev: libc::dev_t) -> u64 {
 fn linux_dev(dev: libc::dev_t) -> u64 { dev as u64 }
 
 pub(crate) struct DirStream(NonNull<libc::DIR>);
+
+// SAFETY: the stream uniquely owns this DIR*. Iteration requires &mut self
+// and the short-lived libc dirent pointer never leaves next().
+unsafe impl Send for DirStream {}
 
 pub(crate) struct HostDirent {
     pub ino: u64,
