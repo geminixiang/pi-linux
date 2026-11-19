@@ -4,7 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 archive=${1:-/tmp/pi-linux-design-work/alpine-minirootfs-3.24.4-aarch64.tar.gz}
 phase=${2:-correctness}
-case $phase in correctness|containment|limit) ;; *) exit 2 ;; esac
+case $phase in
+    all) phases=(correctness containment limit) ;;
+    correctness|containment|limit) phases=("$phase") ;;
+    *) exit 2 ;;
+esac
 SERIAL=emulator-5554
 mkdir -p build/step3-16k-solo
 OUT=$(mktemp -d "$PWD/build/step3-16k-solo/run.XXXXXX")
@@ -46,11 +50,14 @@ grep -qx Success "$OUT/clear.txt"
 app_run install in --es op install
 jq -e '.rc == 0 and .install_source == "asset"' "$OUT/install.json" >/dev/null || { jq . "$OUT/install.json"; exit 1; }
 rc=0
-if [[ $phase == correctness ]]; then
-    scripts/check-step3-app.sh "$SERIAL" "$OUT" "$archive" || rc=$?
-else
-    scripts/build-step3-fixtures.sh
-    scripts/measure-step3-s24.sh "$SERIAL" "$OUT" "$phase" "$archive" || rc=$?
-fi
+scripts/build-step3-fixtures.sh
+for selected in "${phases[@]}"; do
+    if [[ $selected == correctness ]]; then
+        scripts/check-step3-app.sh "$SERIAL" "$OUT" "$archive" || rc=$?
+    else
+        scripts/measure-step3-s24.sh "$SERIAL" "$OUT" "$selected" "$archive" || rc=$?
+    fi
+done
+"${adb[@]}" shell -T "dumpsys activity exit-info $pkg" > "$OUT/exit-info.txt" || true
 "${adb[@]}" logcat -d -b all | grep -E 'libpilinux|pilinux.test|memfd|execmem|execmod' > "$OUT/app-logcat.txt" || true
 exit "$rc"

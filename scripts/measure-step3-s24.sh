@@ -102,11 +102,16 @@ limit)
     app_stage build/step3-guest files/rootfs/step3/guest
     for host in in service; do
         "${adb[@]}" shell -T "am force-stop $pkg"
+        if [[ $SERIAL == 100.118.232.66:* ]]; then
+            "${adb[@]}" shell -T 'grep ^MemAvailable: /proc/meminfo' | tee "$OUT/$host-limit-start-ram.txt" |
+                awk '$2 >= 1572864 {ok=1} END {exit !ok}'
+        fi
         for mib in 512 768 960 1008 1020 1021 1022 1023 1024; do
             id=$host-limit-$mib
             app_run "$id" "$host" --es argv "[\"/step3/guest\",\"$mib\",\"0\"]"
             app_pids > "$OUT/$id.pids"
-            jq -c '{id,pid,ui_pid,status,rc,error}' "$OUT/$id.json"
+            jq -ce 'select(.rc == 0 and ((.status == 0 and .stdout_b64 == "ZG9uZQo=") or .status == 9)) |
+                {id,pid,ui_pid,status,rc,error}' "$OUT/$id.json"
         done
     done
     ;;

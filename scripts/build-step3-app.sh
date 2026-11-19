@@ -41,6 +41,9 @@ build_apk() {
     local name=$1; shift
     cp "$work/base.apk" "$work/$name.apk"
     (cd "$work" && zip -q -0 "$name.apk" classes.dex lib/arm64-v8a/*.so "$@")
+    if [[ $name == embedded ]]; then
+        (cd "$work" && zip -q -9 "$name.apk" assets/bin/busybox assets/lib/ld-musl-aarch64.so.1)
+    fi
     "$tools/zipalign" -f -P 16 4 "$work/$name.apk" "$work/$name-aligned.apk"
     "$tools/apksigner" sign --ks "$key" --ks-pass pass:android --v4-signing-enabled false \
         --out "$work/$name-signed.apk" "$work/$name-aligned.apk"
@@ -52,5 +55,12 @@ build_apk() {
 build_apk download
 if [[ -n $archive ]]; then
     cp "$archive" "$work/assets/rootfs.tar.gz"
+    # Size the planned bootstrap assets as well as the full archive. The
+    # step-3 installer still uses only the archive for its HostFs import.
+    for file in bin/busybox lib/ld-musl-aarch64.so.1; do
+        mkdir -p "$work/assets/${file%/*}"
+        tar -xOzf "$archive" "./$file" > "$work/assets/$file"
+        test -s "$work/assets/$file"
+    done
     build_apk embedded assets/rootfs.tar.gz
 fi
