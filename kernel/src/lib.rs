@@ -11,3 +11,5 @@ mod signal;
 pub mod task;
 #[cfg(feature = "xlat")]
 mod xl;
+#[cfg(feature = "xlat")]
+mod api;

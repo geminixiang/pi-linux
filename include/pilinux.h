@@ -1,0 +1,88 @@
+#ifndef PILINUX_H
+#define PILINUX_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PL_ABI_VERSION 1
+#define PL_E_ARG (-4096)
+#define PL_E_ABI (-4097)
+#define PL_E_FAILED (-4098)
+#define PL_MOUNT_RDONLY 1u
+#define PL_MOUNT_NOMODE 2u
+#define PL_FAULT_GUARD 1u
+#define PL_CACHE_DUAL 2u
+
+typedef struct pl_instance pl_instance;
+typedef struct pl_proc pl_proc;
+typedef struct pl_file pl_file;
+
+struct pl_mount {
+    const char *host_dir, *guest_path;
+    uint32_t flags;
+};
+struct pl_config {
+    uint32_t abi;
+    const char *store_dir;
+    uint64_t ram_bytes;
+    uint32_t max_tasks, cpus;
+    int log_fd;
+    const struct pl_mount *mounts;
+    size_t nmounts;
+    const char *const *dns;
+    size_t ndns;
+    uint32_t flags;
+};
+struct pl_spawn {
+    const char *const *argv, *const *envp;
+    const char *cwd;
+    int stdin_fd, stdout_fd, stderr_fd;
+};
+struct pl_stat {
+    uint64_t ino, size;
+    uint32_t mode, uid, gid;
+};
+typedef int (*pl_dirent_cb)(void *ctx, const char *name, uint64_t ino, uint32_t type);
+
+/* Step 3: one read-only HostFs mount at /, existing private store directory.
+ * A zero RAM limit selects 1 GiB; zero max_tasks selects 512.
+ * Files and processes keep references to the instance after pl_close.
+ * No call may race destruction of the handle it takes. */
+int pl_open(const struct pl_config *, pl_instance **out);
+int pl_close(pl_instance *);
+/* NULL returns the calling thread's error. Non-NULL prefers the instance's
+ * failure message. The returned pointer lasts until this thread's next call. */
+const char *pl_last_error(pl_instance *);
+/* argv/envp are NULL-terminated; envp may be NULL. cwd is NULL or /.
+ * Standard stream descriptors are duplicated; -1 selects /dev/null. */
+int pl_spawn(pl_instance *, const struct pl_spawn *, pl_proc **out);
+/* timeout_ms is -1 for indefinite wait; timeout returns -ETIMEDOUT.
+ * status receives the raw Linux wait status on success only. */
+int pl_wait(pl_proc *, int64_t timeout_ms, int *status);
+int pl_kill(pl_proc *, int signo);
+void pl_proc_free(pl_proc *);
+
+int pl_file_open(pl_instance *, const char *path, int flags, int mode, pl_file **out);
+long pl_file_read(pl_file *, void *buf, size_t n, int64_t off);
+long pl_file_write(pl_file *, const void *buf, size_t n, int64_t off);
+int pl_file_close(pl_file *);
+int pl_stat(pl_instance *, const char *path, struct pl_stat *out);
+/* type is a Linux DT_* value. A nonzero callback result stops iteration. */
+int pl_readdir(pl_instance *, const char *path, pl_dirent_cb cb, void *ctx);
+int pl_mkdir(pl_instance *, const char *path, int mode);
+int pl_remove(pl_instance *, const char *path);
+int pl_rename(pl_instance *, const char *from, const char *to);
+
+/* Test-only containment hooks, not used to run ordinary commands. */
+#define PL_TEST_PANIC 1
+#define PL_TEST_WILD 2
+int pl_test_fault(pl_instance *, int kind);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

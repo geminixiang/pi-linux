@@ -26,8 +26,6 @@ struct Open {
 pub(crate) struct Files {
     open: Vec<Option<Open>>,
     pub(super) pipes: Vec<Option<Pipe>>,
-    // Keep inherited descriptors until the run ends to restore their host flags.
-    pub(super) inherited: Vec<Arc<Stdio>>,
 }
 
 impl Files {

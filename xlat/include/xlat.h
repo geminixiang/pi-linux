@@ -21,12 +21,17 @@ enum XlClass {
 int xl_classify(uint32_t word);
 
 enum XlExit { XL_SYSCALL, XL_FAULT, XL_UNDEF, XL_BRK, XL_POLL,
-              XL_CODE_WRITABLE, XL_CACHE_FULL, XL_HOST_ERROR };
+              XL_CODE_WRITABLE, XL_CACHE_FULL, XL_HOST_ERROR, XL_GUARD_FAULT = 10 };
 enum XlAccess { XL_READ = 1, XL_WRITE = 2, XL_EXEC = 4, XL_ALIGN = 8 };
 XlCpu *xl_cpu_new(void);
 void xl_cpu_free(XlCpu *);
 void xl_cpu_set_pool(XlCpu *, const void *base, size_t bytes);
 XlCache *xl_cache_new(size_t max_bytes);
+XlCache *xl_cache_new_mode(size_t max_bytes, int dual, int *error);
+int xl_cache_error(const XlCache *);
+int xl_guard_init(void);
+void xl_cpu_set_guard(XlCpu *, int enabled);
+int xl_test_wild(XlCpu *, int *detail);
 void xl_cache_flush(XlCache *);
 void xl_cache_free(XlCache *);
 void xl_cpu_bind(XlCpu *, const uint64_t *pt_root, XlCache *);

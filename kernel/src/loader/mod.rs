@@ -117,6 +117,7 @@ impl<'a> Elf<'a> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load(
     fs: &HostFs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
 ) -> Result<Image, i32> {

@@ -29,6 +29,13 @@ impl Drop for Stdio {
 }
 
 impl Stdio {
+    #[cfg(any(feature = "xlat", test))]
+    pub(crate) fn dev_null(write: bool) -> Result<Self, i32> {
+        let file = std::fs::OpenOptions::new().read(!write).write(write)
+            .open("/dev/null").map_err(super::map_error)?;
+        Ok(Self(file, false, if write { libc::O_WRONLY } else { libc::O_RDONLY }))
+    }
+
     pub(crate) fn capture(host_fd: i32) -> Result<Option<Self>, i32> {
         let fd = unsafe { libc::fcntl(host_fd, libc::F_DUPFD_CLOEXEC, 3) };
         if fd < 0 {

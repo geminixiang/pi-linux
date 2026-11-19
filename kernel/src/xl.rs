@@ -28,12 +28,18 @@ pub(crate) const BRK: c_int = 3;
 pub(crate) const POLL: c_int = 4;
 pub(crate) const CODE_WRITABLE: c_int = 5;
 pub(crate) const CACHE_FULL: c_int = 6;
+pub(crate) const HOST_ERROR: c_int = 7;
+pub(crate) const GUARD_FAULT: c_int = 10;
 pub(crate) const ALIGN_FAULT: u32 = 8;
 
 unsafe extern "C" {
     fn xl_cpu_new() -> *mut Cpu;
     fn xl_cpu_free(cpu: *mut Cpu);
-    fn xl_cache_new(bytes: usize) -> *mut Cache;
+    fn xl_cache_new_mode(bytes: usize, dual: c_int, error: *mut c_int) -> *mut Cache;
+    pub fn xl_guard_init() -> c_int;
+    fn xl_cpu_set_guard(cpu: *mut Cpu, enabled: c_int);
+    pub fn xl_test_wild(cpu: *mut Cpu, detail: *mut c_int) -> c_int;
+    pub fn xl_cache_error(cache: *const Cache) -> c_int;
     fn xl_cache_free(cache: *mut Cache);
     pub fn xl_cpu_set_pool(cpu: *mut Cpu, base: *const c_void, bytes: usize);
     pub fn xl_cpu_bind(cpu: *mut Cpu, root: *const u64, cache: *mut Cache);
@@ -60,6 +66,18 @@ pub(crate) struct CacheOwner(NonNull<Cache>);
 // Owning, non-shared arena; it only moves between tasks after their lease ends.
 unsafe impl Send for CacheOwner {}
 impl CacheOwner {
+    pub fn new(dual: bool) -> Result<Self, i32> {
+        let mut error = 0;
+        let p = unsafe { xl_cache_new_mode(32 << 20, dual.into(), &mut error) };
+        NonNull::new(p).map(Self).ok_or_else(|| {
+            // The Android and guest errno ABIs are both Linux aarch64. Keep the
+            // original policy denial errno, including values not used by guest syscalls.
+            #[cfg(target_os = "android")]
+            { error }
+            #[cfg(not(target_os = "android"))]
+            { crate::host::map_error(std::io::Error::from_raw_os_error(error)) }
+        })
+    }
     pub fn as_ptr(&self) -> *mut Cache { self.0.as_ptr() }
 }
 impl Drop for CacheOwner {
@@ -76,7 +94,7 @@ impl State {
         unsafe { xl_cpu_free(state.cpu.as_ptr()); std::ptr::read(&state.cache) }
     }
 
-    pub fn new() -> Result<Self, i32> {
+    pub fn new(dual: bool, guard: bool) -> Result<Self, i32> {
         use crate::abi::{EINVAL, ENOMEM};
         let offsets = [size_of::<Cpu>(), align_of::<Cpu>(), offset_of!(Cpu, x),
             offset_of!(Cpu, sp), offset_of!(Cpu, pc), offset_of!(Cpu, nzcv),
@@ -86,12 +104,10 @@ impl State {
         // Both pointers are freed here or by the owner below, never by the C run loop.
         unsafe {
             if xl_abi_check(offsets.as_ptr(), offsets.len()) == 0 { return Err(EINVAL); }
+            let cache = CacheOwner::new(dual)?;
             let cpu = NonNull::new(xl_cpu_new()).ok_or(ENOMEM)?;
-            let Some(cache) = NonNull::new(xl_cache_new(32 << 20)) else {
-                xl_cpu_free(cpu.as_ptr());
-                return Err(ENOMEM);
-            };
-            Ok(Self { cpu, cache: CacheOwner(cache) })
+            xl_cpu_set_guard(cpu.as_ptr(), guard.into());
+            Ok(Self { cpu, cache })
         }
     }
 }

@@ -144,3 +144,10 @@ mod tests {
         assert_eq!(&buf[40..49], b" \0\x08foobar");
     }
 }
+
+#[cfg(feature = "xlat")]
+pub(crate) const ESRCH: i32 = 3;
+#[cfg(feature = "xlat")]
+pub(crate) const ETIMEDOUT: i32 = 110;
+
+pub(crate) const ENOTSUP: i32 = 95;

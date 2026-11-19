@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [lib]
-crate-type = ["staticlib", "rlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [[bin]]
 name = "pilinux"

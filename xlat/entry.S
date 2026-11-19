@@ -4,10 +4,15 @@
 #else
 #define NAME(s) s
 #endif
+#ifdef __ANDROID__
+    .section xlatrun,"ax",%progbits
+#else
     .text
+#endif
     .p2align 2
     .global NAME(xl_enter)
     .global NAME(xl_leave)
+    .global NAME(xl_guard_resume)
     .global NAME(xl_mmu)
     .global NAME(xl_cas)
 
@@ -25,7 +30,10 @@ NAME(xl_enter):
     mrs x12, fpcr
     mrs x13, fpsr
     stp x12, x13, [sp, #160]
-    mov x10, x0
+    cbz x2, 1f
+    mov x12, sp
+    str x12, [x2]
+1:  mov x10, x0
     mov x15, x1
     ldr x11, [x10, #G_SP]
     ldr x12, [x10, #G_NZCV]
@@ -87,10 +95,13 @@ NAME(xl_leave):
     mrs x15, fpsr
     str w14, [x10, #G_FPCR]
     str w15, [x10, #G_FPSR]
-    ldp x14, x15, [sp, #160]
+    mov w0, w13
+    b 1f
+NAME(xl_guard_resume):
+    mov w0, #10 // XL_GUARD_FAULT
+1:  ldp x14, x15, [sp, #160]
     msr fpcr, x14
     msr fpsr, x15
-    mov w0, w13
     ldp d8, d9, [sp, #96]
     ldp d10, d11, [sp, #112]
     ldp d12, d13, [sp, #128]

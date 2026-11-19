@@ -45,6 +45,7 @@ typedef struct {
     size_t pool_bytes;
     uint8_t *split_lo, *split_hi;
     unsigned split_first, split_bytes;
+    bool guard;
     _Alignas(16) uint8_t bounce[64];
 } Cpu;
 
@@ -72,7 +73,8 @@ uint8_t *xl_code_page(Cpu *, uint64_t va, enum XlExit *reason);
 /* Slow path descriptor: length in bits 0..7, access in 8..10, flags below. */
 enum { MM_ALIGNED = 1 << 11, MM_STXR = 1 << 12 };
 uint64_t xl_mmu_access(Cpu *, uint64_t va, uint32_t op, uint64_t desired);
-unsigned xl_enter(Cpu *, const void *code);
+unsigned xl_enter(Cpu *, const void *code, volatile uintptr_t *frame);
+int xl_guard_enter(Cpu *, const void *code, const void *arena, size_t len, int *detail);
 void xl_leave(void), xl_mmu(void);
 uint64_t xl_cas(uint8_t *host, uint64_t expected, uint64_t desired, unsigned bytes);
 #endif

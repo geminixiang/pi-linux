@@ -13,7 +13,7 @@ fn errno() -> i32 {
     map_error(io::Error::last_os_error())
 }
 
-fn map_error(err: io::Error) -> i32 {
+pub(crate) fn map_error(err: io::Error) -> i32 {
     match err.raw_os_error() {
         Some(libc::EPERM) => abi::EPERM,
         Some(libc::ENOENT) => abi::ENOENT,
@@ -33,7 +33,28 @@ fn map_error(err: io::Error) -> i32 {
         Some(libc::EPIPE) => abi::EPIPE,
         Some(libc::ELOOP) => abi::ELOOP,
         Some(libc::ENAMETOOLONG) => abi::ENAMETOOLONG,
+        Some(libc::ENOSYS) => abi::ENOSYS,
+        Some(libc::ENOTSUP) => abi::ENOTSUP,
         Some(libc::EOVERFLOW) => abi::EOVERFLOW,
         _ => abi::EIO,
     }
+}
+
+#[cfg(feature = "xlat")]
+pub(crate) fn block_sigpipe() {
+    // Guest writes turn EPIPE into a guest signal; never signal the embedder.
+    unsafe {
+        let mut set = std::mem::MaybeUninit::uninit();
+        libc::sigemptyset(set.as_mut_ptr());
+        libc::sigaddset(set.as_mut_ptr(), libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_BLOCK, set.as_ptr(), std::ptr::null_mut());
+    }
+}
+
+#[cfg(feature = "xlat")]
+pub(crate) fn dup_file(fd: i32) -> Result<std::fs::File, i32> {
+    use std::os::fd::FromRawFd;
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 { return Err(errno()); }
+    Ok(unsafe { std::fs::File::from_raw_fd(copy) })
 }

@@ -47,9 +47,11 @@ impl Instance {
 
     fn fork(self: &Arc<Self>, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<u32, i32> {
         if a[0] != u64::from(signal::SIGCHLD) || a[1] != 0 { return Err(EINVAL); }
+        if k.procs.len() >= self.config.max_tasks as usize { return Err(EAGAIN); }
+        let group = k.procs[&pid].group;
         let child = k.next_pid;
         let next = child.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(EAGAIN)?;
-        let state = xl::State::new()?;
+        let state = xl::State::new(self.config.dual, self.config.fault_guard)?;
         let mm = task.image.mm.fork()?;
         // The parent lost W even if the host-thread allocation below fails.
         task.flush(Change { flush_tlb: true, flush_code: false });
@@ -60,12 +62,12 @@ impl Instance {
             path: task.image.path.clone() };
         let inst = self.clone();
         // The worker cannot take its initial Task until we release the lock.
-        std::thread::Builder::new().stack_size(512 * 1024)
+        Self::worker(child)
             .spawn(move || inst.run_task(child)).map_err(|_| EAGAIN)?;
         let syscalls = task.syscalls.fork(&mut k.files);
         let child_task = Task { image, syscalls, state, execed: false };
         child_task.bind(self.regprof, regs);
-        k.procs.insert(child, Process::new(pid, child_task, k.procs[&pid].signals.fork()));
+        k.procs.insert(child, Process::new(pid, group, child_task, k.procs[&pid].signals.fork(), None));
         k.next_pid = next;
         Ok(child)
     }
@@ -101,6 +103,11 @@ impl Instance {
     }
 
     pub(super) fn finish(&self, k: &mut Kernel, pid: u32, mut task: Task, status: i32) {
+        if k.failure.is_some() {
+            k.procs.remove(&pid);
+            self.wake.notify_all();
+            return;
+        }
         k.account(&task.state.cache, self.regprof);
         task.syscalls.close_all(&mut k.files);
         if task.execed && !k.stopping && unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) } != 0 {
@@ -114,7 +121,10 @@ impl Instance {
             p.ppid = 0;
             p.zombie.is_none()
         });
-        let parent = k.procs[&pid].ppid;
+        let proc = &k.procs[&pid];
+        let group = proc.group;
+        if let Some(done) = &proc.completion { done.store(status, Relaxed); }
+        let parent = proc.ppid;
         let keep = if let Some(p) = k.procs.get_mut(&parent) {
             p.signals.post(Event::child(pid, status));
             if p.signals.ready() { p.kick(); }
@@ -122,9 +132,11 @@ impl Instance {
         } else { false };
         if keep { k.procs.get_mut(&pid).unwrap().zombie = Some(status); }
         else { k.procs.remove(&pid); }
-        if pid == ROOT {
-            k.stopping = true;
-            for p in k.procs.values() { p.kick(); }
+        if pid == group {
+            for p in k.procs.values_mut().filter(|p| p.group == group) {
+                p.signals.post(Event::simple(signal::SIGKILL));
+                p.kick();
+            }
         }
         self.wake.notify_all();
     }
@@ -150,7 +162,7 @@ impl Kernel {
         let mut live = false;
         let mut zombie = None;
         for (&id, child) in &self.procs {
-            if child.ppid != pid || !(selector == -1 || selector == 0 || selector == -(ROOT as i32) || selector == id as i32) { continue; }
+            if child.ppid != pid || !(selector == -1 || selector == 0 || selector == -(self.procs[&pid].group as i32) || selector == id as i32) { continue; }
             if let Some(code) = child.zombie { zombie = Some((id, code)); break; }
             live = true;
         }
@@ -248,6 +260,16 @@ impl Instance {
             }
             xl::CACHE_FULL => { task.flush(Change { flush_code: true, flush_tlb: false }); return; }
             xl::POLL => return,
+            xl::GUARD_FAULT => {
+                let signal = unsafe { xl::xl_cache_error(task.state.cache.as_ptr()) };
+                self.fail_locked(k, format!("fault guard caught host signal {signal} in translator"));
+                return;
+            }
+            xl::HOST_ERROR => {
+                let errno = unsafe { xl::xl_cache_error(task.state.cache.as_ptr()) };
+                self.fail_locked(k, format!("executable memory transition failed: host errno {errno}"));
+                return;
+            }
             _ => { let _ = writeln!(k.log, "translator error {event} pc={:#x}", regs.pc); Event::simple(signal::SIGKILL) }
         };
         k.procs.get_mut(&pid).unwrap().signals.post(signal);

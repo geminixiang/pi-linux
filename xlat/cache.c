@@ -1,8 +1,13 @@
 #include "emit.h"
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__ANDROID__)
+#include <sys/syscall.h>
+#include <linux/memfd.h>
+#endif
 
 XlCpu *xl_cpu_new(void) {
     Cpu *cpu = calloc(1, sizeof(*cpu));
@@ -47,18 +52,66 @@ void xl_cpu_bind(XlCpu *guest, const uint64_t *pt_root, XlCache *cache) {
 }
 void xl_kick(XlCpu *guest) { atomic_store_explicit(&((Cpu *)guest)->poll, 1, memory_order_relaxed); }
 
-XlCache *xl_cache_new(size_t max_bytes) {
+static int map_dual(XlCache *cache, size_t len) {
+#if defined(__ANDROID__)
+    int fd = syscall(SYS_memfd_create, "pilinux-code", MFD_CLOEXEC);
+    if (fd < 0) return errno;
+    int error = 0;
+    if (ftruncate(fd, len)) error = errno;
+    else {
+        void *rw = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (rw == MAP_FAILED) error = errno;
+        else {
+            void *rx = mmap(NULL, len, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+            if (rx == MAP_FAILED) { error = errno; munmap(rw, len); }
+            else { cache->code = rw; cache->exec = rx; }
+        }
+    }
+    close(fd);
+    return error;
+#else
+    (void)cache;
+    (void)len;
+    return ENOTSUP;
+#endif
+}
+
+XlCache *xl_cache_new_mode(size_t max_bytes, int dual, int *error) {
     long page = sysconf(_SC_PAGESIZE);
+    *error = EINVAL;
     if (page <= 0 || max_bytes < 4 * MAX_BLOCK_WORDS || max_bytes > 32u * 1024 * 1024) return NULL;
     size_t len = (max_bytes + page - 1) & ~(size_t)(page - 1);
     XlCache *cache = calloc(1, sizeof(*cache));
-    if (!cache) return NULL;
-    void *code = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (code == MAP_FAILED) { free(cache); return NULL; }
-    cache->code = code;
+    if (!cache) { *error = ENOMEM; return NULL; }
+    if (dual) *error = map_dual(cache, len);
+    else {
+        void *code = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        *error = 0;
+        if (code == MAP_FAILED) *error = errno;
+        else if (mprotect(code, len, PROT_READ | PROT_EXEC)) {
+            *error = errno;
+            munmap(code, len);
+        } else cache->exec = cache->code = code;
+    }
+    if (*error) { free(cache); return NULL; }
     cache->map_bytes = len;
     cache->poll = true;
     return cache;
+}
+XlCache *xl_cache_new(size_t max_bytes) {
+    int error;
+    return xl_cache_new_mode(max_bytes, 0, &error);
+}
+static int writable(XlCache *cache) {
+    return cache->exec == cache->code && mprotect(cache->code, cache->map_bytes, PROT_READ | PROT_WRITE);
+}
+static int executable(XlCache *cache) {
+    return cache->exec == cache->code && mprotect(cache->code, cache->map_bytes, PROT_READ | PROT_EXEC);
+}
+static void sync_code(XlCache *cache, Pos first, Pos end) {
+    __builtin___clear_cache((char *)&cache->code[first], (char *)&cache->code[end]);
+    if (cache->exec != cache->code)
+        __builtin___clear_cache((char *)&cache->exec[first], (char *)&cache->exec[end]);
 }
 void xl_cache_set_poll(XlCache *cache, int enable) {
     if (!cache->end) cache->poll = enable != 0;
@@ -91,7 +144,11 @@ void xl_cache_flush(XlCache *cache) {
     memset(cache->blocks, 0, sizeof(cache->blocks));
 }
 void xl_cache_free(XlCache *cache) {
-    if (cache) { free(cache->snapshot); munmap(cache->code, cache->map_bytes); free(cache); }
+    if (!cache) return;
+    if (cache->exec != cache->code) munmap(cache->exec, cache->map_bytes);
+    free(cache->snapshot);
+    munmap(cache->code, cache->map_bytes);
+    free(cache);
 }
 
 int xl_cache_snapshot(XlCpu *guest) {
@@ -154,7 +211,7 @@ static enum XlExit translate(Cpu *cpu, Block *block) {
     enum XlExit reason;
     const uint8_t *code = xl_code_page(cpu, block->pc, &reason);
     if (!code) return reason;
-    if (mprotect(cache->code, cache->map_bytes, PROT_READ | PROT_WRITE)) return XL_HOST_ERROR;
+    if (writable(cache)) { cache->error = errno; return XL_HOST_ERROR; }
     Gen g = {.jit = cache, .block = block, .pc = block->pc};
     Pos start = cache->end;
     block->code_plus1 = start + 1;
@@ -183,15 +240,39 @@ static enum XlExit translate(Cpu *cpu, Block *block) {
     for (unsigned link = block->pending; link; link = cache->links[link - 1].next) {
         Pos site = cache->links[link - 1].site;
         patch(cache, site, start, 0, 26);
-        __builtin___clear_cache((char *)&cache->code[site], (char *)&cache->code[site + 1]);
+        sync_code(cache, site, site + 1);
     }
     block->pending = 0;
-    __builtin___clear_cache((char *)&cache->code[start], (char *)&cache->code[cache->end]);
-    if (mprotect(cache->code, cache->map_bytes, PROT_READ | PROT_EXEC)) return XL_HOST_ERROR;
+    sync_code(cache, start, cache->end);
+    if (executable(cache)) { cache->error = errno; return XL_HOST_ERROR; }
     cache->nblocks++;
     cache->nbytes += 4 * (cache->end - start);
     return XL_DISPATCH;
 }
+void xl_cpu_set_guard(XlCpu *guest, int enabled) { ((Cpu *)guest)->guard = enabled != 0; }
+
+static unsigned enter(Cpu *cpu, const void *code) {
+    if (!cpu->guard) return xl_enter(cpu, code, NULL);
+    XlCache *cache = cpu->cache;
+    return xl_guard_enter(cpu, code, cache->exec, cache->end * sizeof(*cache->exec), &cache->error);
+}
+
+int xl_test_wild(XlCpu *guest, int *detail) {
+    Cpu *cpu = (Cpu *)guest;
+    XlCache *cache = cpu->cache;
+    // Only the test hook calls this, using a fresh arena (never guest input).
+    if (writable(cache)) { *detail = errno; return XL_HOST_ERROR; }
+    cache->code[0] = 0xaa1f03e0; // mov x0, xzr
+    cache->code[1] = 0xf900001f; // str xzr, [x0]
+    cache->code[2] = 0xd4200000; // brk if zero was unexpectedly mapped
+    cache->end = 3;
+    sync_code(cache, 0, cache->end);
+    if (executable(cache)) { *detail = errno; return XL_HOST_ERROR; }
+    int result = enter(cpu, cache->exec);
+    *detail = cache->error;
+    return result;
+}
+
 enum XlExit xl_run(XlCpu *guest) {
     Cpu *cpu = (Cpu *)guest;
     XlCache *cache = cpu->cache;
@@ -211,10 +292,12 @@ enum XlExit xl_run(XlCpu *guest) {
                 return translated;
             }
         }
-        const void *code = &cache->code[block->code_plus1 - 1];
+        const void *code = &cache->exec[block->code_plus1 - 1];
         if (reason == XL_INDIRECT) cpu->ic[(guest->pc >> 2) & ((1 << IC_BITS) - 1)] = (IcEntry){guest->pc, code};
-        reason = xl_enter(cpu, code);
+        reason = enter(cpu, code);
     } while (reason == XL_DISPATCH || reason == XL_INDIRECT);
     if (reason == XL_POLL) atomic_exchange_explicit(&cpu->poll, 0, memory_order_relaxed);
     return (enum XlExit)reason;
 }
+
+int xl_cache_error(const XlCache *cache) { return cache->error; }

@@ -1,0 +1,179 @@
+//! C callers own the pointers and must not free a handle while a call uses it.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+use crate::{abi, host, task::{Config, FAILED, Instance, Proc, panic_message}};
+use std::cell::RefCell;
+use std::ffi::{CStr, CString, OsStr, c_char, c_int};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr;
+use std::sync::Arc;
+use std::time::Duration;
+
+mod file;
+const ARG: i32 = 4096;
+const ABI: i32 = 4097;
+thread_local! { static ERROR: RefCell<CString> = RefCell::new(CString::default()); }
+
+#[repr(C)]
+pub struct Mount { host: *const c_char, guest: *const c_char, flags: u32 }
+#[repr(C)]
+pub struct Open {
+    abi: u32, store: *const c_char, ram: u64, max_tasks: u32, _cpus: u32, log: i32,
+    mounts: *const Mount, nmounts: usize, _dns: *const *const c_char, ndns: usize, flags: u32,
+}
+#[repr(C)]
+pub struct Spawn {
+    argv: *const *const c_char, envp: *const *const c_char, cwd: *const c_char,
+    stdin: c_int, stdout: c_int, stderr: c_int,
+}
+// The handle wraps the Arc rather than exposing an Arc raw pointer to C.
+pub struct Handle(Arc<Instance>);
+
+fn error(message: String) -> *const c_char {
+    ERROR.with(|v| {
+        *v.borrow_mut() = CString::new(message.replace('\0', " ")).unwrap();
+        v.borrow().as_ptr()
+    })
+}
+
+fn boundary<T>(inst: Option<&Instance>, op: impl FnOnce() -> Result<T, i32>) -> Result<T, i32> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(op)) {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => {
+            error(match e {
+                ARG => "invalid argument".into(),
+                ABI => "ABI version mismatch".into(),
+                FAILED => inst.and_then(Instance::failure).unwrap_or_else(|| "instance closed or failed".into()),
+                _ => format!("Linux errno {e}"),
+            });
+            Err(e)
+        }
+        Err(panic) => {
+            let msg = panic_message(&panic);
+            if let Some(inst) = inst { inst.fail(msg.clone()); }
+            error(msg);
+            Err(FAILED)
+        }
+    }
+}
+
+fn call(inst: Option<&Instance>, op: impl FnOnce() -> Result<(), i32>) -> c_int {
+    boundary(inst, op).map_or_else(|e| -e, |()| 0)
+}
+unsafe fn bytes<'a>(p: *const c_char) -> Result<&'a [u8], i32> {
+    if p.is_null() { Err(ARG) } else { Ok(unsafe { CStr::from_ptr(p) }.to_bytes()) }
+}
+unsafe fn strings<'a>(mut p: *const *const c_char) -> Result<Vec<&'a [u8]>, i32> {
+    let mut values = Vec::new();
+    if p.is_null() { return Ok(values); }
+    let mut left: usize = 2 << 20;
+    loop {
+        let item = unsafe { *p };
+        if item.is_null() { return Ok(values); }
+        let value = unsafe { bytes(item) }?;
+        left = left.checked_sub(value.len() + 9).ok_or(abi::E2BIG)?;
+        values.push(value);
+        p = unsafe { p.add(1) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
+    call(None, || unsafe {
+        if out.is_null() { return Err(ARG); }
+        *out = ptr::null_mut();
+        if cfg.is_null() { return Err(ARG); }
+        if cfg.cast::<u32>().read() != 1 { return Err(ABI); }
+        let cfg = &*cfg;
+        if cfg.nmounts != 1 || cfg.mounts.is_null() || cfg.ndns != 0 || cfg.flags & !3 != 0 || cfg.log < -1 {
+            return Err(ARG);
+        }
+        let m = &*cfg.mounts;
+        if bytes(m.guest)? != b"/" || m.flags & !3 != 0 { return Err(ARG); }
+        let store = Path::new(OsStr::from_bytes(bytes(cfg.store)?));
+        let root = Path::new(OsStr::from_bytes(bytes(m.host)?));
+        let _ = host::open_root(store)?;
+        let mut config = Config::default();
+        if cfg.ram != 0 { config.ram_bytes = usize::try_from(cfg.ram).map_err(|_| ARG)?; }
+        if cfg.max_tasks != 0 { config.max_tasks = cfg.max_tasks; }
+        config.dual = cfg.flags & 2 != 0;
+        config.fault_guard = cfg.flags & 1 != 0;
+        // Fail at open, even when the app did not yet submit a guest command.
+        drop(crate::xl::CacheOwner::new(config.dual)?);
+        if config.fault_guard {
+            let failure = crate::xl::xl_guard_init();
+            if failure != 0 {
+                return Err(host::map_error(std::io::Error::from_raw_os_error(failure)));
+            }
+        }
+        let log = if cfg.log == -1 { None } else { Some(host::dup_file(cfg.log)?) };
+        *out = Box::into_raw(Box::new(Handle(Instance::new(root, None, false, false, config, log)?)));
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_close(handle: *mut Handle) -> c_int {
+    if handle.is_null() { return call(None, || Err(ARG)); }
+    // Retain a reference for marking failure if closing unwinds.
+    let h = unsafe { Box::from_raw(handle) };
+    call(Some(&h.0), || { h.0.close(); Ok(()) })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_last_error(handle: *const Handle) -> *const c_char {
+    let inst = unsafe { handle.as_ref() }.map(|h| h.0.as_ref());
+    boundary(inst, || Ok(inst.and_then(Instance::failure).map_or_else(
+        || ERROR.with(|e| e.borrow().as_ptr()), error)))
+        .unwrap_or_else(|_| ERROR.with(|e| e.borrow().as_ptr()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_spawn(handle: *const Handle, args: *const Spawn, out: *mut *mut Proc) -> c_int {
+    let h = unsafe { handle.as_ref() };
+    call(h.map(|h| h.0.as_ref()), || unsafe {
+        if out.is_null() { return Err(ARG); }
+        *out = ptr::null_mut();
+        let h = h.ok_or(ARG)?;
+        h.0.check()?;
+        let args = args.as_ref().ok_or(ARG)?;
+        if !args.cwd.is_null() && bytes(args.cwd)? != b"/" { return Err(ARG); }
+        let argv = strings(args.argv)?;
+        if argv.first().is_none_or(|p| p.is_empty()) { return Err(ARG); }
+        let env = strings(args.envp)?;
+        *out = Box::into_raw(Box::new(h.0.spawn(&argv, &env, [args.stdin, args.stdout, args.stderr], true)?));
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_wait(proc: *const Proc, timeout: i64, status: *mut c_int) -> c_int {
+    let p = unsafe { proc.as_ref() };
+    call(p.map(|p| p.instance.as_ref()), || {
+        let p = p.ok_or(ARG)?;
+        if status.is_null() || timeout < -1 { return Err(ARG); }
+        let duration = (timeout >= 0).then(|| Duration::from_millis(timeout as u64));
+        unsafe { *status = p.wait(duration)?; }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_kill(proc: *const Proc, signo: c_int) -> c_int {
+    let p = unsafe { proc.as_ref() };
+    call(p.map(|p| p.instance.as_ref()), || {
+        if !(0..=64).contains(&signo) { return Err(ARG); }
+        p.ok_or(ARG)?.kill(signo as u8)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_proc_free(proc: *mut Proc) {
+    if !proc.is_null() { let _ = call(None, || { drop(unsafe { Box::from_raw(proc) }); Ok(()) }); }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_test_fault(handle: *const Handle, kind: c_int) -> c_int {
+    let h = unsafe { handle.as_ref() };
+    call(h.map(|h| h.0.as_ref()), || h.ok_or(ARG)?.0.test_fault(kind))
+}

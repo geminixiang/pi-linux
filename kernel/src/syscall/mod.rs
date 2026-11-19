@@ -27,17 +27,26 @@ pub(crate) struct Syscalls {
 }
 
 impl Syscalls {
+    #[cfg(test)]
     pub(crate) fn new() -> Result<(Self, Files), i32> {
-        let mut fds = Vec::new();
         let mut files = Files::default();
-        for fd in 0..3 {
-            fds.push(Stdio::capture(fd)?.map(|s| {
-                let stdio = Arc::new(s);
-                files.inherited.push(Arc::clone(&stdio));
-                files.new_open(Fd::Host(stdio, Vec::new()), false)
-            }));
-        }
-        Ok((Self { fds, clear_child_tid: 0 }, files))
+        let syscalls = Self::with_stdio(&mut files, [0, 1, 2], false)?;
+        Ok((syscalls, files))
+    }
+
+    #[cfg(any(feature = "xlat", test))]
+    pub(crate) fn with_stdio(files: &mut Files, fds: [i32; 3], strict: bool) -> Result<Self, i32> {
+        // Do not publish any descriptors to the instance until all three are ready.
+        let stdio = fds.into_iter().enumerate().map(|(i, fd)| {
+            if strict && fd == -1 { return Stdio::dev_null(i != 0).map(Some); }
+            let s = Stdio::capture(fd)?;
+            if strict && s.is_none() { return Err(EBADF); }
+            Ok(s)
+        }).collect::<Result<Vec<_>, i32>>()?;
+        let fds = stdio.into_iter().map(|s| {
+            s.map(|s| files.new_open(Fd::Host(Arc::new(s), Vec::new()), false))
+        }).collect();
+        Ok(Self { fds, clear_child_tid: 0 })
     }
 
     pub(crate) fn fork(&self, files: &mut Files) -> Self {

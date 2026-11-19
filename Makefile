@@ -30,7 +30,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
-check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android build/write-stderr build/step2b-process
+check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android build/libpilinux.so build/libpilinux.dylib build/write-stderr build/step2b-process
 	CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib
 	./build/decode-check
 	./build/t1-mac
@@ -52,7 +52,7 @@ build/decode-check: tests/decode.c xlat/decode.c xlat/decode.h xlat/fp-leaves.in
 check-local: build/probe-mac $(EDGES)
 	bash tests/check.sh ./build/probe-mac
 
-XLAT_SRC := cache decode emit mem mmu entry
+XLAT_SRC := cache decode emit mem mmu entry guard
 XLAT_DEPS := $(wildcard xlat/*.h xlat/include/*.h xlat/*.inc)
 XLAT_FLAGS := -O2 -std=c11 $(WARN) -Ixlat/include
 MAC_CC := $(CC) -arch arm64 -D_DARWIN_C_SOURCE
@@ -77,12 +77,17 @@ build/t1-android: tests/t1.c tests/t1-native.S tests/t1-cases.inc build/android/
 
 RUST_FILES := $(shell find kernel/src cli -name '*.rs') kernel/build.rs kernel/Cargo.toml kernel/Cargo.lock
 CARGO_BUILD = CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo build --locked --manifest-path kernel/Cargo.toml --release --features xlat
-build/pilinux-mac: $(RUST_FILES) build/mac/libxlat.a
+build/pilinux-mac build/libpilinux.dylib: build/cargo/aarch64-apple-darwin/release/.pilinux-built
+	cp $(dir $<)$(if $(filter %.dylib,$@),libpilinux.dylib,pilinux) $@
+build/pilinux-android build/libpilinux.so: build/cargo/aarch64-linux-android/release/.pilinux-built
+	cp $(dir $<)$(if $(filter %.so,$@),libpilinux.so,pilinux) $@
+
+build/cargo/aarch64-apple-darwin/release/.pilinux-built: $(RUST_FILES) build/mac/libxlat.a
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" RUSTFLAGS="-D warnings" $(CARGO_BUILD) --target aarch64-apple-darwin
-	cp build/cargo/aarch64-apple-darwin/release/pilinux $@
-build/pilinux-android: $(RUST_FILES) build/android/libxlat.a
+	touch $@
+build/cargo/aarch64-linux-android/release/.pilinux-built: $(RUST_FILES) build/android/libxlat.a
 	CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$(TOOLCHAIN)/aarch64-linux-android26-clang" XLAT_LIB_DIR="$(CURDIR)/build/android" RUSTFLAGS="-D warnings -C link-arg=$$($(ANDROID_CC) -print-libgcc-file-name)" $(CARGO_BUILD) --target aarch64-linux-android
-	cp build/cargo/aarch64-linux-android/release/pilinux $@
+	touch $@
 
 build build/mac build/android:
 	mkdir -p $@

@@ -3,9 +3,12 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 mod process;
+mod instance;
+pub(crate) use instance::{Config, FAILED, Proc, panic_message};
 
 pub struct Report {
     pub status: u8,
@@ -26,8 +29,6 @@ pub struct Options<'a> {
 pub const XL_ILLEGAL: i32 = 15; // enum XlClass in xlat.h
 pub fn classify(word: u32) -> i32 { unsafe { xl::xl_classify(word) } }
 
-const ROOT: u32 = 1;
-
 struct Task {
     image: loader::Image,
     syscalls: Syscalls,
@@ -42,6 +43,8 @@ unsafe impl Send for Lease {}
 
 struct Process {
     ppid: u32,
+    group: u32,
+    completion: Option<Arc<AtomicI32>>,
     signals: Signals,
     starting: Option<Task>,
     running: Option<Lease>,
@@ -50,8 +53,8 @@ struct Process {
 }
 
 impl Process {
-    fn new(ppid: u32, task: Task, signals: Signals) -> Self {
-        Self { ppid, signals, starting: Some(task), running: None, host_wait: None, zombie: None }
+    fn new(ppid: u32, group: u32, task: Task, signals: Signals, completion: Option<Arc<AtomicI32>>) -> Self {
+        Self { ppid, group, completion, signals, starting: Some(task), running: None, host_wait: None, zombie: None }
     }
 
     fn kick(&self) {
@@ -62,6 +65,8 @@ impl Process {
 
 struct Kernel {
     fs: HostFs,
+    pool: crate::mm::Mm,
+    failure: Option<String>,
     files: Files,
     procs: BTreeMap<u32, Process>,
     next_pid: u32,
@@ -72,12 +77,14 @@ struct Kernel {
     idle_cache: Option<(Vec<u8>, xl::CacheOwner)>,
 }
 
-struct Instance {
+pub(crate) struct Instance {
     k: Mutex<Kernel>,
     wake: Condvar,
     interpreter: Option<Vec<u8>>,
     trace: bool,
     regprof: bool,
+    config: Config,
+    log_fd: Mutex<Option<std::fs::File>>,
 }
 
 impl Task {
@@ -103,37 +110,36 @@ impl Task {
 
 pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i32> {
     let start = Instant::now();
-    let path = *argv.first().ok_or(abi::EINVAL)?;
-    let fs = HostFs::open_root(opts.root)?;
-    let mut image = loader::load(&fs, path, argv, env, opts.interpreter)?;
-    signal::map_trampoline(&mut image.mm)?;
-    let state = xl::State::new()?;
-    let (syscalls, files) = Syscalls::new()?;
-    let task = Task { image, syscalls, state, execed: false };
-    task.bind(opts.regprof, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
-    let inst = Arc::new(Instance {
-        k: Mutex::new(Kernel { fs, files, procs: BTreeMap::from([(ROOT, Process::new(0, task, Signals::default()))]),
-            next_pid: ROOT + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], idle_cache: None }),
-        wake: Condvar::new(), interpreter: opts.interpreter.map(<[u8]>::to_vec), trace: opts.trace, regprof: opts.regprof,
-    });
-    if opts.trace { eprintln!("[1] execve({:?}, ...) = 0", String::from_utf8_lossy(path)); }
-    let status = inst.run_task(ROOT);
+    let inst = Instance::new(opts.root, opts.interpreter, opts.trace, opts.regprof, Config::default(), None)?;
+    let proc = inst.spawn(argv, env, [0, 1, 2], false)?;
+    let status = proc.wait(None)?;
     let elapsed = start.elapsed();
-    let mut k = inst.k.lock().unwrap();
-    // This synchronous CLI has no instance handle to keep orphan tasks alive.
-    while !k.procs.is_empty() { k = inst.wake.wait(k).unwrap(); }
+    inst.close();
+    let k = inst.lock();
     let _ = opts.log.write_all(&k.log);
     let status = if status & 0x7f == 0 { (status >> 8) as u8 } else { 128 + (status & 0x7f) as u8 };
     Ok(Report { status, blocks: k.stats[0], bytes: k.stats[1], regprof: k.regprof, elapsed })
 }
 
 impl Instance {
-    fn run_task(self: &Arc<Self>, pid: u32) -> i32 {
-        let mut k = self.k.lock().unwrap();
+    fn run_task(self: &Arc<Self>, pid: u32) {
+        crate::host::block_sigpipe();
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.task_loop(pid))) {
+            let mut k = self.k.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.k.clear_poison();
+            self.fail_locked(&mut k, instance::panic_message(&panic));
+            k.procs.remove(&pid);
+            self.discard_failed_files(&mut k);
+            self.wake.notify_all();
+        }
+    }
+
+    fn task_loop(self: &Arc<Self>, pid: u32) {
+        let mut k = self.lock();
         let mut task = k.procs.get_mut(&pid).unwrap().starting.take().unwrap();
         let cpu = task.state.cpu.as_ptr();
         let mut blocked = false;
-        let status = 'run: loop {
+    let status = 'run: loop {
             if k.stopping { break i32::from(signal::SIGKILL); }
             let signals = &mut k.procs.get_mut(&pid).unwrap().signals;
             match signals.deliver(&mut task.image.mm, unsafe { &mut *cpu }, blocked) {
@@ -146,12 +152,12 @@ impl Instance {
                 Delivery::Idle => (),
             }
             blocked = false;
-            if signals.stopped() { k = self.wake.wait(k).unwrap(); continue; }
+            if signals.stopped() { k = self.wait_lock(k); continue; }
 
             k.procs.get_mut(&pid).unwrap().running = Some(Lease(cpu));
             drop(k);
             let event = unsafe { xl::xl_run(cpu) };
-            k = self.k.lock().unwrap();
+            k = self.lock();
             k.procs.get_mut(&pid).unwrap().running = None;
             if k.stopping { break i32::from(signal::SIGKILL); }
             if event == xl::SYSCALL {
@@ -162,7 +168,7 @@ impl Instance {
                     if self.trace { trace(pid, nr, args, &outcome); }
                     match outcome {
                         Call::Io(Outcome::Block) => {
-                            if !k.procs[&pid].signals.ready() { k = self.wake.wait(k).unwrap(); }
+                            if !k.procs[&pid].signals.ready() { k = self.wait_lock(k); }
                         }
                         Call::Io(Outcome::HostWait(wait)) => {
                             if !k.procs[&pid].signals.ready() {
@@ -173,7 +179,7 @@ impl Instance {
                                 k.procs.get_mut(&pid).unwrap().host_wait = Some(wake.clone());
                                 drop(k);
                                 let result = wait.wait(&wake);
-                                k = self.k.lock().unwrap();
+                                k = self.lock();
                                 k.procs.get_mut(&pid).unwrap().host_wait = None;
                                 if let Err(e) = result { unsafe { (*cpu).x[0] = neg(e) as u64; } break; }
                             }
@@ -193,7 +199,9 @@ impl Instance {
                             break;
                         }
                         Call::Io(Outcome::Unsupported) => {
-                            let _ = writeln!(k.log, "ENOSYS nr={nr} pc={:#x}", unsafe { (*cpu).pc - 4 });
+                            if k.log.len() < 64 * 1024 {
+                                let _ = writeln!(k.log, "ENOSYS nr={nr} pc={:#x}", unsafe { (*cpu).pc - 4 });
+                            }
                             unsafe { (*cpu).x[0] = neg(abi::ENOSYS) as u64; }
                             break;
                         }
@@ -207,7 +215,12 @@ impl Instance {
             }
         };
         self.finish(&mut k, pid, task, status);
-        status
+        self.discard_failed_files(&mut k);
+        let log = if self.trace || self.log_fd.lock().unwrap().is_some() {
+            if self.trace { Vec::new() } else { std::mem::take(&mut k.log) }
+        } else { Vec::new() };
+        drop(k);
+        self.write_log(&log);
     }
 }
 
