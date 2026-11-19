@@ -35,10 +35,14 @@ static uint64_t random64(void) {
     rng ^= rng >> 7;
     return rng ^= rng << 17;
 }
-static void *pages(size_t size, int shared) {
-    void *p = mmap(NULL, size, PROT_READ|PROT_WRITE,
+static void *pages(size_t size, int shared, uintptr_t hint) {
+    void *p = mmap((void *)hint, size, PROT_READ|PROT_WRITE,
                    MAP_ANON | (shared ? MAP_SHARED : MAP_PRIVATE), -1, 0);
     assert(p != MAP_FAILED);
+    if (hint && (uintptr_t)p >= (UINT64_C(1) << 39) - size) {
+        fputs("T1 oracle needs matching host and guest addresses within 39 bits\n", stderr);
+        exit(1);
+    }
     return p;
 }
 
@@ -199,9 +203,11 @@ int main(void) {
     size_t host_page = (size_t)sysconf(_SC_PAGESIZE);
     size_t native_len = (uintptr_t)t1_native_end - (uintptr_t)t1_native_begin;
     assert(native_len < host_page);
-    uint8_t *native = pages(host_page,0);
-    uint8_t *pool = pages(POOL,1);
-    XlCpu *oracle = pages(sizeof *oracle,1), *guest = xl_cpu_new();
+    // A 48-bit Android host may select an address above the guest's 39-bit
+    // limit by default. Non-fixed hints keep the two oracle mappings low.
+    uint8_t *native = pages(host_page,0,UINT64_C(0x2000000000));
+    uint8_t *pool = pages(POOL,1,UINT64_C(0x2000100000));
+    XlCpu *oracle = pages(sizeof *oracle,1,0), *guest = xl_cpu_new();
     XlCache *cache = xl_cache_new(1u << 20);
     assert(guest && cache);
     uint8_t *data = pool + PAGE*5;
