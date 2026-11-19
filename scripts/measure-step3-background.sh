@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Screen-off tests intentionally put the device to sleep; use only on the
-# authorized test device and only while holding its exclusive slot.
+# Observe screen state; never change it or manipulate another app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SERIAL=${1:?pass S24 adb serial}
@@ -11,11 +10,12 @@ pressure=${4:-normal}
 [[ $pressure == normal || $pressure == trim ]] || exit 2
 source scripts/step3-device.sh
 id=$host-background-$pressure
+"${adb[@]}" shell -T "am force-stop $pkg"
 scripts/build-step3-fixtures.sh
 app_stage build/step3-guest files/rootfs/step3/guest
-sample_loops=${STEP3_CAL_MLOOPS:-10000}
+sample_loops=${STEP3_CAL_MLOOPS:-2000}
 for i in 1 2 3 4 5; do
-    app_run "$id-cal-$i" "$host" --ez foreground true \
+    app_run "$id-cal-$i" "$host" \
         --es argv "[\"/step3/guest\",\"0\",\"$sample_loops\"]"
 done
 loops=$(python3 - "$OUT" "$id" "$sample_loops" <<'PY'
@@ -28,16 +28,12 @@ print(max(1, min(10_000_000, round(int(n) * 600_000_000_000 / median))))
 PY
 )
 printf 'calibration_loops=%s\ntarget_million_loops=%s\n' "$sample_loops" "$loops" > "$OUT/$id.plan"
-app_start "$id" "$host" --ez foreground true \
-    --es argv "[\"/step3/guest\",\"0\",\"$loops\"]"
-# Both input actions are directly required by the background experiment; do
-# not change global settings, start other apps, or change the power policy.
-"${adb[@]}" shell -T 'input keyevent KEYCODE_HOME; input keyevent KEYCODE_SLEEP' \
-    > "$OUT/$id.screen" 2>&1 || true
+app_start_long "$id" "$host" --es argv "[\"/step3/guest\",\"0\",\"$loops\"]"
 end=$((SECONDS + 1800))
 while (( SECONDS <= end )); do
     {
         date -u '+%FT%TZ'
+        "${adb[@]}" shell -T 'dumpsys power | grep -m 1 "mWakefulness="' || true
         "${adb[@]}" shell -T "for name in $pkg $pkg:linux; do
             for pid in \$(pidof \"\$name\"); do
                 printf '%s %s ' \"\$name\" \"\$pid\"
@@ -56,7 +52,11 @@ while (( SECONDS <= end )); do
             fi
         } >> "$OUT/$id.trim" 2>&1 || true
     fi
-    if app_wait "$id" 1 2>/dev/null; then exit; fi
+    if app_wait "$id" 1 2>/dev/null; then
+        jq -e '.rc == 0 and .status == 0 and .stdout_b64 == "ZG9uZQo=" and .stderr_bytes == 0' \
+            "$OUT/$id.json" >/dev/null
+        exit
+    fi
     sleep 15
 done
 printf 'No result within the 30-minute observation window\n' > "$OUT/$id.missing"

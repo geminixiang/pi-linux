@@ -26,13 +26,15 @@ final class Job {
     Rootfs.Result install;
     private final Context context;
     private final long start;
+    private final Runnable written;
     private Future<Drain> stdout, stderr;
 
-    Job(Context context, String id, boolean service, long start) {
+    Job(Context context, String id, boolean service, long start, Runnable written) {
         this.context = context.getApplicationContext();
         this.id = id;
         this.service = service;
         this.start = start;
+        this.written = written;
     }
 
     void pipes() throws IOException {
@@ -92,6 +94,8 @@ final class Job {
                         StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (Exception e) {
                 Log.e("pi-linux-test", "writing result " + id, e);
+            } finally {
+                if (written != null) written.run();
             }
         });
     }

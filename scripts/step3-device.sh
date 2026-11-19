@@ -9,14 +9,31 @@ mkdir -p "$OUT"
 
 shell_quote() { local s=${1//\'/\'\\\'\'}; printf "'%s'" "$s"; }
 
-app_start() {
-    local id=$1 host=$2; shift 2
-    [[ $id =~ ^[a-zA-Z0-9_-]{1,96}$ ]] || return 2
-    local cmd="am start -W -n $pkg/.MainActivity --es id $id --es host"
-    local arg
-    for arg in "$host" "$@"; do cmd+=" $(shell_quote "$arg")"; done
+app_launch() {
+    local route=$1 id=$2 host=$3; shift 3
+    [[ $id =~ ^[a-zA-Z0-9_-]{1,96}$ && ( $host == in || $host == service ) ]] || return 2
+    local cmd arg
+    case $route in
+        ui) cmd="am start -W -n $pkg/.MainActivity" ;;
+        headless) cmd="am broadcast --include-stopped-packages --receiver-foreground -a $pkg.RUN -n $pkg/.HeadlessReceiver" ;;
+        long)
+            if [[ $host == in ]]; then
+                cmd="am start-foreground-service -n $pkg/.LocalForeground"
+            else
+                "${adb[@]}" shell -T "am start-foreground-service -n $pkg/.LinuxService" >"$OUT/$id.foreground" 2>&1
+                cmd="am broadcast --include-stopped-packages -a $pkg.RUN -n $pkg/.HeadlessReceiver"
+            fi
+            ;;
+        *) return 2 ;;
+    esac
+    for arg in --es id "$id" --es host "$host" "$@"; do cmd+=" $(shell_quote "$arg")"; done
+    if [[ $route == long ]]; then cmd+=' --ez foreground true'; fi
     "${adb[@]}" shell -T "$cmd" >"$OUT/$id.start" 2>&1
 }
+
+app_start() { app_launch headless "$@"; }
+app_start_long() { app_launch long "$@"; }
+app_run_ui() { app_launch ui "$@" && app_wait "$1" "${APP_TIMEOUT:-30}"; }
 
 app_wait() {
     local id=$1 seconds=${2:-30} deadline=$((SECONDS + ${2:-30}))

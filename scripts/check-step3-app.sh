@@ -42,6 +42,7 @@ for label in ls pipeline arith qsort; do
 done
 
 printf 'cache\thost\tcommand\tsample\tresult\n' > "$OUT/correctness.tsv"
+failures=0
 run_case() {
     local host=$1 mode=$2 label=$3 i=$4 args=$5 id=$1-$2-$3-$4 result
     if app_run "$id" "$host" --es cache "$mode" --es argv "$args" &&
@@ -55,7 +56,7 @@ for stream in ('stdout', 'stderr'):
     assert base64.b64decode(r[stream + '_b64']) == expected, (p, stream)
     assert r[stream + '_bytes'] == len(expected), (p, stream)
 PY
-    then result=match; else result=failed; fi
+    then result=match; else result=failed; failures=$((failures + 1)); fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$mode" "$host" "$label" "$i" "$result" | tee -a "$OUT/correctness.tsv"
 }
 for mode in switch dual; do
@@ -68,3 +69,4 @@ for mode in switch dual; do
         run_case in "$mode" qsort "$i" '["/step3/qsort"]'
     done
 done
+(( failures == 0 ))

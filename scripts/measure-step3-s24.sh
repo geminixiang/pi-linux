@@ -3,9 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 SERIAL=${1:?pass S24 adb serial}
 OUT=${2:?pass local evidence directory}
-case $SERIAL in 100.118.232.66:*) ;; *) exit 2 ;; esac
+phase=${3:?pass install, latency, throughput, memory, limit, or containment}
+case $SERIAL:$phase in
+    100.118.232.66:*) ;;
+    emulator-5554:containment|emulator-5554:limit) ;;
+    *) exit 2 ;;
+esac
 source scripts/step3-device.sh
-phase=${3:?pass install, perf, memory, limit, or containment}
 archive=${4:-/tmp/pi-linux-design-work/alpine-minirootfs-3.24.4-aarch64.tar.gz}
 apks=${STEP3_APKS:-build/step3-app}
 true_argv='["/bin/busybox","true"]'
@@ -38,25 +42,40 @@ install)
                 { time -p app_stage "$archive" files/rootfs.tar.gz; } 2> "$OUT/$mode-$i.stage-time"
             fi
             app_run "install-$mode-$i" in --es op install
-            jq -e '.rc == 0 and .open_ns >= 0 and .extract_ns >= 0' "$OUT/install-$mode-$i.json" >/dev/null
+            expected=asset
+            if [[ $mode == download ]]; then expected=pushed; fi
+            jq -e --arg source "$expected" '.rc == 0 and .install_source == $source and .open_ns >= 0 and .extract_ns >= 0' "$OUT/install-$mode-$i.json" >/dev/null
         done
     done
     ;;
-perf)
-    # File is created directly in the read-only guest mount by fixture setup, not by guest writes.
-    "${adb[@]}" shell -T "run-as $pkg sh -c 'mkdir -p files/rootfs/step3 && dd if=/dev/zero of=files/rootfs/step3/data64 bs=1048576 count=64'" \
-        > "$OUT/data64-stage.txt" 2>&1
+latency)
     for i in 1 2 3 4 5; do
         hosts=(in service)
         if (( i % 2 == 0 )); then hosts=(service in); fi
         for host in "${hosts[@]}"; do
             "${adb[@]}" shell -T "am force-stop $pkg"
-            id=$host-cold-$i
-            app_run "$id" "$host" --es argv "$true_argv"
-            valid "$id"
-            id=$host-warm-$i
-            app_run "$id" "$host" --es argv "$true_argv"
-            valid "$id"
+            app_run_ui "$host-cold-$i" "$host" --es argv "$true_argv"
+            valid "$host-cold-$i"
+            app_run "$host-warm-$i" "$host" --es argv "$true_argv"
+            valid "$host-warm-$i"
+            jq -es '.[0].pid == .[1].pid and .[0].ui_pid == .[1].ui_pid and
+                (.[0] | has("open_ns")) and (.[1] | has("open_ns") | not)' \
+                "$OUT/$host-cold-$i.json" "$OUT/$host-warm-$i.json" >/dev/null
+        done
+    done
+    ;;
+throughput)
+    # File is created directly in the read-only guest mount by fixture setup, not by guest writes.
+    "${adb[@]}" shell -T "run-as $pkg sh -c 'mkdir -p files/rootfs/step3 && dd if=/dev/zero of=files/rootfs/step3/data64 bs=1048576 count=64'" \
+        > "$OUT/data64-stage.txt" 2>&1
+    for host in in service; do
+        app_run "$host-cat-prewarm" "$host" --es argv "$true_argv"
+        valid "$host-cat-prewarm"
+    done
+    for i in 1 2 3 4 5; do
+        hosts=(in service)
+        if (( i % 2 == 0 )); then hosts=(service in); fi
+        for host in "${hosts[@]}"; do
             id=$host-cat64-$i
             app_run "$id" "$host" --es argv '["/bin/busybox","cat","/step3/data64"]'
             valid "$id" 0 67108864
@@ -70,7 +89,7 @@ memory)
         app_run "$host-idle-open" "$host" --es op open
         snapshot "$host-idle"
         id=$host-touch200
-        app_start "$id" "$host" --es argv "[\"/step3/guest\",\"200\",\"${STEP3_HOLD_MLOOPS:-50000}\"]"
+        app_start_long "$id" "$host" --es argv "[\"/step3/guest\",\"200\",\"${STEP3_HOLD_MLOOPS:-10000}\"]"
         for i in 1 2 3; do
             sleep 1
             snapshot "$id-$i"
