@@ -1,0 +1,97 @@
+package dev.geminixiang.pilinux.test;
+
+import android.content.Context;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.Process;
+import java.io.File;
+import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
+
+// Each hosting process has one worker and owns its own instance. No JNI on UI/Binder threads.
+final class Guest {
+    static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    static final int HOST_ERROR = -10000;
+    private static long instance, ram;
+    private static boolean dual, guard;
+
+    private static final class Native {
+        static { System.loadLibrary("pilinux_jni"); }
+        static native int open(String root, String store, long bytes, boolean dual, boolean guard, long[] handle);
+        static native int close(long instance);
+        static native int run(long instance, String[] argv, int in, int out, int err, int[] status);
+        static native int inject(long instance, boolean wild);
+        static native String error(long instance, int rc);
+    }
+
+    static Bundle failure(String error) {
+        Bundle result = new Bundle();
+        result.putInt("rc", HOST_ERROR);
+        result.putString("error", error);
+        return result;
+    }
+
+    static Bundle execute(Context context, Bundle request) {
+        Bundle reply = new Bundle();
+        int rc = 0;
+        String error = null;
+        String op = request.getString("op", "run");
+        try (ParcelFileDescriptor in = request.getParcelable("in", ParcelFileDescriptor.class);
+             ParcelFileDescriptor out = request.getParcelable("out", ParcelFileDescriptor.class);
+             ParcelFileDescriptor err = request.getParcelable("err", ParcelFileDescriptor.class)) {
+            if (op.equals("close")) {
+                if (instance != 0) rc = close();
+            } else {
+                long bytes = request.getLong("ram_bytes");
+                boolean useDual = request.getString("cache", "switch").equals("dual");
+                boolean useGuard = request.getBoolean("guard");
+                if (instance != 0 && (bytes != ram || dual != useDual || guard != useGuard)) {
+                    rc = close();
+                }
+                if (rc == 0 && instance == 0) {
+                    File root = new File(context.getFilesDir(), "rootfs");
+                    File store = new File(context.getFilesDir(), "store");
+                    // pl_open owns store setup; the app never pokes its journal/object layout.
+                    long start = android.os.SystemClock.elapsedRealtimeNanos();
+                    long[] handle = new long[1];
+                    rc = Native.open(root.getPath(), store.getPath(), bytes, useDual, useGuard, handle);
+                    reply.putLong("open_ns", android.os.SystemClock.elapsedRealtimeNanos() - start);
+                    if (rc == 0) {
+                        if (handle[0] == 0) throw new IOException("pl_open returned no instance");
+                        instance = handle[0]; // opaque bits, including Android's heap pointer tag
+                        ram = bytes;
+                        dual = useDual;
+                        guard = useGuard;
+                    }
+                }
+                if (rc == 0 && op.equals("run")) {
+                    JSONArray args = new JSONArray(request.getString("argv"));
+                    if (args.length() == 0 || args.length() > 128) throw new IOException("bad argv length");
+                    String[] argv = new String[args.length()];
+                    for (int i = 0; i < argv.length; i++) argv[i] = args.getString(i);
+                    int[] status = new int[1];
+                    rc = Native.run(instance, argv, in.getFd(), out.getFd(), err.getFd(), status);
+                    if (rc == 0) reply.putInt("status", status[0]);
+                } else if (rc == 0 && (op.equals("panic") || op.equals("wild"))) {
+                    rc = Native.inject(instance, op.equals("wild"));
+                }
+            }
+            if (rc != 0) error = Native.error(instance, rc);
+        } catch (Exception | LinkageError e) {
+            rc = HOST_ERROR;
+            error = e.toString();
+        }
+        reply.putInt("pid", Process.myPid());
+        reply.putInt("rc", rc);
+        reply.putString("error", error);
+        return reply;
+    }
+
+    private static int close() {
+        long handle = instance;
+        instance = 0;
+        return Native.close(handle);
+    }
+}

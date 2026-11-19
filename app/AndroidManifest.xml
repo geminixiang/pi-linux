@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.geminixiang.pilinux.test">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <application android:label="pi-linux test" android:debuggable="true"
+        android:allowBackup="false" android:extractNativeLibs="false">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTop" android:permission="android.permission.DUMP" />
+        <service android:name=".LinuxService" android:exported="false"
+            android:process=":linux" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Explicitly initiated Linux guest command staying active during a test" />
+        </service>
+        <service android:name=".LocalForeground" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Explicitly initiated Linux guest command staying active during a test" />
+        </service>
+    </application>
+</manifest>

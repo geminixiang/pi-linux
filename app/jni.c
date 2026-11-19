@@ -1,0 +1,111 @@
+#include "pilinux.h"
+#include <jni.h>
+#include <android/log.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+#define JNI_METHOD(name) Java_dev_geminixiang_pilinux_test_Guest_00024Native_##name
+#define TAG "pi-linux-test"
+
+static pl_instance *instance(jlong handle) { return (pl_instance *)(intptr_t)handle; }
+
+static void report_errno(const char *op, int rc, pl_instance *handle) {
+    if (rc != 0) __android_log_print(ANDROID_LOG_ERROR, TAG, "%s rc=%d %s", op, rc, pl_last_error(handle));
+}
+
+JNIEXPORT jint JNICALL JNI_METHOD(open)(JNIEnv *env, jclass cls, jstring root, jstring store,
+                                         jlong ram, jboolean dual, jboolean guard, jlongArray out) {
+    (void)cls;
+    const char *r = (*env)->GetStringUTFChars(env, root, NULL);
+    if (!r) return PL_E_ARG;
+    const char *s = (*env)->GetStringUTFChars(env, store, NULL);
+    int rc = PL_E_ARG;
+    pl_instance *handle = NULL;
+    if (s) {
+        if (mkdir(s, 0700) != 0 && errno != EEXIST) {
+            rc = -errno;
+            __android_log_print(ANDROID_LOG_ERROR, TAG, "mkdir store: %s", strerror(-rc));
+        } else {
+            const struct pl_mount m = {.host_dir = r, .guest_path = "/", .flags = PL_MOUNT_RDONLY};
+            const struct pl_config config = {
+                .abi = PL_ABI_VERSION, .store_dir = s, .ram_bytes = (uint64_t)ram,
+                .log_fd = -1, .mounts = &m, .nmounts = 1,
+                .flags = (dual ? PL_CACHE_DUAL : 0) | (guard ? PL_FAULT_GUARD : 0),
+            };
+            rc = pl_open(&config, &handle);
+            report_errno("pl_open", rc, handle);
+        }
+        (*env)->ReleaseStringUTFChars(env, store, s);
+    }
+    (*env)->ReleaseStringUTFChars(env, root, r);
+    if (rc == 0) {
+        jlong value = (jlong)(intptr_t)handle;
+        (*env)->SetLongArrayRegion(env, out, 0, 1, &value);
+        if ((*env)->ExceptionCheck(env)) pl_close(handle);
+    }
+    return rc;
+}
+
+JNIEXPORT jint JNICALL JNI_METHOD(close)(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    return pl_close(instance(handle));
+}
+
+JNIEXPORT jint JNICALL JNI_METHOD(run)(JNIEnv *env, jclass cls, jlong handle, jobjectArray args,
+                                       jint in, jint out, jint err, jintArray status) {
+    (void)cls;
+    enum { MAX_ARGS = 128 };
+    jstring values[MAX_ARGS] = {0};
+    const char *argv[MAX_ARGS + 1] = {0};
+    const char *const envp[] = {"PATH=/bin:/usr/bin:/sbin:/usr/sbin", "HOME=/root", "LC_ALL=C", NULL};
+    jsize n = (*env)->GetArrayLength(env, args);
+    int rc = PL_E_ARG;
+    if (n < 1 || n > MAX_ARGS) return rc;
+    jsize i = 0;
+    for (; i < n; ++i) {
+        values[i] = (*env)->GetObjectArrayElement(env, args, i);
+        if (!values[i]) break;
+        argv[i] = (*env)->GetStringUTFChars(env, values[i], NULL);
+        if (!argv[i]) break;
+    }
+    if (i == n) {
+        const struct pl_spawn spawn = {
+            .argv = argv, .envp = envp, .cwd = "/", .stdin_fd = in, .stdout_fd = out, .stderr_fd = err,
+        };
+        pl_proc *proc = NULL;
+        rc = pl_spawn(instance(handle), &spawn, &proc);
+        if (rc == 0) {
+            int raw = 0;
+            rc = pl_wait(proc, -1, &raw);
+            if (rc == 0) {
+                jint value = raw;
+                (*env)->SetIntArrayRegion(env, status, 0, 1, &value);
+            }
+            pl_proc_free(proc);
+        }
+        report_errno("spawn/wait", rc, instance(handle));
+    }
+    for (jsize j = 0; j < n && values[j]; ++j) {
+        if (argv[j]) (*env)->ReleaseStringUTFChars(env, values[j], argv[j]);
+        (*env)->DeleteLocalRef(env, values[j]);
+    }
+    return rc;
+}
+
+JNIEXPORT jint JNICALL JNI_METHOD(inject)(JNIEnv *env, jclass cls, jlong handle, jboolean wild) {
+    (void)env; (void)cls;
+    return pl_test_fault(instance(handle), wild ? PL_TEST_WILD : PL_TEST_PANIC);
+}
+
+JNIEXPORT jstring JNICALL JNI_METHOD(error)(JNIEnv *env, jclass cls, jlong handle, jint rc) {
+    (void)cls;
+    const char *text = pl_last_error(instance(handle));
+    char fallback[64];
+    if (!text || !*text) {
+        snprintf(fallback, sizeof fallback, "native error %d", rc);
+        text = fallback;
+    }
+    return (*env)->NewStringUTF(env, text);
+}
