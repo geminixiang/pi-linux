@@ -85,7 +85,7 @@ Application data was cleared before each import. Both paths copy, hash and extra
 
 The fixture writes to every 4 KiB guest page with the default 1 GiB pool. At 1,022 MiB the guest was terminated with guest wait status 9, distinct from a host process death. S24 host PIDs were stable within each series. The emulator's `:linux` process died between successful allocation samples and restarted in the first run, without a recorded cause. In the final run both emulator host PIDs were stable within their series; it did not reproduce the process death. No system-wide memory pressure was induced on the phone, and the test does not establish either device's limit with a larger pool.
 
-## S24 background runs
+## S24 background runs: first harness
 
 | Hosting | Condition | Result | `oom_score_adj` over time |
 | --- | --- | --- | --- |
@@ -100,6 +100,30 @@ Each case used five short calibrations to pick an iteration count for a nominal 
 
 Only app-targeted `am send-trim-memory … RUNNING_CRITICAL` was used. The first timed request produced no error, but repetitions were rejected (`Unable to set a higher trim level than current level` or `Unknown process`). This is a test with trim requests, not proof of survival under system-wide memory pressure. The test app was uninstalled after the last case.
 
+## S24 background runs: host-owned recheck
+
+All four normal, screen-off trials finished with guest exit status 0. In the second service trial Android killed cached main for low memory, and `:linux` kept running and wrote the result.
+
+The foreground service launched the same single-task fixture directly in its host, with no activity, Binder client, or pipe reader needed for completion. Each run had a 30-minute observation window. No trim requests were sent. The fixed workload was 450 billion loop iterations, estimated at 179 s of CPU from a short run of the same fixture on the S24. There was no new screen-on calibration; actual guest CPU varied from 154 to 282 s. Every sampled power state was `Dozing`, and all in-app samples were non-interactive.
+
+| Trial | Guest result | Wall (s) | Guest CPU (s) | Wall / CPU | Heartbeat gaps (s) |
+| --- | --- | ---: | ---: | ---: | --- |
+| In-process 1 | Done, status 0 | 514.1 | 281.7 | 1.82× | 15 gaps; typically 30.0; long gaps 38.1, 42.3, 44.2, 47.1 |
+| Service 1 | Done, status 0 | 155.1 | 153.8 | 1.01× | 5 gaps, 30.00–30.01 |
+| In-process 2 | Done, status 0 | 169.7 | 168.5 | 1.01× | 5 gaps, 30.00–30.01 |
+| Service 2 | Done, status 0 | 370.2 | 246.2 | 1.50× | 11 gaps, 30.00–32.65 |
+
+Wall uses `elapsedRealtimeNanos`; CPU uses `CLOCK_THREAD_CPUTIME_ID` on the guest worker. Heartbeats append wall time, uptime, and guest CPU accounting ticks roughly every 30 s. Compared with uptime, wall included 51.6 s of suspend in in-process trial 1 and 9.8 s in service trial 2, versus effectively none in the other trials. Suspend accounts for only part of the wall/CPU gap. The heartbeat and CPU clocks do not identify the cause of the remaining delay or measure CPU frequency.
+
+| Trial | Main PID and exit record | `:linux` PID and exit record |
+| --- | --- | --- |
+| In-process 1 | 6138, alive; no exit record | Not started |
+| Service 1 | 11791, alive; no exit record | 11813, alive; no exit record |
+| In-process 2 | 13325, alive; no exit record | Not started |
+| Service 2 | 15269, `LOW_MEMORY` (3), status 0, importance 400, description `null`; 2026-11-20 05:27:37.898 device time (UTC+08:00) | 15289, alive; no exit record |
+
+Exit records are from `dumpsys activity exit-info` taken after each run and before the driver's next force-stop or uninstall. In service trial 2, main's recorded death preceded the host's result by about 24 s. The exit record establishes why main died in this trial, not why PIDs disappeared in the first harness or what happens under induced pressure. The test app was uninstalled after the last trial.
+
 ## Trade-off
 
 - **Correctness:** both cache modes and both hosting arrangements matched the native reference on both devices.
@@ -107,7 +131,7 @@ Only app-targeted `am send-trim-memory … RUNNING_CRITICAL` was used. The first
 - **Throughput:** service median was about half the in-process median with the same file and pipe reader. This is not an isolated measure of pipe or Binder bandwidth.
 - **Memory:** the second hosting process added 14.2 MiB total PSS idle and 16.4 MiB while the guest touched 200 MiB.
 - **Containment:** panic and guarded wild store failed the instance without killing its host. Unguarded generated fault killed the library host; only separate-process hosting kept main alive.
-- **Background:** only in-process without trim produced a result within the observation window. The in-process trim run timed out with its FGS host still present; neither service run delivered a result, and both PIDs disappeared. The two service runs showed the FGS service at adj 200 while main became cached. Completion within ten minutes and behavior under system-wide pressure were not established.
+- **Background:** both hostings finished twice with a fixed workload and host-owned reporting. One service trial finished after Android killed cached main for low memory. Timing varied between repeats in both hostings; the sample does not isolate a hosting effect or establish survival under induced pressure.
 - **Rootfs:** embedded assets added 4,964,631 bytes. Median import and open times differed by 11 ms before transport. This is HostFs import, not the step 4 journal-backed install.
 - **Allocation:** the guest pool boundary was the same in both hostings on both devices. That does not establish the system LMK threshold or the device's physical maximum.
 
@@ -120,4 +144,6 @@ scripts/check-step3-emulator.sh "$ALPINE_ARCHIVE" all
 
 The emulator harness cleans test data before installing the fixture, verifies the host page size, and shuts down on exit. The first boot reused package data; the harness detected the existing rootfs and stopped before measuring. That attempt is excluded.
 
-Local raw evidence: S24 `build/step3-s24-solo/run.seN0UE/`; final emulator `build/step3-16k-solo/run.AkEh6H/`, first emulator allocation check `build/step3-16k-solo/run.qgMRCC/`. The S24 drivers require an explicit serial and an exclusively available phone; only the `latency` phase's cold calls start an activity.
+For the headless background recheck, run `scripts/recheck-step3-background.sh "$S24_SERIAL" "$OUT" prepare`, then `scripts/recheck-step3-background.sh "$S24_SERIAL" "$OUT" run 450000` with the phone screen off.
+
+Local raw evidence: S24 `build/step3-s24-solo/run.seN0UE/`; background recheck `build/step3-background-recheck/run.67f7fg/`; final emulator `build/step3-16k-solo/run.AkEh6H/`, first emulator allocation check `build/step3-16k-solo/run.qgMRCC/`. The S24 drivers require an explicit serial and an exclusively available phone; only the `latency` phase's cold calls start an activity.
