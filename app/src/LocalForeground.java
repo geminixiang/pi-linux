@@ -25,7 +25,9 @@ public class LocalForeground extends Service {
                 .setOngoing(true)
                 .build();
         startForeground(1, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        if (intent != null && intent.hasExtra("id") && !Runner.get(this).start(intent, null, rc -> stopSelf(startId))) {
+        if (intent != null && intent.getBooleanExtra("host_owned_background", false)) {
+            if (!BackgroundRun.start(this, intent, () -> stopSelf(startId))) stopSelf(startId);
+        } else if (intent != null && intent.hasExtra("id") && !Runner.get(this).start(intent, null, rc -> stopSelf(startId))) {
             stopSelf(startId);
         }
         return START_NOT_STICKY;

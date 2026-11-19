@@ -17,11 +17,11 @@ static int find(void *ctx, const char *name, uint64_t ino, uint32_t type) {
     return 1;
 }
 
-static pl_proc *spawn(pl_instance *inst, int in, int out) {
+static pl_proc *spawn(pl_instance *inst, int in, int out, int timed) {
     const char *argv[] = {"/build/embed-read", NULL};
     const struct pl_spawn args = {argv, NULL, "/", in, out, -1};
     pl_proc *p = NULL;
-    assert(pl_spawn(inst, &args, &p) == 0 && p);
+    assert((timed ? pl_test_spawn_timed(inst, &args, &p) : pl_spawn(inst, &args, &p)) == 0 && p);
     return p;
 }
 
@@ -47,12 +47,15 @@ int main(void) {
 
     int in[2], out[2], status = -1;
     assert(pipe(in) == 0 && pipe(out) == 0);
-    pl_proc *p = spawn(inst, in[0], out[1]);
+    pl_proc *p = spawn(inst, in[0], out[1], 1);
+    uint64_t cpu_ns = 0;
+    assert(pl_test_cpu_ns(p, &cpu_ns) < 0 && cpu_ns == 0);
     close(in[0]);
     close(out[1]);
     assert(pl_wait(p, 0, &status) == -LINUX_ETIMEDOUT && status == -1);
     assert(write(in[1], "X", 1) == 1);
     assert(pl_wait(p, 5000, &status) == 0 && status == (7 << 8));
+    assert(pl_test_cpu_ns(p, &cpu_ns) == 0 && cpu_ns > 0);
     assert(read(out[0], elf, 1) == 1 && elf[0] == 'X');
     assert(read(out[0], elf, 1) == 0);
     close(in[1]);
@@ -60,14 +63,15 @@ int main(void) {
     pl_proc_free(p);
 
     assert(pipe(in) == 0);
-    p = spawn(inst, in[0], -1);
+    p = spawn(inst, in[0], -1, 0);
     close(in[0]);
+    assert(pl_test_cpu_ns(p, &cpu_ns) < 0);
     assert(pl_kill(p, SIGKILL) == 0 && pl_wait(p, 5000, &status) == 0 && status == SIGKILL);
     close(in[1]);
     pl_proc_free(p);
 
     assert(pipe(in) == 0);
-    p = spawn(inst, in[0], -1);
+    p = spawn(inst, in[0], -1, 0);
     close(in[0]);
     assert(pl_test_fault(inst, PL_TEST_PANIC) == PL_E_FAILED);
     assert(strstr(pl_last_error(inst), "injected Linux-layer panic"));

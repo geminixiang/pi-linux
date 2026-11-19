@@ -41,6 +41,16 @@ pub(crate) fn map_error(err: io::Error) -> i32 {
 }
 
 #[cfg(feature = "xlat")]
+pub(crate) fn thread_cpu_ns() -> Option<u64> {
+    let mut ts = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, ts.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let ts = unsafe { ts.assume_init() };
+    (ts.tv_sec as u64).checked_mul(1_000_000_000)?.checked_add(ts.tv_nsec as u64)
+}
+
+#[cfg(feature = "xlat")]
 pub(crate) fn block_sigpipe() {
     // Guest writes turn EPIPE into a guest signal; never signal the embedder.
     unsafe {

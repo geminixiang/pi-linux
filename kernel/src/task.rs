@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
-use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 mod process;
@@ -41,10 +41,15 @@ struct Task {
 struct Lease(*mut xl::Cpu);
 unsafe impl Send for Lease {}
 
+struct Completion {
+    status: AtomicI32,
+    cpu_ns: Option<AtomicU64>,
+}
+
 struct Process {
     ppid: u32,
     group: u32,
-    completion: Option<Arc<AtomicI32>>,
+    completion: Option<Arc<Completion>>,
     signals: Signals,
     starting: Option<Task>,
     running: Option<Lease>,
@@ -53,7 +58,7 @@ struct Process {
 }
 
 impl Process {
-    fn new(ppid: u32, group: u32, task: Task, signals: Signals, completion: Option<Arc<AtomicI32>>) -> Self {
+    fn new(ppid: u32, group: u32, task: Task, signals: Signals, completion: Option<Arc<Completion>>) -> Self {
         Self { ppid, group, completion, signals, starting: Some(task), running: None, host_wait: None, zombie: None }
     }
 
@@ -111,7 +116,7 @@ impl Task {
 pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i32> {
     let start = Instant::now();
     let inst = Instance::new(opts.root, opts.interpreter, opts.trace, opts.regprof, Config::default(), None)?;
-    let proc = inst.spawn(argv, env, [0, 1, 2], false)?;
+    let proc = inst.spawn(argv, env, [0, 1, 2], false, false)?;
     let status = proc.wait(None)?;
     let elapsed = start.elapsed();
     inst.close();
@@ -138,6 +143,9 @@ impl Instance {
         let mut k = self.lock();
         let mut task = k.procs.get_mut(&pid).unwrap().starting.take().unwrap();
         let cpu = task.state.cpu.as_ptr();
+        let completion = k.procs[&pid].completion.clone();
+        let clock = completion.as_ref().and_then(|c| c.cpu_ns.as_ref());
+        let cpu_start = clock.and_then(|_| crate::host::thread_cpu_ns());
         let mut blocked = false;
     let status = 'run: loop {
             if k.stopping { break i32::from(signal::SIGKILL); }
@@ -214,6 +222,11 @@ impl Instance {
                 self.translator_exit(&mut k, pid, &mut task, event);
             }
         };
+        if let (Some(start), Some(clock)) = (cpu_start, clock) {
+            if let Some(end) = crate::host::thread_cpu_ns() {
+                clock.store(end.saturating_sub(start), Relaxed);
+            }
+        }
         self.finish(&mut k, pid, task, status);
         self.discard_failed_files(&mut k);
         let log = if self.trace || self.log_fd.lock().unwrap().is_some() {

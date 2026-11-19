@@ -6,6 +6,10 @@ import android.content.Intent;
 
 public final class HeadlessReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
+        if (intent.getBooleanExtra("record_main_pid", false)) {
+            setResultData(Integer.toString(android.os.Process.myPid()));
+            return;
+        }
         Runner runner = Runner.get(context);
         if (intent.getBooleanExtra("foreground", false)) {
             // The shell has already started the remote FGS. A broadcast cannot

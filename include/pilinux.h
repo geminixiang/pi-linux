@@ -81,6 +81,10 @@ int pl_rename(pl_instance *, const char *from, const char *to);
 #define PL_TEST_PANIC 1
 #define PL_TEST_WILD 2
 int pl_test_fault(pl_instance *, int kind);
+/* Test-only measurement of root guest worker CPU (not child processes).
+ * Call pl_test_cpu_ns after successful pl_wait on the timed handle. */
+int pl_test_spawn_timed(pl_instance *, const struct pl_spawn *, pl_proc **out);
+int pl_test_cpu_ns(pl_proc *, uint64_t *out);
 
 #ifdef __cplusplus
 }

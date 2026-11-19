@@ -20,7 +20,7 @@ impl Default for Config {
 pub(crate) struct Proc {
     pub instance: Arc<Instance>,
     group: u32,
-    done: Arc<AtomicI32>,
+    done: Arc<Completion>,
 }
 
 impl Instance {
@@ -36,7 +36,7 @@ impl Instance {
         }))
     }
 
-    pub(crate) fn spawn(self: &Arc<Self>, argv: &[&[u8]], env: &[&[u8]], fds: [i32; 3], strict: bool) -> Result<Proc, i32> {
+    pub(crate) fn spawn(self: &Arc<Self>, argv: &[&[u8]], env: &[&[u8]], fds: [i32; 3], strict: bool, measure_cpu: bool) -> Result<Proc, i32> {
         let path = *argv.first().ok_or(abi::EINVAL)?;
         let mut k = self.lock();
         Self::live(&k)?;
@@ -55,7 +55,10 @@ impl Instance {
         }
         let task = Task { image, syscalls, state, execed: false };
         task.bind(self.regprof, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
-        let done = Arc::new(AtomicI32::new(RUNNING));
+        let done = Arc::new(Completion {
+            status: AtomicI32::new(RUNNING),
+            cpu_ns: measure_cpu.then(|| AtomicU64::new(u64::MAX)),
+        });
         k.procs.insert(id, Process::new(0, id, task, Signals::default(), Some(done.clone())));
         k.next_pid = next;
         if self.trace { eprintln!("[{id}] execve({:?}, ...) = 0", String::from_utf8_lossy(path)); }
@@ -136,13 +139,17 @@ impl Proc {
         let start = Instant::now();
         loop {
             if k.failure.is_some() { return Err(FAILED); }
-            let status = self.done.load(Relaxed);
+            let status = self.done.status.load(Relaxed);
             if status != RUNNING { return Ok(status); }
             k = if let Some(timeout) = timeout {
                 let left = timeout.checked_sub(start.elapsed()).filter(|d| !d.is_zero()).ok_or(abi::ETIMEDOUT)?;
                 inst.recover(inst.wake.wait_timeout(k, left), |p| &mut p.0).0
             } else { inst.wait_lock(k) };
         }
+    }
+
+    pub(crate) fn cpu_ns(&self) -> Result<u64, i32> {
+        self.done.cpu_ns.as_ref().map(|v| v.load(Relaxed)).filter(|&ns| ns != u64::MAX).ok_or(abi::EIO)
     }
 
     pub(crate) fn kill(&self, signo: u8) -> Result<(), i32> {

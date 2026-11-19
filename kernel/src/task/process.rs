@@ -123,7 +123,7 @@ impl Instance {
         });
         let proc = &k.procs[&pid];
         let group = proc.group;
-        if let Some(done) = &proc.completion { done.store(status, Relaxed); }
+        if let Some(done) = &proc.completion { done.status.store(status, Relaxed); }
         let parent = proc.ppid;
         let keep = if let Some(p) = k.procs.get_mut(&parent) {
             p.signals.post(Event::child(pid, status));

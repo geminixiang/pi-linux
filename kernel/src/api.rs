@@ -130,6 +130,15 @@ pub extern "C" fn pl_last_error(handle: *const Handle) -> *const c_char {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_spawn(handle: *const Handle, args: *const Spawn, out: *mut *mut Proc) -> c_int {
+    spawn(handle, args, out, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_test_spawn_timed(handle: *const Handle, args: *const Spawn, out: *mut *mut Proc) -> c_int {
+    spawn(handle, args, out, true)
+}
+
+fn spawn(handle: *const Handle, args: *const Spawn, out: *mut *mut Proc, measure_cpu: bool) -> c_int {
     let h = unsafe { handle.as_ref() };
     call(h.map(|h| h.0.as_ref()), || unsafe {
         if out.is_null() { return Err(ARG); }
@@ -141,7 +150,7 @@ pub extern "C" fn pl_spawn(handle: *const Handle, args: *const Spawn, out: *mut 
         let argv = strings(args.argv)?;
         if argv.first().is_none_or(|p| p.is_empty()) { return Err(ARG); }
         let env = strings(args.envp)?;
-        *out = Box::into_raw(Box::new(h.0.spawn(&argv, &env, [args.stdin, args.stdout, args.stderr], true)?));
+        *out = Box::into_raw(Box::new(h.0.spawn(&argv, &env, [args.stdin, args.stdout, args.stderr], true, measure_cpu)?));
         Ok(())
     })
 }
@@ -154,6 +163,17 @@ pub extern "C" fn pl_wait(proc: *const Proc, timeout: i64, status: *mut c_int) -
         if status.is_null() || timeout < -1 { return Err(ARG); }
         let duration = (timeout >= 0).then(|| Duration::from_millis(timeout as u64));
         unsafe { *status = p.wait(duration)?; }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_test_cpu_ns(proc: *const Proc, out: *mut u64) -> c_int {
+    let p = unsafe { proc.as_ref() };
+    call(p.map(|p| p.instance.as_ref()), || {
+        let p = p.ok_or(ARG)?;
+        if out.is_null() { return Err(ARG); }
+        unsafe { *out = p.cpu_ns()?; }
         Ok(())
     })
 }

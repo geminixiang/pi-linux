@@ -21,7 +21,7 @@ final class Guest {
         static { System.loadLibrary("pilinux_jni"); }
         static native int open(String root, String store, long bytes, boolean dual, boolean guard, long[] handle);
         static native int close(long instance);
-        static native int run(long instance, String[] argv, int in, int out, int err, int[] status);
+        static native int run(long instance, String[] argv, int in, int out, int err, int[] status, long[] cpu);
         static native int inject(long instance, boolean wild);
         static native String error(long instance, int rc);
     }
@@ -72,8 +72,12 @@ final class Guest {
                     String[] argv = new String[args.length()];
                     for (int i = 0; i < argv.length; i++) argv[i] = args.getString(i);
                     int[] status = new int[1];
-                    rc = Native.run(instance, argv, in.getFd(), out.getFd(), err.getFd(), status);
-                    if (rc == 0) reply.putInt("status", status[0]);
+                    long[] cpu = request.getBoolean("measure_cpu") ? new long[1] : null;
+                    rc = Native.run(instance, argv, fd(in), fd(out), fd(err), status, cpu);
+                    if (rc == 0) {
+                        reply.putInt("status", status[0]);
+                        if (cpu != null) reply.putLong("cpu_ns", cpu[0]);
+                    }
                 } else if (rc == 0 && (op.equals("panic") || op.equals("wild"))) {
                     rc = Native.inject(instance, op.equals("wild"));
                 }
@@ -88,6 +92,8 @@ final class Guest {
         reply.putString("error", error);
         return reply;
     }
+
+    private static int fd(ParcelFileDescriptor fd) { return fd == null ? -1 : fd.getFd(); }
 
     private static int close() {
         long handle = instance;

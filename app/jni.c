@@ -54,7 +54,7 @@ JNIEXPORT jint JNICALL JNI_METHOD(close)(JNIEnv *env, jclass cls, jlong handle) 
 }
 
 JNIEXPORT jint JNICALL JNI_METHOD(run)(JNIEnv *env, jclass cls, jlong handle, jobjectArray args,
-                                       jint in, jint out, jint err, jintArray status) {
+                                       jint in, jint out, jint err, jintArray status, jlongArray cpu) {
     (void)cls;
     enum { MAX_ARGS = 128 };
     jstring values[MAX_ARGS] = {0};
@@ -75,13 +75,21 @@ JNIEXPORT jint JNICALL JNI_METHOD(run)(JNIEnv *env, jclass cls, jlong handle, jo
             .argv = argv, .envp = envp, .cwd = "/", .stdin_fd = in, .stdout_fd = out, .stderr_fd = err,
         };
         pl_proc *proc = NULL;
-        rc = pl_spawn(instance(handle), &spawn, &proc);
+        rc = cpu ? pl_test_spawn_timed(instance(handle), &spawn, &proc) : pl_spawn(instance(handle), &spawn, &proc);
         if (rc == 0) {
             int raw = 0;
             rc = pl_wait(proc, -1, &raw);
             if (rc == 0) {
                 jint value = raw;
                 (*env)->SetIntArrayRegion(env, status, 0, 1, &value);
+                if (cpu) {
+                    uint64_t ns;
+                    rc = pl_test_cpu_ns(proc, &ns);
+                    if (rc == 0) {
+                        jlong measurement = (jlong)ns;
+                        (*env)->SetLongArrayRegion(env, cpu, 0, 1, &measurement);
+                    }
+                }
             }
             pl_proc_free(proc);
         }
