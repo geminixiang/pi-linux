@@ -85,9 +85,20 @@ Application data was cleared before each import. Both paths copy, hash and extra
 
 The fixture writes to every 4 KiB guest page with the default 1 GiB pool. At 1,022 MiB the guest was terminated with guest wait status 9, distinct from a host process death. S24 host PIDs were stable within each series. The emulator's `:linux` process died between successful allocation samples and restarted in the first run, without a recorded cause. In the final run both emulator host PIDs were stable within their series; it did not reproduce the process death. No system-wide memory pressure was induced on the phone, and the test does not establish either device's limit with a larger pool.
 
-## Remaining measurement
+## S24 background runs
 
-- S24: four roughly ten-minute CPU runs: in-process and service, each normally and with app-targeted trim requests. Record screen state and `oom_score_adj`; a trim request is not induced system-wide pressure.
+| Hosting | Condition | Result | `oom_score_adj` over time |
+| --- | --- | --- | --- |
+| In-process | Normal | `done\n`, exit 0 after 29m 12s | Main 200 during the run, 905 after completion |
+| In-process | Trim requests | No result by 30m; main still present | Main 200 throughout |
+| Service | Normal | No result by 30m; both PIDs disappeared | Main 905 → 975, last seen at ~8m 08s; `:linux` 200 → 905 → 975, last seen at ~9m 33s |
+| Service | Trim requests | No result by 30m; both PIDs disappeared | Main 905 → 975, last seen at ~4m 27s; `:linux` 200 → 905 → 925, last seen at ~25m 19s |
+
+All four starts were headless with the phone already dozing. Every sample reported `Dozing`; the harness did not change screen or power settings. Times for last-seen samples are relative to the first sample, at roughly 17 s intervals.
+
+Each case used five short calibrations to pick an iteration count for a nominal ten-minute run. That calibration did not predict wall time under sustained load: the one observed completion took 29m 12s. An in-process timeout with the host still present does not show that the guest stopped. Lost service-hosted results do not establish whether the command finished, whether LMK acted, or why either PID disappeared. In this harness main owns the read ends and writes the result file, so the service alone cannot report completion if main is gone.
+
+Only app-targeted `am send-trim-memory … RUNNING_CRITICAL` was used. The first timed request produced no error, but repetitions were rejected (`Unable to set a higher trim level than current level` or `Unknown process`). This is a test with trim requests, not proof of survival under system-wide memory pressure. The test app was uninstalled after the last case.
 
 ## Trade-off
 
@@ -96,7 +107,7 @@ The fixture writes to every 4 KiB guest page with the default 1 GiB pool. At 1,0
 - **Throughput:** service median was about half the in-process median with the same file and pipe reader. This is not an isolated measure of pipe or Binder bandwidth.
 - **Memory:** the second hosting process added 14.2 MiB total PSS idle and 16.4 MiB while the guest touched 200 MiB.
 - **Containment:** panic and guarded wild store failed the instance without killing its host. Unguarded generated fault killed the library host; only separate-process hosting kept main alive.
-- **Background:** target evidence pending.
+- **Background:** only in-process without trim produced a result within the observation window. The in-process trim run timed out with its FGS host still present; neither service run delivered a result, and both PIDs disappeared. The two service runs showed the FGS service at adj 200 while main became cached. Completion within ten minutes and behavior under system-wide pressure were not established.
 - **Rootfs:** embedded assets added 4,964,631 bytes. Median import and open times differed by 11 ms before transport. This is HostFs import, not the step 4 journal-backed install.
 - **Allocation:** the guest pool boundary was the same in both hostings on both devices. That does not establish the system LMK threshold or the device's physical maximum.
 
