@@ -102,8 +102,14 @@ calibrate)
     printf '%s\n' "$id" > "$OUT/calibration-id.txt"
     ;;
 run)
-    [[ -r $OUT/loops.txt ]] || { echo 'calibrate the workload first' >&2; exit 2; }
-    loops=$(<"$OUT/loops.txt")
+    if [[ $# -ge 4 ]]; then
+        loops=$4
+        [[ $loops =~ ^[1-9][0-9]{0,6}$ ]] || exit 2
+        printf '%s\n' "$loops" > "$OUT/loops.txt"
+    else
+        [[ -r $OUT/loops.txt ]] || { echo 'pass a fixed loop count or calibrate the workload first' >&2; exit 2; }
+        loops=$(<"$OUT/loops.txt")
+    fi
     state=$(wakefulness)
     [[ $state == Dozing || $state == Asleep ]] || { echo 'S24 is not screen-off; no trials started' >&2; exit 2; }
     cleanup() {

@@ -6,6 +6,8 @@ import android.os.Bundle;
 import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -61,12 +63,12 @@ final class BackgroundRun {
         Path heart = dir.resolve(id + ".heartbeat.jsonl");
         PowerManager power = context.getSystemService(PowerManager.class);
         Sample start = Sample.now(power);
-        beat(heart, "start", start);
+        beat(heart, "start", start, 0L);
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
         try {
             timer.scheduleWithFixedDelay(() -> {
                 try {
-                    beat(heart, "heartbeat", Sample.now(power));
+                    beat(heart, "heartbeat", Sample.now(power), workerCpuNs());
                 } catch (IOException | JSONException e) {
                     Log.e(TAG, "writing heartbeat for " + id, e);
                 }
@@ -95,8 +97,34 @@ final class BackgroundRun {
         return key.equals("status") ? b.getInt(key) : b.getLong(key);
     }
 
-    private static void beat(Path path, String event, Sample sample) throws IOException, JSONException {
-        JSONObject line = sample.json().put("event", event).put("pid", Process.myPid());
+    // Each trial starts a fresh instance and runs only its first task, pl-1.
+    // This progress sample uses Linux accounting ticks; the result uses the worker's exact clock.
+    private static Long workerCpuNs() {
+        long hz = Os.sysconf(OsConstants._SC_CLK_TCK);
+        if (hz <= 0) return null;
+        try (var tasks = Files.newDirectoryStream(Path.of("/proc/self/task"))) {
+            for (Path task : tasks) {
+                try {
+                    String stat = Files.readString(task.resolve("stat"));
+                    int end = stat.lastIndexOf(')');
+                    if (end < 0 || !stat.substring(0, end + 1).endsWith(" (pl-1)")) continue;
+                    // After comm: field 3 is index 0, so utime/stime are indices 11/12.
+                    String[] values = stat.substring(end + 2).trim().split(" +");
+                    long ticks = Long.parseLong(values[11]) + Long.parseLong(values[12]);
+                    return ticks * 1_000_000_000L / hz;
+                } catch (IOException e) {
+                    // A thread may have exited between directory enumeration and read.
+                }
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "reading guest CPU progress", e);
+        }
+        return null;
+    }
+
+    private static void beat(Path path, String event, Sample sample, Long cpuNs) throws IOException, JSONException {
+        JSONObject line = sample.json().put("event", event).put("pid", Process.myPid())
+                .put("guest_cpu_ns", cpuNs == null ? JSONObject.NULL : cpuNs);
         Files.writeString(path, line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 }
