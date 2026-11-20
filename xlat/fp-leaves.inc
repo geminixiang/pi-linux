@@ -32,6 +32,7 @@ S(0xffe08400,0x6e000400,0,SIMD_COPY), // INS from element
 #define V2(value) S(0xfffffc00,value,0,ANY)
 #define V3(value) S(0xffe0fc00,value,0,ANY)
 V2(0x5e21d800), V2(0x5e61d800), V2(0x7e21d800), V2(0x7e61d800), // scalar SCVTF/UCVTF
+V2(0x0e21d800), V2(0x4e21d800), V2(0x4e61d800), // vector SCVTF .2s/.4s/.2d
 V2(0x7ee08800), V2(0x5ee09800), V2(0x5ef1b800), // scalar CMGE/CMEQ #0, ADDP .2d
 V2(0x2e605800), V2(0x6e605800), // RBIT
 V2(0x2e600800), V2(0x6e600800), // REV32 .4h/.8h

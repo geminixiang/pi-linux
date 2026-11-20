@@ -124,6 +124,7 @@ V(SIMD, 0x6e605908, D|N, 0), V(SIMD, 0x6ea04bd6, D|N, 0), // RBIT/CLZ
 V(SIMD, 0x4ee0b81f, D|N, 0), V(SIMD, 0x2ea0bbf6, D|N, 0), // ABS/NEG
 V(SIMD, 0x6eb0abff, D|N, 0), V(SIMD, 0x5ef1b8ff, D|N, 0), // UMAXV/ADDP
 V(SIMD, 0x7ee08bff, D|N, 0), V(SIMD, 0x7e21da10, D|N, 0), // CMGE #0/UCVTF
+V(SIMD, 0x0e21d820, D|N, 0), V(SIMD, 0x4e21d862, D|N, 0), V(SIMD, 0x4e61dbde, D|N, 0), // SCVTF .2s/.4s/.2d
 V(SIMD, 0x0ea12bde, D|N, 0), V(SIMD, 0x0f0c87de, D|N, 0), // XTN/SHRN
 V(SIMD, 0x4f210631, D|N, 0), V(SIMD, 0x4f10a7ff, D|N, 0), // SSHR/SSHLL2
 V(SIMD, 0x6f08a7de, D|N, 0), V(SIMD, 0x2f07779b, D, 0), // USHLL2/BIC immediate
