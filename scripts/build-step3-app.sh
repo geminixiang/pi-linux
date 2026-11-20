@@ -24,7 +24,7 @@ lib=$work/lib/arm64-v8a
 "$strip" --strip-unneeded -o "$lib/libpilinux.so" build/libpilinux.so
 "${clang[0]}" -shared -O2 -Wall -Wextra -Werror -fvisibility=hidden -Iinclude \
     -Wl,-z,max-page-size=16384,-soname,libpilinux_jni.so -L"$lib" \
-    app/jni.c -lpilinux -llog -o "$lib/libpilinux_jni.so"
+    app/jni.c app/jni-store.c -lpilinux -llog -landroid -o "$lib/libpilinux_jni.so"
 "$strip" --strip-unneeded "$lib/libpilinux_jni.so"
 javac --release 17 -Xlint:all -Werror -cp "$api" -d "$work/classes" app/src/*.java
 "$tools/d8" --min-api 34 --lib "$api" --output "$work" \
@@ -55,8 +55,7 @@ build_apk() {
 build_apk download
 if [[ -n $archive ]]; then
     cp "$archive" "$work/assets/rootfs.tar.gz"
-    # Size the planned bootstrap assets as well as the full archive. The
-    # step-3 installer still uses only the archive for its HostFs import.
+    # The writable bootstrap seeds BusyBox and its loader before guest tar.
     for file in bin/busybox lib/ld-musl-aarch64.so.1; do
         mkdir -p "$work/assets/${file%/*}"
         tar -xOzf "$archive" "./$file" > "$work/assets/$file"

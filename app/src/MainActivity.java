@@ -8,6 +8,7 @@ import android.widget.TextView;
 public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         TextView view = new TextView(this);
         view.setText("pi-linux cold latency test");
         setContentView(view);

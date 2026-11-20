@@ -15,11 +15,14 @@ final class Guest {
     static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     static final int HOST_ERROR = -10000;
     private static long instance, ram;
-    private static boolean dual, guard;
+    private static boolean dual, guard, writable, raw;
 
     private static final class Native {
         static { System.loadLibrary("pilinux_jni"); }
-        static native int open(String root, String store, long bytes, boolean dual, boolean guard, long[] handle);
+        static native int open(String root, String store, long bytes, boolean dual, boolean guard,
+                               boolean writable, boolean raw, long[] handle);
+        static native int bootstrap(long instance, android.content.res.AssetManager assets, int out, int err);
+        static native int stage(long instance, String input, String guest, int mode);
         static native int close(long instance);
         static native int run(long instance, String[] argv, int in, int out, int err, int[] status, long[] cpu);
         static native int inject(long instance, boolean wild);
@@ -47,16 +50,21 @@ final class Guest {
                 long bytes = request.getLong("ram_bytes");
                 boolean useDual = request.getString("cache", "switch").equals("dual");
                 boolean useGuard = request.getBoolean("guard");
-                if (instance != 0 && (bytes != ram || dual != useDual || guard != useGuard)) {
+                boolean useStore = request.getBoolean("writable");
+                boolean useRaw = useStore && (op.equals("bootstrap") || request.getBoolean("raw"));
+                if (instance != 0 && (bytes != ram || dual != useDual || guard != useGuard ||
+                        writable != useStore || raw != useRaw)) {
                     rc = close();
                 }
                 if (rc == 0 && instance == 0) {
                     File root = new File(context.getFilesDir(), "rootfs");
-                    File store = new File(context.getFilesDir(), "store");
+                    String name = useStore ? (request.getString("host").equals("service") ?
+                            "writable-service" : "writable-in") : "store";
+                    File store = new File(context.getFilesDir(), name);
                     // pl_open owns store setup; the app never pokes its journal/object layout.
                     long start = android.os.SystemClock.elapsedRealtimeNanos();
                     long[] handle = new long[1];
-                    rc = Native.open(root.getPath(), store.getPath(), bytes, useDual, useGuard, handle);
+                    rc = Native.open(root.getPath(), store.getPath(), bytes, useDual, useGuard, useStore, useRaw, handle);
                     reply.putLong("open_ns", android.os.SystemClock.elapsedRealtimeNanos() - start);
                     if (rc == 0) {
                         if (handle[0] == 0) throw new IOException("pl_open returned no instance");
@@ -64,9 +72,23 @@ final class Guest {
                         ram = bytes;
                         dual = useDual;
                         guard = useGuard;
+                        writable = useStore;
+                        raw = useRaw;
                     }
                 }
-                if (rc == 0 && op.equals("run")) {
+                if (rc == 0 && op.equals("bootstrap")) {
+                    if (!useStore) throw new IOException("bootstrap needs a writable store");
+                    rc = Native.bootstrap(instance, context.getAssets(), fd(out), fd(err));
+                } else if (rc == 0 && op.equals("stage")) {
+                    String source = request.getString("source", "");
+                    String dest = request.getString("dest", "");
+                    if (!useStore || !source.matches("[A-Za-z0-9_.-]{1,96}") ||
+                            source.equals(".") || source.equals("..") || !dest.startsWith("/")) {
+                        throw new IOException("bad stage paths");
+                    }
+                    File input = new File(context.getFilesDir(), "inputs/" + source);
+                    rc = Native.stage(instance, input.getPath(), dest, request.getInt("mode", 0644));
+                } else if (rc == 0 && op.equals("run")) {
                     JSONArray args = new JSONArray(request.getString("argv"));
                     if (args.length() == 0 || args.length() > 128) throw new IOException("bad argv length");
                     String[] argv = new String[args.length()];

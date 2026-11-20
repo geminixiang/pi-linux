@@ -16,7 +16,8 @@ static void report_errno(const char *op, int rc, pl_instance *handle) {
 }
 
 JNIEXPORT jint JNICALL JNI_METHOD(open)(JNIEnv *env, jclass cls, jstring root, jstring store,
-                                         jlong ram, jboolean dual, jboolean guard, jlongArray out) {
+                                         jlong ram, jboolean dual, jboolean guard,
+                                         jboolean writable, jboolean raw, jlongArray out) {
     (void)cls;
     const char *r = (*env)->GetStringUTFChars(env, root, NULL);
     if (!r) return PL_E_ARG;
@@ -31,8 +32,9 @@ JNIEXPORT jint JNICALL JNI_METHOD(open)(JNIEnv *env, jclass cls, jstring root, j
             const struct pl_mount m = {.host_dir = r, .guest_path = "/", .flags = PL_MOUNT_RDONLY};
             const struct pl_config config = {
                 .abi = PL_ABI_VERSION, .store_dir = s, .ram_bytes = (uint64_t)ram,
-                .log_fd = -1, .mounts = &m, .nmounts = 1,
-                .flags = (dual ? PL_CACHE_DUAL : 0) | (guard ? PL_FAULT_GUARD : 0),
+                .log_fd = -1, .mounts = writable ? NULL : &m, .nmounts = writable ? 0 : 1,
+                .flags = (dual ? PL_CACHE_DUAL : 0) | (guard ? PL_FAULT_GUARD : 0) |
+                         (raw ? PL_STORE_BOOTSTRAP : 0),
             };
             rc = pl_open(&config, &handle);
             report_errno("pl_open", rc, handle);

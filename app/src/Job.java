@@ -43,10 +43,13 @@ final class Job {
         input[1].close(); // commands in this test app get EOF on input
         ParcelFileDescriptor[] out = ParcelFileDescriptor.createPipe();
         request.putParcelable("out", out[1]);
-        stdout = IO.submit(() -> drain(out[0]));
+        boolean full = request.getBoolean("spool");
+        File directory = new File(context.getFilesDir(), "results");
+        if (full) Files.createDirectories(directory.toPath());
+        stdout = IO.submit(() -> drain(out[0], full ? new File(directory, id + ".stdout") : null));
         ParcelFileDescriptor[] err = ParcelFileDescriptor.createPipe();
         request.putParcelable("err", err[1]);
-        stderr = IO.submit(() -> drain(err[0]));
+        stderr = IO.submit(() -> drain(err[0], full ? new File(directory, id + ".stderr") : null));
     }
 
     void closeRequest() {
@@ -107,12 +110,14 @@ final class Job {
 
     private record Drain(byte[] prefix, long bytes, long eof) {}
 
-    private static Drain drain(ParcelFileDescriptor fd) throws IOException {
-        try (var in = new ParcelFileDescriptor.AutoCloseInputStream(fd)) {
+    private static Drain drain(ParcelFileDescriptor fd, File file) throws IOException {
+        try (var in = new ParcelFileDescriptor.AutoCloseInputStream(fd);
+             var spool = file == null ? java.io.OutputStream.nullOutputStream() : Files.newOutputStream(file.toPath())) {
             var prefix = new ByteArrayOutputStream();
             byte[] buffer = new byte[64 * 1024];
             long total = 0;
             for (int n; (n = in.read(buffer)) != -1;) {
+                spool.write(buffer, 0, n);
                 prefix.write(buffer, 0, Math.min(n, PREFIX_LIMIT - prefix.size()));
                 total += n;
             }

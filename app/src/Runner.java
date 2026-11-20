@@ -66,11 +66,11 @@ final class Runner {
             String cache = request.getString("cache", "switch");
             if (!(host.equals("in") || host.equals("service")) ||
                 !(cache.equals("switch") || cache.equals("dual")) || request.getLong("ram_bytes") < 0 ||
-                !java.util.Set.of("run", "open", "close", "panic", "wild", "install").contains(op)) {
+                !java.util.Set.of("run", "open", "close", "panic", "wild", "install", "bootstrap", "stage").contains(op)) {
                 throw new IOException("invalid host, cache, operation or memory size");
             }
             job.request = request;
-            if (op.equals("run")) job.pipes();
+            if (op.equals("run") || op.equals("bootstrap")) job.pipes();
             if (op.equals("install")) {
                 Guest.WORKER.execute(() -> {
                     try {
