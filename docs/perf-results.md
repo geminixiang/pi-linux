@@ -1,5 +1,27 @@
 # Mac performance: npm, Go, Cargo and short commands
 
+## Follow-up: clock reads from the guest vDSO
+
+The Mac loader supplies `AT_SYSINFO_EHDR` on spawn and exec. The relocation-free arm64 `linux-vdso.so.1` exports `__kernel_clock_gettime`, `__kernel_gettimeofday` and `__kernel_clock_getres` at `LINUX_2.6.39`; the existing signal trampoline is unchanged. [Linux docs and gVisor references](references.md#guest-clock-vdso).
+
+The guest reads `CNTVCT_EL0` and an instance-wide read-only data page (shared across fork). The timer publishes calibrated time bases with a sequence count every 10 ms while guest tasks are active. An odd or changed sequence or an expired sample goes through the syscall instead of spinning. Realtime, monotonic and boottime interpolate from the counter; the coarse clocks return the last sampled coarse value. Linux has no separate boottime-coarse ID. Darwin supplies realtime, awake uptime for monotonic and continuous time for boottime; coarse time there is quantized to 10 ms. CPU clocks and unrecognized IDs take the syscall path. This measures awake execution; system sleep and adjustments to host time were not exercised.
+
+Apple M4 native `CNTFRQ_EL0` was 1 GHz and its tick deltas agreed with the Darwin monotonic clock in three 10 ms sleeps. The standalone counter ELF passed on native AArch64 Alpine and under pi-linux on Mac. The decoder already passes both MRS instructions through, so it did not change. Android cross-build passed, but the device was offline; the loader does **not** advertise the vDSO on Android until the counter can be tested there.
+
+The freestanding fixture discovers and calls the versioned exports from the initial auxv, checks clocks against the corresponding syscalls, checks the fallback and rejects writable vvar. It failed at discovery with `PL_DISABLE_VDSO=1` and passed 15 consecutive enabled runs. A dynamically linked Alpine musl fixture produced **1,024** `clock_gettime` syscall trace lines with the vDSO disabled and **zero** with it enabled. Native Alpine passed the same musl fixture. `make check` passed, including 61 Rust tests and the Android cross-build.
+
+Two alternating Mac **profiled** pairs. Same frozen library on both arms, with `PL_DISABLE_VDSO=1` as the control. The cold Go build at 889 MiB linked and ran on every arm, with matching stdout. `TestLoopback` and `TestAsyncPreemption` also passed on both arms in each pair.
+
+| Measure | Disabled (two runs) | Enabled (two runs) |
+| --- | ---: | ---: |
+| Sampled wall (s) | 38.306 / 38.237 | 35.076 / 34.540 |
+| All kernel-lock acquisition, sampled (s) | 6.972 / 6.931 | 4.555 / 3.972 |
+| `clock_gettime` acquisition, sampled (s) | 3.252 / 3.030 | no samples / no samples |
+| Contended `clock_gettime` acquisitions | 694,474 / 703,925 | 12 / 1 |
+| `clock_gettime` wait summed over tasks (s) | 27.438 / 24.741 | .001639 / .000142 |
+
+Numbers count **contended acquisitions**, not all `clock_gettime` calls. The guest clocks still have a syscall fallback. The Alpine VM's unrelated `elegant_meitner` run was active during these profiles and was left alone, so there is no new quiet ratio. Wait for it to finish before repeating with `STEP8_MODE=quiet` (no profilers), the same frozen runner, the 889 MiB cold workload, and alternating `PL_DISABLE_VDSO=1` / unset. Raw evidence: `build/perf/vdso/final-profile/`, `final-musl-*.trace`, `counter.log` and `final-check.log`.
+
 ## Follow-up: bounded work on StoreFs close
 
 Cross-process reuse is deferred (the translation-only Go ceiling was 8.6%; npm had no qualifying reuse). Page-granular invalidation is a separate design. Neither is implemented in this follow-up.
