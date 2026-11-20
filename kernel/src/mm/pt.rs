@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::ptr;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, Release}};
 
 use crate::host::pool::Mapping;
 
@@ -151,7 +151,7 @@ impl PageTable {
         let mut pool = self.pool.lock().unwrap();
         let l2 = path(self.root, va, &mut pool)?;
         let new = pool.alloc()? | u64::from(perms);
-        slot(l2, va >> 12).store(new, Relaxed);
+        slot(l2, va >> 12).store(new, Release);
         Ok(new)
     }
 
@@ -179,7 +179,7 @@ impl PageTable {
             Err(e) => { pool.release(frame); return Err(e); }
         };
         let pte = frame | u64::from(perms & !WRITE);
-        slot(l2, va >> 12).store(pte, Relaxed);
+        slot(l2, va >> 12).store(pte, Release);
         Ok(pte)
     }
 
@@ -216,10 +216,10 @@ impl PageTable {
         })
     }
 
-    pub(super) fn change(&mut self, va: u64, f: impl FnOnce(u64) -> u64) {
-        let Some(pte) = self.leaf(va) else { return; };
-        let old = pte.load(Relaxed);
-        if old != 0 { pte.store(f(old), Relaxed); }
+    /// A walker may mark CODE concurrently. Re-evaluate against the entry
+    /// that won, rather than overwriting its decision with a stale load.
+    pub(super) fn change(&mut self, va: u64, f: impl FnMut(u64) -> u64) {
+        if let Some(pte) = self.leaf(va) { change_leaf(pte, pte.load(Acquire), f); }
     }
 
     /// Visit only allocated page-table subtrees. Zero returned by `f` frees the leaf.
@@ -256,7 +256,7 @@ fn path(root: u64, va: u64, pool: &mut FramePool) -> Result<u64, i32> {
         let mut child = entry.load(Relaxed);
         if child == 0 {
             child = pool.alloc()?;
-            entry.store(child, Relaxed);
+            entry.store(child, Release);
         }
         table = child;
     }
@@ -290,7 +290,46 @@ fn visit(
 }
 
 // Installed table frames are aligned and retained until that table drops.
-// C atomically marks CODE; the kernel never edits a table during its xl_run.
+// C lock-free walkers can mark CODE. Destructive updates and reclamation
+// require the mm's run leases to be drained.
 fn slot(table: u64, index: u64) -> &'static AtomicU64 {
     unsafe { &*(table as *const AtomicU64).add((index & 511) as usize) }
+}
+
+fn change_leaf(pte: &AtomicU64, mut old: u64, mut f: impl FnMut(u64) -> u64) {
+    while old != 0 {
+        match pte.compare_exchange(old, f(old), AcqRel, Acquire) {
+            Ok(_) => break,
+            Err(seen) => old = seen,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mm::{EXEC, READ};
+
+    #[test]
+    fn code_and_write_recheck_the_winner() {
+        let rx = PAGE | u64::from(READ | EXEC);
+        let pte = AtomicU64::new(rx);
+        let writer_read = pte.load(Acquire);
+        // Model xl_code_page claiming CODE while the writer is off-core.
+        pte.compare_exchange(rx, rx | CODE, AcqRel, Acquire).unwrap();
+        let mut flush = false;
+        change_leaf(&pte, writer_read, |old| {
+            flush |= old & CODE != 0;
+            (old | u64::from(WRITE)) & !CODE
+        });
+        assert!(flush);
+        assert_eq!(pte.load(Acquire), rx | u64::from(WRITE));
+
+        pte.store(rx, Release);
+        let translator_read = pte.load(Acquire);
+        change_leaf(&pte, rx, |old| old | u64::from(WRITE));
+        let observed = pte.compare_exchange(translator_read, translator_read | CODE, AcqRel, Acquire).unwrap_err();
+        assert_ne!(observed & u64::from(WRITE), 0);
+        assert_eq!(pte.load(Acquire) & CODE, 0);
+    }
 }
