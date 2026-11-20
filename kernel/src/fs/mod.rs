@@ -7,6 +7,10 @@ use std::ffi::CString;
 use std::path::Path;
 use std::sync::Arc;
 
+// Mutation entry points are used by the writable VFS once it is wired in.
+#[allow(dead_code)]
+pub(crate) mod store;
+
 const S_IFMT: u32 = 0o170000;
 const S_IFDIR: u32 = 0o040000;
 const S_IFLNK: u32 = 0o120000;

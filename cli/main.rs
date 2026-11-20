@@ -6,11 +6,21 @@ use std::process::ExitCode;
 
 mod census;
 
-const USAGE: &str = "usage: pilinux run [--root DIR] [--interp PATH] [--strace] [--log FILE] [--stats] [--regprof] [--] /PROGRAM [ARGS...]\n       pilinux census ELF...";
+const USAGE: &str = "usage: pilinux run [--root DIR] [--interp PATH] [--strace] [--log FILE] [--stats] [--regprof] [--] /PROGRAM [ARGS...]\n       pilinux census ELF...\n       pilinux fsck STORE";
 
 fn drive(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
     match args.next().as_deref().and_then(|a| a.to_str()) {
         Some("census") => census::run(args),
+        Some("fsck") => {
+            let store = args.next().ok_or(USAGE)?;
+            if args.next().is_some() { return Err(USAGE.into()); }
+            let report = pilinux::fsck(Path::new(&store)).map_err(|e| format!("fsck {store:?}: Linux errno {e}"))?;
+            for ino in &report.torn { eprintln!("fsck: torn object {ino:016x} zero-extended"); }
+            for ino in &report.missing { eprintln!("fsck: missing object {ino:016x} recreated"); }
+            println!("journal_tail={} garbage={} torn={} missing={}",
+                report.journal_tail, report.garbage, report.torn.len(), report.missing.len());
+            Ok(u8::from(!report.missing.is_empty()))
+        }
         Some("run") => {
             let mut root = OsString::from(".");
             let mut interp = None;

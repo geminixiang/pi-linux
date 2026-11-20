@@ -11,6 +11,7 @@ pub(crate) const EAGAIN: i32 = 11;
 pub(crate) const ENOMEM: i32 = 12;
 pub(crate) const EACCES: i32 = 13;
 pub(crate) const EFAULT: i32 = 14;
+pub(crate) const EEXIST: i32 = 17;
 pub(crate) const ENOTDIR: i32 = 20;
 pub(crate) const EISDIR: i32 = 21;
 pub(crate) const EINVAL: i32 = 22;
@@ -19,9 +20,11 @@ pub(crate) const EMFILE: i32 = 24;
 pub(crate) const ENOTTY: i32 = 25;
 pub(crate) const ENOSPC: i32 = 28;
 pub(crate) const EROFS: i32 = 30;
+pub(crate) const EMLINK: i32 = 31;
 pub(crate) const EPIPE: i32 = 32;
 pub(crate) const ENAMETOOLONG: i32 = 36;
 pub(crate) const ENOSYS: i32 = 38;
+pub(crate) const ENOTEMPTY: i32 = 39;
 pub(crate) const ELOOP: i32 = 40;
 pub(crate) const EOVERFLOW: i32 = 75;
 
@@ -76,6 +79,8 @@ pub(crate) struct Stat {
     pub ino: u64,
     pub mode: u32,
     pub nlink: u32,
+    pub uid: u32,
+    pub gid: u32,
     pub rdev: u64,
     pub size: i64,
     pub blksize: i32,
@@ -96,7 +101,8 @@ impl Stat {
         put!(8, self.ino);
         put!(16, self.mode);
         put!(20, self.nlink);
-        // HostFs presents files as owned by uid/gid 0.
+        put!(24, self.uid);
+        put!(28, self.gid);
         put!(32, self.rdev);
         put!(48, self.size);
         put!(56, self.blksize);

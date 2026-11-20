@@ -1,0 +1,118 @@
+use super::{Recovery, codec, table::{Edit, Table}};
+use crate::{abi, host::map_error};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+pub(super) struct Disk {
+    _lock: File,
+    meta: PathBuf,
+    pub obj: PathBuf,
+    journal: File,
+    len: u64,
+    seq: u64,
+    broken: bool,
+}
+
+pub(super) fn sync_dir(path: &Path) -> io::Result<()> { File::open(path)?.sync_all() }
+
+pub(super) fn options() -> OpenOptions {
+    let mut o = File::options();
+    o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    o
+}
+
+impl Disk {
+    pub fn open(root: &Path, initial: impl FnOnce() -> Table) -> Result<(Self, Table, Recovery), i32> {
+        let lock = options().read(true).write(true).create(true).open(root.join("lock")).map_err(map_error)?;
+        // SAFETY: flock only borrows this descriptor; the lock lives until Disk is dropped.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(map_error(io::Error::last_os_error()));
+        }
+        let meta = root.join("meta");
+        let obj = root.join("obj");
+        fs::create_dir_all(&meta).map_err(map_error)?;
+        fs::create_dir_all(&obj).map_err(map_error)?;
+        sync_dir(root).map_err(map_error)?;
+        let journal = options().read(true).append(true).create(true).open(meta.join("journal")).map_err(map_error)?;
+        let mut disk = Self { _lock: lock, meta, obj, journal, seq: 0, len: 0, broken: false };
+        let snap = fs::read(disk.meta.join("snapshot"));
+        let (watermark, mut table) = match snap {
+            Ok(bytes) => codec::read_snapshot(&bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && disk.journal.metadata().map_err(map_error)?.len() == 0 => {
+                let table = initial();
+                disk.checkpoint(&table)?;
+                (0, table)
+            }
+            Err(e) => return Err(map_error(e)),
+        };
+        let mut bytes = Vec::new();
+        (&disk.journal).read_to_end(&mut bytes).map_err(map_error)?;
+        let mut previous = None;
+        disk.seq = watermark;
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let Some((n, seq, edits)) = codec::read_record(&bytes[offset..])? else { break; };
+            if seq == 0 || previous.is_some_and(|p: u64| p.checked_add(1) != Some(seq)) { return Err(abi::EIO); }
+            previous = Some(seq);
+            if seq > watermark {
+                if disk.seq.checked_add(1) != Some(seq) { return Err(abi::EIO); }
+                table.apply(edits)?;
+                disk.seq = seq;
+            }
+            offset += n;
+        }
+        let recovery = Recovery { journal_tail: (bytes.len() - offset) as u64, ..Recovery::default() };
+        // A surviving prefix already included in the snapshot is no longer needed.
+        disk.len = if disk.seq == watermark { 0 } else { offset as u64 };
+        // Do not truncate the disk journal until the recovered table has been checked.
+        Ok((disk, table, recovery))
+    }
+
+    pub fn trim_tail(&self) -> Result<(), i32> { self.journal.set_len(self.len).map_err(map_error) }
+
+    pub fn append(&mut self, edits: &[Edit]) -> Result<(), i32> {
+        if self.broken { return Err(abi::EIO); }
+        let seq = self.seq.checked_add(1).ok_or(abi::EOVERFLOW)?;
+        let bytes = codec::record(seq, edits)?;
+        let n = loop {
+            match self.journal.write(&bytes) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                r => break r.map_err(map_error)?,
+            }
+        };
+        if n != bytes.len() {
+            self.broken = self.trim_tail().is_err();
+            return Err(abi::EIO);
+        }
+        self.len += n as u64;
+        self.seq = seq;
+        Ok(())
+    }
+
+    pub fn needs_checkpoint(&self) -> bool { self.len >= 8 << 20 }
+
+    pub fn sync_journal(&self) -> Result<(), i32> {
+        if self.broken { return Err(abi::EIO); }
+        // The directory sync also covers the journal entry when first created.
+        sync_dir(&self.meta).and_then(|()| self.journal.sync_all()).map_err(map_error)
+    }
+
+    // The snapshot watermark allows a crash at any point after rename, before
+    // journal truncation. The old snapshot must remain until the new one is durable.
+    pub fn checkpoint(&mut self, table: &Table) -> Result<(), i32> {
+        self.sync_journal()?;
+        let to = self.meta.join("snapshot");
+        let tmp = self.meta.join("snapshot.new");
+        let mut out = options().write(true).create(true).truncate(true).open(&tmp).map_err(map_error)?;
+        out.write_all(&codec::snapshot(self.seq, table)).map_err(map_error)?;
+        out.sync_all().map_err(map_error)?;
+        fs::rename(tmp, to).map_err(map_error)?;
+        sync_dir(&self.meta).map_err(map_error)?;
+        self.journal.set_len(0).map_err(map_error)?;
+        self.len = 0;
+        self.journal.sync_all().map_err(map_error)
+    }
+}

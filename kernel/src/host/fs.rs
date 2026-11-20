@@ -104,6 +104,9 @@ fn translate_stat(st: libc::stat) -> Stat {
         ino: st.st_ino as u64,
         mode: st.st_mode as u32,
         nlink: st.st_nlink as u32,
+        // HostFs projects owner/group rather than exposing host credentials.
+        uid: 0,
+        gid: 0,
         rdev: linux_dev(st.st_rdev),
         size: st.st_size,
         blksize: st.st_blksize as i32,
