@@ -208,6 +208,19 @@ pub extern "C" fn pl_test_cpu_ns(proc: *const Proc, out: *mut u64) -> c_int {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn pl_test_fsck(path: *const c_char, out: *mut u64) -> c_int {
+    call(None, || unsafe {
+        if out.is_null() { return Err(ARG); }
+        let dir = Path::new(OsStr::from_bytes(bytes(path)?));
+        let report = crate::fsck(dir)?;
+        let counts = [report.journal_tail as u64, report.garbage as u64,
+                      report.torn.len() as u64, report.missing.len() as u64];
+        out.copy_from_nonoverlapping(counts.as_ptr(), counts.len());
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn pl_test_pool(handle: *const Handle, audit: c_int, out: *mut u64) -> c_int {
     let h = unsafe { handle.as_ref() };
     call(h.map(|h| h.0.as_ref()), || {

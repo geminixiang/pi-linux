@@ -101,6 +101,8 @@ int pl_test_cpu_ns(pl_proc *, uint64_t *out);
 /* Current and high-water frame pool bytes, excluding translator memory. For
  * a quiescent instance without live TmpFs data, audit also checks every ref. */
 int pl_test_pool(pl_instance *, int audit, uint64_t out[2]);
+/* Standalone fsck. Returns counts of tail bytes, garbage, torn and missing. */
+int pl_test_fsck(const char *store_dir, uint64_t out[4]);
 
 #ifdef __cplusplus
 }

@@ -27,6 +27,7 @@ final class Guest {
         static native int oracle(boolean t1, int out);
         static native int networkProbe(String[] dns, int out);
         static native int pool(long instance, boolean audit, long[] values);
+        static native int fsck(String directory, long[] counts);
         static native int profile(String prefix);
         static native int open(String root, String store, long bytes, boolean dual, boolean guard,
                                boolean writable, boolean raw, String[] servers, long[] handle);
@@ -57,6 +58,16 @@ final class Guest {
                 rc = Native.oracle(op.equals("t1"), fd(out));
             } else if (op.equals("network-probe")) {
                 rc = Native.networkProbe(AppNetwork.dns(context), fd(out));
+            } else if (op.equals("fsck-service")) {
+                File store = new File(context.getFilesDir(), "writable-service");
+                long[] result = new long[4];
+                rc = Native.fsck(store.getPath(), result);
+                if (rc == 0) {
+                    reply.putLong("journal_tail", result[0]);
+                    reply.putLong("garbage", result[1]);
+                    reply.putLong("torn", result[2]);
+                    reply.putLong("missing", result[3]);
+                }
             } else if (op.equals("close")) {
                 if (instance != 0) rc = close();
             } else {

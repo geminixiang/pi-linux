@@ -124,6 +124,8 @@ done
 case ${EMU_PHASE:-} in
     stress) source scripts/check-emulator-stress.sh; exit 0 ;;
     step7) source scripts/check-emulator-step7.sh; exit 0 ;;
+    kill) source scripts/check-emulator-kill.sh; exit 0 ;;
+    cycles) source scripts/check-emulator-cycles.sh; exit 0 ;;
 esac
 if [[ ${EMU_NETWORK_ONLY:-0} == 1 ]]; then
     source scripts/check-emulator-network.sh

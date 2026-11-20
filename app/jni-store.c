@@ -72,6 +72,21 @@ JNIEXPORT jint JNICALL JNI_METHOD(bootstrap)(JNIEnv *env, jclass cls, jlong hand
     return bootstrap((pl_instance *)(intptr_t)handle, assets, out, err);
 }
 
+JNIEXPORT jint JNICALL JNI_METHOD(fsck)(JNIEnv *env, jclass cls, jstring directory, jlongArray out) {
+    (void)cls;
+    const char *path = (*env)->GetStringUTFChars(env, directory, NULL);
+    if (!path) return PL_E_ARG;
+    uint64_t counts[4];
+    int rc = pl_test_fsck(path, counts);
+    (*env)->ReleaseStringUTFChars(env, directory, path);
+    if (!rc) {
+        jlong values[4];
+        for (unsigned i = 0; i < 4; i++) values[i] = (jlong)counts[i];
+        (*env)->SetLongArrayRegion(env, out, 0, 4, values);
+    }
+    return rc;
+}
+
 JNIEXPORT jint JNICALL JNI_METHOD(stage)(JNIEnv *env, jclass cls, jlong handle,
                                           jstring source, jstring dest, jint mode) {
     (void)cls;
