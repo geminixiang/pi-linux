@@ -110,6 +110,7 @@ V(SIMD, 0x6e3086e7, D|N|M, 0), V(SIMD, 0x5eff875a, D|N|M, 0), // vector SUB, sca
 V(SIMD, 0x6e3e8ffe, D|N|M, 0), V(SIMD, 0x4e308c18, D|N|M, 0), // CMEQ/CMTST
 V(SIMD, 0x6ebe67ff, D|N|M, 0), V(SIMD, 0x6eb96f17, D|N|M, 0), // UMAX/UMIN
 V(SIMD, 0x4eb79fde, D|N|M, 0), V(SIMD, 0x6ebf3fbd, D|N|M, 0), // MUL/CMHS
+V(SIMD, 0x6ebb37de, D|N|M, 0), V(SIMD, 0x6ee23420, D|N|M, 0), // CMHI .4s/.2d
 V(SIMD, 0x4eba47de, D|N|M, 0), V(SIMD, 0x6eb64400, D|N|M, 0), // SSHL/USHL
 V(SIMD, 0x2ebc135a, D|N|M, 0), V(SIMD, 0x6ea520c3, D|N|M, 0), // UADDW/USUBL2
 V(SIMD, 0x4ebe33ff, D|N|M, 0), V(SIMD, 0x6ea6c213, D|N|M, 0), // SSUBW2/UMULL2
