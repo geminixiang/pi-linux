@@ -1,12 +1,12 @@
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::host::pool::Mapping;
 
-use super::{errno, CODE, LIMIT, PAGE, WRITE};
+use super::{errno, CODE, LIMIT, PAGE, WRITE, file::{Backing, PageKey}};
 
 pub(super) const FLAGS: u64 = PAGE - 1;
 
@@ -14,6 +14,7 @@ struct FramePool {
     mapping: Mapping,
     refs: Vec<u32>,
     free: BinaryHeap<Reverse<usize>>,
+    file: BTreeMap<PageKey, u64>,
 }
 
 // The reservation owns raw bytes, not Rust references. A frame cannot be
@@ -31,14 +32,25 @@ impl FramePool {
         if mapping.base.as_ptr().addr() & FLAGS as usize != 0 {
             return Err(errno::ENOMEM);
         }
-        Ok(Self { mapping, refs: Vec::new(), free: BinaryHeap::new() })
+        Ok(Self { mapping, refs: Vec::new(), free: BinaryHeap::new(), file: BTreeMap::new() })
     }
 
     fn available(&self) -> usize {
         self.mapping.len / PAGE as usize - self.refs.len() + self.free.len()
     }
 
+    fn reclaim(&mut self, n: usize) {
+        if self.available() >= n { return; }
+        let keys = self.file.iter().filter(|(_, frame)| !self.shared(**frame))
+            .map(|(key, _)| *key).take(n - self.available()).collect::<Vec<_>>();
+        for key in keys {
+            let frame = self.file.remove(&key).unwrap();
+            self.release(frame);
+        }
+    }
+
     fn alloc(&mut self) -> Result<u64, i32> {
+        self.reclaim(1);
         let index = if let Some(Reverse(index)) = self.free.pop() {
             debug_assert_eq!(self.refs[index], 0);
             self.refs[index] = 1;
@@ -143,6 +155,42 @@ impl PageTable {
         Ok(new)
     }
 
+    pub(super) fn ensure_file(&mut self, va: u64, perms: u8, backing: &Backing, delta: u64) -> Result<u64, i32> {
+        let old = self.get(va);
+        if old != 0 { return Ok(old); }
+        let key = backing.page(delta).ok_or(errno::EFAULT)?;
+        let mut pool = self.pool.lock().unwrap();
+        let l2 = path(self.root, va, &mut pool)?;
+        let frame = if let Some(&frame) = pool.file.get(&key) { frame } else {
+            let bytes = backing.file.load(key)?;
+            let frame = pool.alloc()?;
+            // The new frame is unobservable until installed in a page table.
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), frame as *mut u8, bytes.len()); }
+            pool.file.insert(key, frame);
+            frame
+        };
+        pool.retain(frame);
+        let pte = frame | u64::from(perms & !WRITE);
+        slot(l2, va >> 12).store(pte, Relaxed);
+        Ok(pte)
+    }
+
+    pub(super) fn prepare_move(&mut self, from: u64, end: u64, to: u64) -> Result<(), i32> {
+        let mut pool = self.pool.lock().unwrap();
+        visit(self.root, from, end, |v, _, _| { path(self.root, to + v - from, &mut pool)?; Ok(()) })
+    }
+
+    pub(super) fn move_present(&mut self, from: u64, end: u64, to: u64) -> bool {
+        let mut code = false;
+        visit(self.root, from, end, |v, pte, old| {
+            self.leaf(to + v - from).unwrap().store(old & !CODE, Relaxed);
+            pte.store(0, Relaxed);
+            code |= old & CODE != 0;
+            Ok(())
+        }).unwrap();
+        code
+    }
+
     pub(super) fn make_private(&mut self, start: u64, end: u64) -> Result<(), i32> {
         let mut pool = self.pool.lock().unwrap();
         if end - start > PAGE {
@@ -151,6 +199,7 @@ impl PageTable {
                 needed += usize::from(pool.shared(old));
                 Ok(())
             })?;
+            pool.reclaim(needed);
             if needed > pool.available() { return Err(errno::ENOMEM); }
         }
         visit(self.root, start, end, |_, pte, old| {

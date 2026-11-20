@@ -55,6 +55,14 @@ impl Vfs {
 }
 
 impl OpenNode {
+    pub(crate) fn map_file(&self, fs: &Vfs) -> Result<Arc<FileSource>, i32> {
+        if self.flags & O_ACCMODE == O_WRONLY { return Err(EACCES); }
+        let st = self.stat(fs)?;
+        if st.mode & S_IFMT != S_IFREG { return Err(ENOTSUP); }
+        let reader = match &self.data { OpenData::Host(f) => FileReader::Host(f.clone()), OpenData::Virtual => fs.backend.map_file(&self.node)? };
+        Ok(FileSource::new(reader, st))
+    }
+
     pub(crate) fn stat(&self, fs: &Vfs) -> Result<Stat, i32> {
         match &self.data {
             OpenData::Host(f) => f.stat(),

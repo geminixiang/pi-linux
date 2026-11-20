@@ -1,21 +1,32 @@
 use std::collections::BTreeMap;
+use super::{FLOOR, PAGE, file::Backing};
 
-use super::{FLOOR, PAGE};
+#[derive(Clone)]
+pub(super) struct Vma {
+    pub end: u64,
+    pub prot: u8,
+    pub file: Option<Backing>,
+}
 
-#[derive(Clone, Copy)]
-struct Vma {
-    end: u64,
-    prot: u8,
+impl Vma {
+    fn clip(&self, base: u64, start: u64, end: u64) -> Self {
+        let mut v = self.clone();
+        v.end = end;
+        if let Some(f) = &mut v.file { f.offset += start - base; }
+        v
+    }
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Vmas(BTreeMap<u64, Vma>);
 
 impl Vmas {
-    pub(super) fn prot(&self, addr: u64) -> Option<u8> {
-        let (_, vma) = self.0.range(..=addr).next_back()?;
-        (addr < vma.end).then_some(vma.prot)
+    pub(super) fn get(&self, addr: u64) -> Option<(u64, &Vma)> {
+        let (&base, vma) = self.0.range(..=addr).next_back()?;
+        (addr < vma.end).then_some((base, vma))
     }
+
+    pub(super) fn prot(&self, addr: u64) -> Option<u8> { self.get(addr).map(|(_, v)| v.prot) }
 
     pub(super) fn free(&self, start: u64, end: u64) -> bool {
         self.0.range(..end).next_back().is_none_or(|(_, v)| v.end <= start)
@@ -33,43 +44,50 @@ impl Vmas {
 
     pub(super) fn covered(&self, mut start: u64, end: u64) -> bool {
         while start < end {
-            let Some((_, vma)) = self.0.range(..=start).next_back() else { return false; };
-            if start >= vma.end { return false; }
-            start = vma.end;
+            let Some((_, v)) = self.get(start) else { return false; };
+            start = v.end;
         }
         true
     }
 
-    pub(super) fn insert(&mut self, mut start: u64, mut end: u64, prot: u8) {
+    pub(super) fn insert(&mut self, start: u64, end: u64, prot: u8) {
+        self.insert_vma(start, Vma { end, prot, file: None });
+    }
+
+    pub(super) fn insert_vma(&mut self, mut start: u64, mut vma: Vma) {
+        let end = vma.end;
         debug_assert!(start < end && start % PAGE == 0 && end % PAGE == 0);
         debug_assert!(self.free(start, end));
-        if let Some((&prev, v)) = self.0.range(..start).next_back() {
-            if v.end == start && v.prot == prot {
-                start = prev;
-                self.0.remove(&prev);
+        if vma.file.is_none() {
+            if let Some((&prev, v)) = self.0.range(..start).next_back() {
+                if v.end == start && v.prot == vma.prot && v.file.is_none() {
+                    start = prev;
+                    self.0.remove(&prev);
+                }
+            }
+            if let Some(v) = self.0.get(&end) {
+                if v.prot == vma.prot && v.file.is_none() {
+                    vma.end = v.end;
+                    self.0.remove(&end);
+                }
             }
         }
-        if let Some(v) = self.0.get(&end) {
-            if v.prot == prot {
-                let next_end = v.end;
-                self.0.remove(&end);
-                end = next_end;
-            }
-        }
-        self.0.insert(start, Vma { end, prot });
+        self.0.insert(start, vma);
+    }
+
+    pub(super) fn slice(&self, start: u64, end: u64) -> Vec<(u64, Vma)> {
+        let first = self.get(start).map_or(start, |(i, _)| i);
+        self.0.range(first..end).map(|(&i, v)| (i.max(start), v.clip(i, i.max(start), v.end.min(end)))).collect()
     }
 
     pub(super) fn remove(&mut self, start: u64, end: u64) {
         debug_assert!(start < end && start % PAGE == 0 && end % PAGE == 0);
-        while let Some((&base, &vma)) = self.0.range(..end).next_back() {
+        while let Some((&base, vma)) = self.0.range(..end).next_back() {
             if vma.end <= start { break; }
+            let vma = vma.clone();
             self.0.remove(&base);
-            if base < start {
-                self.0.insert(base, Vma { end: start, ..vma });
-            }
-            if vma.end > end {
-                self.0.insert(end, vma);
-            }
+            if base < start { self.0.insert(base, vma.clip(base, base, start)); }
+            if vma.end > end { self.0.insert(end, vma.clip(base, end, vma.end)); }
         }
     }
 }

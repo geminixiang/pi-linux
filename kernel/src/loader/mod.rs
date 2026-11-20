@@ -2,7 +2,8 @@ mod stack;
 
 use crate::abi::{ENOEXEC, PATH_MAX};
 use crate::fs::{DirPath, Vfs};
-use crate::mm::{EXEC, LIMIT, Mm, PAGE, READ, WRITE, page_down, page_up};
+use crate::mm::{EXEC, FileSource, LIMIT, Mm, PAGE, READ, WRITE, page_down, page_up};
+use std::sync::Arc;
 
 const MAIN_BASE: u64 = 0x10_0000_0000;
 const INTERP_BASE: u64 = 0x70_0000_0000;
@@ -78,7 +79,7 @@ impl<'a> Elf<'a> {
         self.bytes[start..start + usize::from(self.phnum) * 56].chunks_exact(56)
     }
 
-    fn map(&self, mm: &mut Mm, base: u64) -> Result<Mapped, i32> {
+    fn map(&self, mm: &mut Mm, base: u64, source: Option<&Arc<FileSource>>) -> Result<Mapped, i32> {
         let bias = if self.kind == ET_DYN { base } else { 0 };
         let entry = add(bias, self.entry)?;
         let mut mapped = Mapped { bias, end: 0, entry, phdr: None, phnum: self.phnum, segments: Vec::new() };
@@ -103,8 +104,16 @@ impl<'a> Elf<'a> {
             mm.map_elf(start, end, prot).map_err(|_| ENOEXEC)?;
             mapped.end = mapped.end.max(end);
             if filesz != 0 {
-                let file = slice(self.bytes, offset.checked_sub(pad).ok_or(ENOEXEC)?, add(filesz, pad)?)?;
-                mm.populate(start, file)?;
+                let file_offset = offset.checked_sub(pad).ok_or(ENOEXEC)?;
+                let file = slice(self.bytes, file_offset, add(filesz, pad)?)?;
+                let mut prefix = 0;
+                if let Some(source) = source {
+                    prefix = page_down(file.len() as u64);
+                    if prefix != 0 {
+                        mm.mmap_file(start, prefix, prot, true, source.clone(), file_offset)?;
+                    }
+                }
+                mm.populate(start + prefix, &file[prefix as usize..])?;
                 mapped.segments.push((addr, addr + filesz, offset));
                 if offset <= self.phoff && phend <= offset + filesz {
                     mapped.phdr = Some(addr + (self.phoff - offset));
@@ -130,9 +139,9 @@ pub(crate) fn load_in(
     let mut resolved = path.to_vec();
     let mut args: Vec<Vec<u8>> = argv.iter().map(|arg| arg.to_vec()).collect();
     let mut depth = 0;
-    let bytes = loop {
-        let bytes = fs.read_elf(cwd, &resolved)?;
-        let Some(script) = bytes.strip_prefix(b"#!") else { break bytes; };
+    let (bytes, source) = loop {
+        let (bytes, source) = fs.read_elf(cwd, &resolved)?;
+        let Some(script) = bytes.strip_prefix(b"#!") else { break (bytes, source); };
         if depth == 5 { return Err(crate::abi::ELOOP); }
         depth += 1;
         let head = &script[..script.len().min(254)];
@@ -150,15 +159,15 @@ pub(crate) fn load_in(
         args = next;
     };
     let elf = Elf::parse(&bytes)?;
-    let main = elf.map(&mut mm, MAIN_BASE)?;
+    let main = elf.map(&mut mm, MAIN_BASE, Some(&source))?;
     // Tiny freestanding ELFs may omit mapped program headers; musl cannot.
     if elf.interp.is_some() && main.phdr.is_none() { return Err(ENOEXEC); }
     mm.set_brk_start(main.end).map_err(|_| ENOEXEC)?;
     let interpreter = if let Some(path) = elf.interp {
-        let bytes = fs.read_elf(cwd, interpreter.unwrap_or(path))?;
+        let (bytes, source) = fs.read_elf(cwd, interpreter.unwrap_or(path))?;
         let interp = Elf::parse(&bytes)?;
         if interp.kind != ET_DYN || interp.interp.is_some() { return Err(ENOEXEC); }
-        Some(interp.map(&mut mm, INTERP_BASE)?)
+        Some(interp.map(&mut mm, INTERP_BASE, Some(&source))?)
     } else { None };
     let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
     let sp = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, &args, env)?;

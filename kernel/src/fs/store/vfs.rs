@@ -44,6 +44,9 @@ impl Fs for StoreFs {
             .map(|(name, ino)| Ok(HostDirent { ino, kind: ((self.stat(ino)?.mode & S_IFMT) >> 12) as u8, name: name.to_vec() }))
             .collect()
     }
+    fn map_file(&self, n: &Node) -> Result<crate::mm::FileReader, i32> {
+        self.object(ino(n)?, false).map(crate::mm::FileReader::Store).map_err(crate::host::map_error)
+    }
     fn read_at(&self, n: &Node, buf: &mut [u8], off: u64) -> Result<usize, i32> { self.read_at(ino(n)?, buf, off) }
     fn write_at(&mut self, n: &Node, buf: &[u8], off: u64) -> Result<usize, i32> { self.write_at(ino(n)?, buf, off) }
     fn truncate(&mut self, n: &Node, size: u64) -> Result<(), i32> { self.truncate(ino(n)?, size) }

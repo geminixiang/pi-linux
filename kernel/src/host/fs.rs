@@ -2,7 +2,6 @@ use super::{errno, map_error};
 use crate::abi::{self, Stat};
 use std::ffi::{CStr, CString};
 use std::fs::File;
-use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::{ffi::OsStrExt, fs::FileExt};
 use std::path::Path;
@@ -89,11 +88,6 @@ impl HostFile {
         self.0.read_at(out, offset).map_err(map_error)
     }
 
-    pub(crate) fn read_all(&self, limit: u64) -> Result<Vec<u8>, i32> {
-        let mut out = Vec::new();
-        (&self.0).take(limit + 1).read_to_end(&mut out).map_err(map_error)?;
-        if out.len() as u64 > limit { Err(abi::EOVERFLOW) } else { Ok(out) }
-    }
 }
 
 // libc types differ between Darwin and Android (e.g. dev_t and mode_t).

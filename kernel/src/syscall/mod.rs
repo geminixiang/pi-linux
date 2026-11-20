@@ -1,4 +1,4 @@
-use crate::abi::{self, *};
+use crate::abi::*;
 use crate::fs::{DirPath, OpenNode, Vfs};
 use crate::host::{HostWait, Stdio};
 use crate::mm::{Change, Mm, PAGE};
@@ -92,7 +92,9 @@ impl Syscalls {
             BRK => Ok(mm.brk(args[0])),
             MUNMAP => mm.munmap(args[0], args[1]).map(|change| (0, change)),
             MPROTECT => protection(args[2]).and_then(|p| mm.mprotect(args[0], args[1], p)).map(|change| (0, change)),
-            MMAP => mmap(mm, args),
+            MMAP => self.mmap(files, mm, fs, args),
+            MREMAP => mm.mremap(args[0], args[1], args[2], args[3] as u32, args[4]),
+            MADVISE => mm.madvise(args[0], args[1], args[2] as u32).map(|ch| (0, ch)),
             PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
             SYS_READ | SYS_WRITE | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
             IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | FSTAT | GETDENTS64 | DUP | DUP3 | SENDFILE | LSEEK => self.file_call(files, mm, fs, nr, args),
@@ -165,13 +167,18 @@ fn protection(bits: u64) -> Result<u8, i32> {
     if bits as u32 & !7 != 0 { Err(EINVAL) } else { Ok(bits as u8) }
 }
 
-fn mmap(mm: &mut Mm, args: [u64; 6]) -> Result<(u64, Change), i32> {
-    let [addr, len, prot, flags, _, off] = args;
-    if off % PAGE != 0 { return Err(EINVAL); }
-    let flags = flags as u32;
-    if flags & abi::MAP_ANONYMOUS == 0 { return Err(ENOSYS); }
-    if flags & !(abi::MAP_ANONYMOUS | abi::MAP_FIXED | abi::MAP_PRIVATE) != 0 { return Err(EINVAL); }
-    mm.mmap(addr, len, protection(prot)?, u64::from(flags))
+impl Syscalls {
+    fn mmap(&self, files: &Files, mm: &mut Mm, fs: &Vfs, [addr, len, prot, flags, fd, off]: [u64; 6]) -> Result<(u64, Change), i32> {
+        if off % PAGE != 0 { return Err(EINVAL); }
+        let flags = flags as u32;
+        let prot = protection(prot)?;
+        if flags & !(MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE | 0x800 | 0x1000 | 0x20000) != 0
+            || flags & MAP_PRIVATE == 0 { return Err(EINVAL); }
+        let known = flags & (MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE);
+        if flags & MAP_ANONYMOUS != 0 { return mm.mmap(addr, len, prot, u64::from(known)); }
+        let Fd::File(file) = files.kind(self.fd(fd)?) else { return Err(EACCES); };
+        mm.mmap_file(addr, len, prot, flags & MAP_FIXED != 0, file.map_file(fs)?, off)
+    }
 }
 
 pub(crate) fn user_path(mm: &mut Mm, mut ptr: u64) -> Result<Vec<u8>, i32> {
@@ -197,6 +204,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", SENDFILE => "sendfile",
         EXIT_GROUP => "exit_group", SET_TID_ADDRESS => "set_tid_address", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
+        MREMAP => "mremap", MADVISE => "madvise",
         CLONE => "clone", WAIT4 => "wait4", GETPID => "getpid", GETPPID => "getppid",
         RT_SIGACTION => "rt_sigaction", RT_SIGPROCMASK => "rt_sigprocmask", RT_SIGRETURN => "rt_sigreturn",
         _ => "unknown",

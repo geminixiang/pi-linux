@@ -16,7 +16,7 @@ impl StoreFs {
 
     pub(super) fn rm_object(&self, ino: u64) -> io::Result<()> { fs::remove_file(self.object_path(ino)) }
 
-    fn object(&self, ino: u64, write: bool) -> io::Result<File> {
+    pub(super) fn object(&self, ino: u64, write: bool) -> io::Result<File> {
         options().read(true).write(write).open(self.object_path(ino))
     }
 

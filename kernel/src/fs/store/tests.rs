@@ -64,7 +64,8 @@ fn every_rename_cut_recovers_a_complete_metadata_tree_and_synced_bytes() {
         if cut < end {
             assert_eq!(s.table, before, "cut={cut}");
             assert_eq!(body(&s, s.lookup(ROOT, b"dest").unwrap()), b"old version");
-            assert_eq!(body(&s, s.lookup(ROOT, b"temp").unwrap()), b"new version");
+            assert_eq!(s.lookup(ROOT, b"temp"), Ok(new));
+            assert_eq!(body(&s, new), b"new version");
         } else {
             assert_eq!(s.table, after);
             assert_eq!(body(&s, s.lookup(ROOT, b"dest").unwrap()), b"new version");

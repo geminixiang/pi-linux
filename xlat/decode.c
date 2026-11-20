@@ -42,6 +42,7 @@ static const Leaf leaves[] = {
     // FP/ASIMD leaves are separate so no extension is accepted by prefix alone.
     #include "fp-leaves.inc"
 
+    R(0xffc00000,0xf9800000,XL_HINT), // PRFM (unsigned immediate): no guest memory access
     {0x3a000000,0x28000000,XL_MEM,0,MEMFORM}, // integer or SIMD pairs
     {0x3b000000,0x18000000,XL_MEM,0,MEMFORM}, // literals
     {0x3a000000,0x38000000,XL_MEM,0,MEMFORM}, // scalar load/store

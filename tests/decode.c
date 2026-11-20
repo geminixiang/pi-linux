@@ -18,6 +18,7 @@ int main(void) {
         {0xd53b4200, XL_SYSTEM}, {0xd5033bbf, XL_BARRIER},
         {0xd4207d00, XL_BREAK}, {0xd503233f, XL_HINT},
         {0xd503245f, XL_HINT}, {0xd50b7423, XL_ILLEGAL},
+        {0xf9800000, XL_HINT}, {0xf9c00000, XL_CLASS_UNKNOWN}, // PRFM immediate, then unallocated
         {0xffffffff, XL_CLASS_UNKNOWN}, {0x04000000, XL_CLASS_UNKNOWN},
         {0xd53bd060, XL_CLASS_UNKNOWN}, {0xd65f0bff, XL_CLASS_UNKNOWN},
         {0xa9bf0000, XL_CLASS_UNKNOWN}, // writeback overlaps x0

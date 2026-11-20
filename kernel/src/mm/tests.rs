@@ -1,4 +1,42 @@
-use super::{Change, Mm, EXEC, MAP_ANON, MAP_FIXED, MAP_PRIVATE, PAGE, READ, WRITE};
+use super::{Change, EXEC, FLAGS, FileReader, FileSource, MAP_ANON, MAP_FIXED, MAP_PRIVATE, Mm, PAGE, READ, WRITE};
+
+#[test]
+fn private_file_mapping_shares_clean_frames_and_remaps_without_copying() {
+    use std::io::Write as _;
+    let path = std::env::temp_dir().join(format!("pl-mm-file-{}", std::process::id()));
+    let mut file = std::fs::File::options().read(true).write(true).create_new(true).open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    file.write_all(&vec![0x17; PAGE as usize]).unwrap();
+    file.write_all(&[0x56; 11]).unwrap();
+    let source = FileSource::new(FileReader::Store(file), crate::abi::Stat { ino: 7, size: PAGE as i64 + 11, ..Default::default() });
+    let mut a = Mm::new(64 * PAGE as usize).unwrap();
+    let mut b = a.empty_peer().unwrap();
+    let x = 0x20_0000;
+    let y = 0x50_0000;
+    a.mmap_file(x, 2 * PAGE, READ | WRITE, true, source.clone(), 0).unwrap();
+    b.mmap_file(y, PAGE, READ, true, source, PAGE).unwrap();
+    a.mprotect(x + PAGE, PAGE, READ).unwrap();
+    a.mprotect(x + PAGE, PAGE, READ | WRITE).unwrap();
+    let mut got = [0; 12];
+    a.copy_in(x + PAGE, &mut got).unwrap();
+    assert_eq!(got, [0x56, 0x56, 0x56, 0x56, 0x56, 0x56, 0x56, 0x56, 0x56, 0x56, 0x56, 0]);
+    b.copy_in(y, &mut got).unwrap();
+    assert_eq!(a.pt.get(x + PAGE) & !FLAGS, b.pt.get(y) & !FLAGS);
+    a.copy_out(x + PAGE, b"private").unwrap();
+    let private = a.pt.get(x + PAGE) & !FLAGS;
+    assert_ne!(private, b.pt.get(y) & !FLAGS);
+    let (moved, ch) = a.mremap(x + PAGE, PAGE, PAGE, 3, y).unwrap();
+    assert_eq!(moved, y);
+    assert!(ch.flush_tlb);
+    assert_eq!(a.pt.get(y) & !FLAGS, private);
+    assert!(a.copy_in(x + PAGE, &mut got).is_err());
+    a.copy_in(y, &mut got).unwrap();
+    assert_eq!(&got[..7], b"private");
+    a.madvise(y, PAGE, 4).unwrap();
+    a.copy_in(y, &mut got).unwrap();
+    assert_eq!(a.pt.get(y) & !FLAGS, b.pt.get(y) & !FLAGS);
+    assert_eq!(got[0], 0x56);
+}
 
 #[test]
 fn fixed_guard_preserves_heap_above_it_and_growth_starts_zeroed() {

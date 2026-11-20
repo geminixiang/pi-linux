@@ -1,10 +1,15 @@
+mod file;
 mod pt;
+mod remap;
 mod vma;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use file::{FileSource, Reader as FileReader};
+use file::Backing;
 use pt::{PageTable, FLAGS};
-use vma::Vmas;
+use std::sync::Arc;
+use vma::{Vma, Vmas};
 
 pub(crate) const PAGE: u64 = 4096;
 pub(crate) const FLOOR: u64 = 0x1_0000;
@@ -99,9 +104,20 @@ impl Mm {
         if prot & !PERMS != 0 || flags & !MAP_FIXED != MAP_PRIVATE | MAP_ANON || len == 0 {
             return Err(errno::EINVAL);
         }
+        self.map_range(addr, len, prot, flags & MAP_FIXED != 0, None)
+    }
+
+    pub(crate) fn mmap_file(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Arc<FileSource>, offset: u64) -> Result<(u64, Change), i32> {
+        if offset % PAGE != 0 { return Err(errno::EINVAL); }
+        self.map_range(addr, len, prot, fixed, Some(Backing { file, offset }))
+    }
+
+    fn map_range(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Option<Backing>) -> Result<(u64, Change), i32> {
+        if prot & !PERMS != 0 || len == 0 { return Err(errno::EINVAL); }
         let len = page_up(len).ok_or(errno::ENOMEM)?;
+        if file.as_ref().is_some_and(|f| f.offset.checked_add(len).is_none_or(|n| n > i64::MAX as u64)) { return Err(errno::EINVAL); }
         let mut change = Change::default();
-        let start = if flags & MAP_FIXED != 0 {
+        let start = if fixed {
             let end = range(addr, len)?;
             change = self.remove(addr, end);
             addr
@@ -112,7 +128,7 @@ impl Mm {
                 _ => self.vmas.top_down(len, MMAP_TOP).ok_or(errno::ENOMEM)?,
             }
         };
-        self.vmas.insert(start, start + len, prot);
+        self.vmas.insert_vma(start, Vma { end: start + len, prot, file });
         Ok((start, change))
     }
 
@@ -123,6 +139,10 @@ impl Mm {
 
     fn remove(&mut self, start: u64, end: u64) -> Change {
         self.vmas.remove(start, end);
+        self.remove_ptes(start, end)
+    }
+
+    fn remove_ptes(&mut self, start: u64, end: u64) -> Change {
         let mut change = Change::default();
         self.pt.change_range(start, end, |old| {
             change.flush_tlb = true;
@@ -137,8 +157,12 @@ impl Mm {
         if len == 0 { return Ok(Change::default()); }
         let end = range(addr, page_up(len).ok_or(errno::ENOMEM)?)?;
         if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
+        let spans = self.vmas.slice(addr, end);
         self.vmas.remove(addr, end);
-        self.vmas.insert(addr, end, prot);
+        for (base, mut vma) in spans {
+            vma.prot = prot;
+            self.vmas.insert_vma(base, vma);
+        }
         let mut change = Change::default();
         self.pt.change_range(addr, end, |old| {
             // Keep the backing frame across PROT_NONE. Permission additions are lazy.
@@ -172,7 +196,7 @@ impl Mm {
     pub(crate) fn fault(&mut self, addr: u64, access: u8) -> Result<Change, i32> {
         if !matches!(access, READ | WRITE | EXEC) { return Err(errno::EINVAL); }
         let prot = self.check(addr, access)?;
-        let pte = self.pt.ensure(addr, prot)?;
+        let pte = self.ensure(addr, prot)?;
         let mut change = Change::default();
         if pte & u64::from(access) == 0 {
             if access == WRITE {
@@ -191,6 +215,13 @@ impl Mm {
         if self.pt.get(addr) == 0 { return Err(errno::EFAULT); }
         self.pt.change(addr, |old| (old | CODE) & !u64::from(WRITE));
         Ok(Change { flush_tlb: true, flush_code: false })
+    }
+
+    fn ensure(&mut self, addr: u64, prot: u8) -> Result<u64, i32> {
+        if let Some((start, v)) = self.vmas.get(addr) {
+            if let Some(backing) = &v.file { return self.pt.ensure_file(addr, prot, backing, addr - start); }
+        }
+        self.pt.ensure(addr, prot)
     }
 
     fn check(&self, addr: u64, access: u8) -> Result<u8, i32> {
@@ -220,7 +251,7 @@ impl Mm {
         }
         for (a, _, _) in Self::segments(addr, len)? {
             let prot = self.check(a, access)?;
-            self.pt.ensure(a, prot)?;
+            self.ensure(a, prot).map_err(|e| if e == errno::ENOMEM { e } else { errno::EFAULT })?;
         }
         Ok(())
     }

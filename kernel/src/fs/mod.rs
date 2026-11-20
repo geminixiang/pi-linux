@@ -1,6 +1,7 @@
 //! Guest path walk and open descriptions shared by all filesystem backends.
 use crate::abi::{self, Stat};
 use crate::host::{HostDirent, HostFile};
+use crate::mm::{FileReader, FileSource};
 use std::{collections::VecDeque, path::Path, sync::Arc};
 
 mod hostfs;
@@ -35,6 +36,7 @@ trait Fs: Send {
     fn link(&mut self, _: &Node, _: &Node, _: &[u8]) -> Result<(), i32> { Err(abi::EROFS) }
     fn setattr(&mut self, _: &Node, _: SetAttr) -> Result<(), i32> { Err(abi::EROFS) }
     fn list(&self, _: &Node) -> Result<Vec<HostDirent>, i32> { Err(abi::ENOTDIR) }
+    fn map_file(&self, _: &Node) -> Result<FileReader, i32> { Err(abi::ENOTSUP) }
     fn read_at(&self, _: &Node, _: &mut [u8], _: u64) -> Result<usize, i32> { Err(abi::EBADF) }
     fn write_at(&mut self, _: &Node, _: &[u8], _: u64) -> Result<usize, i32> { Err(abi::EROFS) }
     fn truncate(&mut self, _: &Node, _: u64) -> Result<(), i32> { Err(abi::EROFS) }
@@ -97,27 +99,27 @@ impl Vfs {
     pub(crate) fn readlink(&self, base: Option<&Node>, path: &[u8]) -> Result<Vec<u8>, i32> {
         self.backend.readlink(&self.resolve(base, path, false)?)
     }
-    pub(crate) fn read_elf(&self, base: Option<&Node>, path: &[u8]) -> Result<Vec<u8>, i32> {
+    pub(crate) fn read_elf(&self, base: Option<&Node>, path: &[u8]) -> Result<(Vec<u8>, Arc<FileSource>), i32> {
         let node = self.resolve(base, path, true)?;
         let st = self.backend.getattr(&node)?;
         if st.mode & S_IFMT != S_IFREG { return Err(abi::EACCES); }
-        match self.backend.open(node, S_IFREG)? {
-            (_, OpenData::Host(file)) => file.read_all(128 << 20),
-            (node, OpenData::Virtual) => {
-                let size = st.size as usize;
-                if size > 128 << 20 { return Err(abi::EOVERFLOW); }
-                let mut vec = Vec::new();
-                vec.try_reserve_exact(size).map_err(|_| abi::ENOMEM)?;
-                vec.resize(size, 0);
-                let mut offset = 0;
-                while offset < size {
-                    let n = self.backend.read_at(&node, &mut vec[offset..], offset as u64)?;
-                    if n == 0 { return Err(abi::EIO); }
-                    offset += n;
-                }
-                Ok(vec)
-            }
+        let (node, data) = self.backend.open(node, S_IFREG)?;
+        let (st, source) = match data {
+            OpenData::Host(file) => (file.stat()?, FileReader::Host(file)),
+            OpenData::Virtual => (st, self.backend.map_file(&node)?),
+        };
+        let source = FileSource::new(source, st);
+        let size = usize::try_from(st.size).ok().filter(|&n| n <= 128 << 20).ok_or(abi::EOVERFLOW)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(|_| abi::ENOMEM)?;
+        bytes.resize(size, 0);
+        let mut off = 0;
+        while off < size {
+            let n = source.read_at(&mut bytes[off..], off as u64)?;
+            if n == 0 { return Err(abi::EIO); }
+            off += n;
         }
+        Ok((bytes, source))
     }
     pub(crate) fn cwd(&self, base: Option<&Node>) -> Result<Vec<u8>, i32> {
         base.map_or_else(|| Ok(b"/".to_vec()), |n| self.backend.path(n))

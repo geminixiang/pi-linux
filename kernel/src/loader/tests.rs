@@ -23,7 +23,7 @@ fn pie_segment_maps_headers_and_zero_fills_bss() {
     put(&mut bytes, 112, &PAGE.to_le_bytes());
     put(&mut bytes, 120, &[0xaa, 0xbb]);
     let mut mm = Mm::new(16 * PAGE as usize).unwrap();
-    let image = Elf::parse(&bytes).unwrap().map(&mut mm, MAIN_BASE).unwrap();
+    let image = Elf::parse(&bytes).unwrap().map(&mut mm, MAIN_BASE, None).unwrap();
     assert_eq!(image.entry, MAIN_BASE + 120);
     assert_eq!(image.phdr, Some(MAIN_BASE + 64));
     assert_eq!(image.file_offset(image.entry), Some(120));
