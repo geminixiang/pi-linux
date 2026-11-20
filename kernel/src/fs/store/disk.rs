@@ -14,6 +14,7 @@ pub(super) struct Disk {
     len: u64,
     seq: u64,
     broken: bool,
+    clean: bool,
 }
 
 pub(super) fn sync_dir(path: &Path) -> io::Result<()> { File::open(path)?.sync_all() }
@@ -25,7 +26,7 @@ pub(super) fn options() -> OpenOptions {
 }
 
 impl Disk {
-    pub fn open(root: &Path, initial: impl FnOnce() -> Table) -> Result<(Self, Table, Recovery), i32> {
+    pub fn open(root: &Path, initial: impl FnOnce() -> Table) -> Result<(Self, Table, Recovery, bool), i32> {
         #[cfg(feature = "xlat")]
         let _phase = crate::profile::scope(crate::profile::STORE);
         let lock = options().read(true).write(true).create(true).open(root.join("lock")).map_err(map_error)?;
@@ -39,7 +40,12 @@ impl Disk {
         fs::create_dir_all(&obj).map_err(map_error)?;
         sync_dir(root).map_err(map_error)?;
         let journal = options().read(true).append(true).create(true).open(meta.join("journal")).map_err(map_error)?;
-        let mut disk = Self { lock: Some(lock), meta, obj, journal, seq: 0, len: 0, broken: false };
+        let clean = match options().read(true).open(meta.join("clean")) {
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(map_error(e)),
+        };
+        let mut disk = Self { lock: Some(lock), meta, obj, journal, seq: 0, len: 0, broken: false, clean };
         let snap = fs::read(disk.meta.join("snapshot"));
         let (watermark, mut table) = match snap {
             Ok(bytes) => codec::read_snapshot(&bytes)?,
@@ -70,10 +76,41 @@ impl Disk {
         // A surviving prefix already included in the snapshot is no longer needed.
         disk.len = if disk.seq == watermark { 0 } else { offset as u64 };
         // Do not truncate the disk journal until the recovered table has been checked.
-        Ok((disk, table, recovery))
+        Ok((disk, table, recovery, clean && bytes.is_empty()))
     }
 
-    pub fn trim_tail(&self) -> Result<(), i32> { self.journal.set_len(self.len).map_err(map_error) }
+    pub fn trim_tail(&self) -> Result<(), i32> {
+        if self.journal.metadata().map_err(map_error)?.len() != self.len {
+            self.journal.set_len(self.len).map_err(map_error)?;
+        }
+        Ok(())
+    }
+
+    pub fn at_clean_checkpoint(&self) -> bool { self.clean && self.len == 0 }
+
+    pub fn before_object_changes(&mut self) -> Result<(), i32> {
+        if !self.clean { return Ok(()); }
+        match fs::remove_file(self.meta.join("clean")) {
+            Ok(()) => {},
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+            Err(e) => return Err(map_error(e)),
+        }
+        // A creation or extension can reach disk before its journal record.
+        // Make the previous clean stamp durably absent before touching data.
+        sync_dir(&self.meta).map_err(map_error)?;
+        self.clean = false;
+        Ok(())
+    }
+
+    pub fn mark_clean(&mut self) -> Result<(), i32> {
+        debug_assert_eq!(self.len, 0);
+        if self.clean { return Ok(()); }
+        let stamp = options().write(true).create(true).truncate(false).open(self.meta.join("clean")).map_err(map_error)?;
+        // A failed sync may still leave the marker visible. Invalidate it
+        // before a later data write even if this checkpoint reports failure.
+        self.clean = true;
+        stamp.sync_all().and_then(|()| sync_dir(&self.meta)).map_err(map_error)
+    }
 
     pub fn append(&mut self, edits: &[Edit]) -> Result<(), i32> {
         #[cfg(feature = "xlat")]

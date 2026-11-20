@@ -21,7 +21,5 @@ pub use fs::store::Recovery;
 /// Replay and check a store while holding its exclusive lock. Repairs a torn
 /// journal tail, unreferenced objects and lengths according to the journal.
 pub fn fsck(path: &std::path::Path) -> Result<Recovery, i32> {
-    std::fs::metadata(path.join("meta/snapshot")).map_err(host::map_error)?;
-    let (_store, report) = fs::store::StoreFs::open(path)?;
-    Ok(report)
+    fs::store::StoreFs::fsck(path)
 }

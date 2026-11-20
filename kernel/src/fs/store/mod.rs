@@ -32,6 +32,7 @@ pub(crate) struct StoreFs {
     table: Table,
     dirty: BTreeSet<u64>,
     failed: bool,
+    pruned: bool,
 }
 
 pub(crate) fn now() -> Time {
@@ -50,11 +51,27 @@ pub(crate) struct SetAttr {
 
 impl StoreFs {
     pub(crate) fn open(path: &Path) -> Result<(Self, Recovery), i32> {
-        let (disk, table, mut report) = Disk::open(path, || Table::new(now()))?;
+        Self::open_mode(path, false)
+    }
+
+    pub(crate) fn fsck(path: &Path) -> Result<Recovery, i32> {
+        std::fs::metadata(path.join("meta/snapshot")).map_err(map_error)?;
+        Self::open_mode(path, true).map(|(_, report)| report)
+    }
+
+    fn open_mode(path: &Path, scrub: bool) -> Result<(Self, Recovery), i32> {
+        let (disk, table, mut report, clean) = Disk::open(path, || Table::new(now()))?;
         table.validate()?;
-        disk.trim_tail()?;
-        let mut this = Self { disk, table, dirty: BTreeSet::new(), failed: false };
-        this.recover_objects(&mut report)?;
+        let mut this = Self { disk, table, dirty: BTreeSet::new(), failed: false, pruned: false };
+        if clean && !scrub {
+            this.recover_clean_orphans(&mut report)?;
+        } else {
+            // Recovery must remain required if interrupted after trimming an
+            // old journal tail or applying only part of the object repair.
+            this.disk.before_object_changes()?;
+            this.disk.trim_tail()?;
+            this.recover_objects(&mut report)?;
+        }
         Ok((this, report))
     }
 
@@ -80,7 +97,10 @@ impl StoreFs {
         { return Err(abi::EINVAL); }
         let ino = self.table.next;
         let edits = self.table.create(dir, name, Attr::new(mode, dir, target, rdev, now()))?;
-        if kind == FILE { self.create_object(ino).map_err(map_error)?; }
+        if kind == FILE {
+            self.disk.before_object_changes()?;
+            self.create_object(ino).map_err(map_error)?;
+        }
         if let Err(e) = self.commit(edits) {
             if kind == FILE && self.rm_object(ino).is_err() { self.failed = true; }
             return Err(e);
@@ -122,7 +142,12 @@ impl StoreFs {
     }
 
     pub(crate) fn snapshot(&mut self) -> Result<(), i32> {
+        self.writable()?;
+        if self.dirty.is_empty() && !self.pruned && self.disk.at_clean_checkpoint() { return Ok(()); }
         self.sync()?;
-        self.disk.checkpoint(&self.table)
+        self.disk.checkpoint(&self.table)?;
+        self.disk.mark_clean()?;
+        self.pruned = false;
+        Ok(())
     }
 }

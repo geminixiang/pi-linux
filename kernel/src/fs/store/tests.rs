@@ -75,6 +75,48 @@ fn every_rename_cut_recovers_a_complete_metadata_tree_and_synced_bytes() {
 }
 
 #[test]
+fn clean_checkpoint_skips_object_audit_but_explicit_fsck_still_repairs() {
+    let tmp = Temp::new();
+    let (mut s, _) = tmp.open();
+    let i = add(&mut s, b"file", b"abcdef");
+    let obj = s.object_path(i);
+    s.snapshot().unwrap();
+    drop(s);
+    // This is external corruption, not a replayable StoreFs mutation.
+    fs::write(&obj, b"ab").unwrap();
+    let (mut s, report) = tmp.open();
+    assert!(report.torn.is_empty());
+    assert!(s.dirty.is_empty());
+    s.snapshot().unwrap();
+    assert_eq!(fs::read(&obj).unwrap(), b"ab");
+    drop(s);
+    let report = crate::fsck(&tmp.0).unwrap();
+    assert_eq!(report.torn, [i]);
+    assert_eq!(fs::read(&obj).unwrap(), b"ab\0\0\0\0");
+}
+
+#[test]
+fn missing_journal_record_after_object_write_is_not_a_clean_checkpoint() {
+    let tmp = Temp::new();
+    let (mut s, _) = tmp.open();
+    let i = add(&mut s, b"file", b"base");
+    s.snapshot().unwrap();
+    assert_eq!(s.write_at(i, b"uncommitted tail", 4).unwrap(), 16);
+    let created = add(&mut s, b"uncommitted", b"bytes");
+    let obj = s.object_path(created);
+    drop(s);
+    // Model a kill after the data and creation reached disk, with neither
+    // metadata record complete. Empty journal must not imply clean recovery.
+    fs::write(tmp.journal(), b"").unwrap();
+    let (s, report) = tmp.open();
+    assert_eq!(body(&s, i), b"base");
+    assert_eq!(fs::metadata(s.object_path(i)).unwrap().len(), 4);
+    assert_eq!(s.lookup(ROOT, b"uncommitted"), Err(abi::ENOENT));
+    assert_eq!(report.garbage, 1);
+    assert!(!obj.exists());
+}
+
+#[test]
 fn replay_repairs_size_and_snapshot_watermark_covers_old_records() {
     let tmp = Temp::new();
     let (mut s, _) = tmp.open();
