@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static void verify(int ok, const char *what) {
     if (ok) return;
@@ -67,6 +68,41 @@ static int lookup_entry(void *ctx, const char *name, uint64_t ino, uint32_t ty) 
     return 1;
 }
 
+static int find_proc(void *ctx, const char *name, uint64_t ino, uint32_t ty) {
+    (void)ino;
+    if (strcmp(name, "2") != 0) return 0;
+    verify(ty == 4, "numeric proc directory");
+    *(int *)ctx = 1;
+    return 1;
+}
+
+static void live_proc(pl_instance *inst) {
+    int input[2], found = 0, status;
+    OK(pipe(input));
+    const char *argv[] = { "/bin/probe", "argument", NULL };
+    struct pl_spawn spawn = { .argv = argv, .stdin_fd = input[0], .stdout_fd = -1, .stderr_fd = -1 };
+    pl_proc *p;
+    OK(pl_spawn(inst, &spawn, &p));
+    OK(close(input[0]));
+    OK(pl_readdir(inst, "/proc", find_proc, &found));
+    verify(found, "enumerate live process");
+    pl_file *f;
+    char got[32];
+    const char cmdline[] = "/bin/probe\0argument";
+    OK(pl_file_open(inst, "/proc/2/cmdline", PL_O_RDONLY, 0, &f));
+    long n = pl_file_read(f, got, sizeof got, 0);
+    verify(n == sizeof cmdline && !memcmp(got, cmdline, sizeof cmdline), "read live proc cmdline");
+    OK(pl_file_close(f));
+    struct pl_stat st;
+    OK(pl_stat(inst, "/proc/2/stat", &st));
+    OK(pl_kill(p, 9));
+    OK(pl_wait(p, 5000, &status));
+    verify(status == 9, "kill live proc fixture");
+    verify(pl_stat(inst, "/proc/2/stat", &st) == -2, "do not expose reaped processes");
+    OK(close(input[1]));
+    pl_proc_free(p);
+}
+
 static void selftest(const char *dir, const char *elf, const char *memfd) {
     pl_instance *inst = open_store(dir);
     OK(pl_mkdir(inst, "/bin", 0755));
@@ -94,7 +130,7 @@ static void selftest(const char *dir, const char *elf, const char *memfd) {
     OK(pl_file_close(f));
     verify(guest(inst, "/bin", args) == (99 << 8), "run after snapshot");
     struct pl_stat st;
-    OK(pl_stat(inst, "/proc/self/stat", &st));
+    live_proc(inst);
     OK(pl_stat(inst, "/dev/shm/..", &st));
     OK(pl_stat(inst, "/dev/null", &st));
     verify((st.mode & 0170000) == 0020000, "device type");

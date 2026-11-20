@@ -28,23 +28,20 @@ exec /bin/busybox sh ./runtest
 SCRIPT
 # Stage inputs before timing. The VM measures only the same guest command.
 reference=$(cd "$run" && pwd)
-rootfs=$(cd "$(dirname "$archive")" && pwd)/$(basename "$archive")
-cp "$rootfs" "$run/alpine.tar.gz"
 export DOCKER_HOST="unix://$HOME/.colima/pi-sandbox/docker.sock"
-docker run --pull=never --rm --mount type=bind,source=/proc,target=/native/proc,readonly \
-    -v "$reference:/inputs:ro" alpine:3.24 sh -ec '
-    mkdir -p /native
-    tar -xzpf /inputs/alpine.tar.gz -C /native
-    tar -xpf /inputs/testsuite.tar -C /native
-    cp /inputs/busyboxconfig /native/bin/.config
-    mknod /native/dev/null c 1 3; mknod /native/dev/zero c 1 5
-    mknod /native/dev/full c 1 7; mknod /native/dev/random c 1 8; mknod /native/dev/urandom c 1 9; mknod /native/dev/tty c 5 0
-    ln -s /proc/self/fd /native/dev/fd
-    ln -s /proc/self/fd/0 /native/dev/stdin; ln -s /proc/self/fd/1 /native/dev/stdout; ln -s /proc/self/fd/2 /native/dev/stderr
+# Let Docker mount procfs in the container's own PID namespace. A host /proc
+# bind makes getpid() and the directory names observed by pidof disagree.
+image=$(docker import "$archive")
+trap 'docker image rm "$image" >/dev/null' EXIT
+docker run --pull=never --rm -v "$reference:/inputs:ro" "$image" /bin/sh -ec '
+    tar -xpf /inputs/testsuite.tar -C /
+    cp /inputs/busyboxconfig /bin/.config
     env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/root LC_ALL=C \
-        /usr/bin/time -p chroot /native /bin/busybox sh -c "$1"
+        /usr/bin/time -p /bin/busybox sh -c "$1"
 ' sh "$suite" >"$run/native.out" 2>"$run/native.err" && native=0 || native=$?
-/usr/bin/time -p build/store-embed --run "$run/store" / /bin/busybox sh -c "$suite" >"$run/guest.out" 2>"$run/guest.err" && guest=0 || guest=$?
+guest_env=()
+if [ "${STEP4_PROFILE:-0}" = 1 ]; then guest_env=(env "PL_WALL_PROFILE=$run/guest-profile.tsv"); fi
+/usr/bin/time -p ${guest_env[@]+"${guest_env[@]}"} build/store-embed --run "$run/store" / /bin/busybox sh -c "$suite" >"$run/guest.out" 2>"$run/guest.err" && guest=0 || guest=$?
 printf 'native=%d guest=%d\n' "$native" "$guest" | tee "$run/status.txt"
 for arm in native guest; do
     awk '/^FAIL: /' "$run/$arm.out" | LC_ALL=C sort -u > "$run/$arm.fail"

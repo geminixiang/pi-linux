@@ -14,6 +14,7 @@ impl Kernel {
                 let p = self.procs.get_mut(&caller).unwrap();
                 p.group = caller;
                 p.session = caller;
+                self.update_proc(caller);
                 Ok(caller)
             }
             SETPGID => {
@@ -27,6 +28,7 @@ impl Kernel {
                     return Err(EPERM);
                 }
                 self.procs.get_mut(&id).unwrap().group = destination;
+                self.update_proc(id);
                 Ok(0)
             }
             KILL => {

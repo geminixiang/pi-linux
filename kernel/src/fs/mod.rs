@@ -16,6 +16,7 @@ use hostfs::{HostFs, HostNode};
 use mount::{CoverKey, Mount};
 pub(crate) use open::OpenNode;
 use open::OpenData;
+pub(crate) use procfs::ProcInfo;
 use store::{SetAttr, StoreFs};
 
 pub(crate) const S_IFMT: u32 = 0o170000;
@@ -35,6 +36,7 @@ trait Fs: Send {
     fn readlink(&self, n: &Node) -> Result<Vec<u8>, i32>;
     fn open(&self, n: Node, ty: u32) -> Result<(Node, OpenData), i32>;
     fn writable(&self) -> bool { false }
+    fn proc_table(&mut self) -> Option<&mut BTreeMap<u32, ProcInfo>> { None }
     fn statfs(&self) -> (u64, u64) { (0x01021994, 0) }
     fn anonymous(&mut self) -> Result<Node, i32> { Err(abi::ENOSYS) }
     fn pin(&self, _: &Node) -> Option<Arc<crate::mm::TmpObject>> { None }
@@ -53,7 +55,7 @@ trait Fs: Send {
     fn close(&mut self, _: bool) -> Result<(), i32> { Ok(()) }
 }
 
-pub(crate) struct Vfs { mounts: Vec<Mount>, covers: BTreeMap<CoverKey, usize>, pid: u32, anon_mount: Option<usize> }
+pub(crate) struct Vfs { mounts: Vec<Mount>, covers: BTreeMap<CoverKey, usize>, pid: u32, anon_mount: Option<usize>, proc_mount: Option<usize> }
 enum Walk { Found(Node), Missing(Node, Vec<u8>) }
 
 impl Vfs {

@@ -49,7 +49,11 @@ impl FileSource {
     pub(crate) fn read_at(&self, data: &mut [u8], off: u64) -> Result<usize, i32> {
         match &self.reader {
             Reader::Host(f) => f.read_at(data, off),
-            Reader::Store(f) => f.read_at(data, off).map_err(map_error),
+            Reader::Store(f) => {
+                #[cfg(feature = "xlat")]
+                let _phase = crate::profile::scope(crate::profile::STORE);
+                f.read_at(data, off).map_err(map_error)
+            }
             Reader::Tmp(f) => Ok(f.read_at(data, off)),
         }
     }

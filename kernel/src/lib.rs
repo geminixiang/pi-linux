@@ -5,6 +5,8 @@ mod fs;
 mod host;
 mod loader;
 mod mm;
+#[cfg(feature = "xlat")]
+mod profile;
 mod syscall;
 mod signal;
 #[cfg(feature = "xlat")]

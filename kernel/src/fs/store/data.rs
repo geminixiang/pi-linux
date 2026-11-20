@@ -10,6 +10,8 @@ impl StoreFs {
     pub(super) fn object_path(&self, ino: u64) -> PathBuf { self.bucket(ino).join(format!("{ino:016x}")) }
 
     pub(super) fn create_object(&self, ino: u64) -> io::Result<File> {
+        #[cfg(feature = "xlat")]
+        let _phase = crate::profile::scope(crate::profile::STORE);
         fs::create_dir_all(self.bucket(ino))?;
         options().read(true).write(true).create_new(true).open(self.object_path(ino))
     }
@@ -30,6 +32,8 @@ impl StoreFs {
     }
 
     pub(crate) fn read_at(&self, ino: u64, out: &mut [u8], off: u64) -> Result<usize, i32> {
+        #[cfg(feature = "xlat")]
+        let _phase = crate::profile::scope(crate::profile::STORE);
         let size = self.regular(ino)?.size;
         let n = size.saturating_sub(off).min(out.len() as u64) as usize;
         if n == 0 { return Ok(0); }
@@ -37,6 +41,8 @@ impl StoreFs {
     }
 
     pub(crate) fn write_at(&mut self, ino: u64, data: &[u8], off: u64) -> Result<usize, i32> {
+        #[cfg(feature = "xlat")]
+        let _phase = crate::profile::scope(crate::profile::STORE);
         self.writable()?;
         let mut a = self.regular(ino)?.clone();
         if data.is_empty() { return Ok(0); }
@@ -52,6 +58,8 @@ impl StoreFs {
     }
 
     pub(crate) fn truncate(&mut self, ino: u64, len: u64) -> Result<(), i32> {
+        #[cfg(feature = "xlat")]
+        let _phase = crate::profile::scope(crate::profile::STORE);
         self.writable()?;
         if len > i64::MAX as u64 { return Err(abi::EOVERFLOW); }
         let mut a = self.regular(ino)?.clone();
@@ -83,6 +91,8 @@ impl StoreFs {
     }
 
     pub(crate) fn sync(&mut self) -> Result<(), i32> {
+        #[cfg(feature = "xlat")]
+        let _phase = crate::profile::scope(crate::profile::STORE);
         self.writable()?;
         let mut buckets = [false; 256];
         for &ino in &self.dirty {
@@ -99,6 +109,8 @@ impl StoreFs {
     }
 
     pub(super) fn recover_objects(&mut self, report: &mut Recovery) -> Result<(), i32> {
+        #[cfg(feature = "xlat")]
+        let _phase = crate::profile::scope(crate::profile::STORE);
         self.table.nodes.retain(|_, n| n.attr.links != 0);
         for (&ino, node) in &self.table.nodes {
             if node.attr.kind() != FILE { continue; }

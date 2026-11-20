@@ -25,6 +25,8 @@ pub(crate) struct Image {
     pub key: crate::mm::FileId,
     #[cfg(feature = "xlat")]
     pub interp_key: Option<crate::mm::FileId>,
+    #[cfg(feature = "xlat")]
+    pub cmdline: Arc<[u8]>,
 }
 
 struct Elf<'a> {
@@ -190,7 +192,9 @@ pub(crate) fn load_in(
         #[cfg(feature = "xlat")]
         key: source.identity(),
         #[cfg(feature = "xlat")]
-        interp_key })
+        interp_key,
+        #[cfg(feature = "xlat")]
+        cmdline: args.iter().flat_map(|arg| arg.iter().copied().chain([0])).collect() })
 }
 
 fn trim_left(bytes: &[u8]) -> &[u8] {

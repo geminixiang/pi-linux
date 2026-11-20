@@ -16,7 +16,7 @@ impl Node {
 
 impl Vfs {
     pub(super) fn root_fs(fs: impl Fs + 'static) -> Self {
-        Self { mounts: vec![Mount { fs: Box::new(fs), parent: None }], covers: BTreeMap::new(), pid: 0, anon_mount: None }
+        Self { mounts: vec![Mount { fs: Box::new(fs), parent: None }], covers: BTreeMap::new(), pid: 0, anon_mount: None, proc_mount: None }
     }
     pub(super) fn backend(&self, n: &Node) -> &dyn Fs { &*self.mounts[n.mount()].fs }
     pub(super) fn backend_mut(&mut self, n: &Node) -> &mut dyn Fs { &mut *self.mounts[n.mount()].fs }
@@ -64,11 +64,17 @@ impl Vfs {
             self.attach(path, tmpfs::TmpFs::new(dev, mm.pool_frames(), mode))?;
         }
         self.attach(b"/dev", dev::DevFs)?;
-        self.attach(b"/proc", procfs::ProcFs { frames: bytes as u64 })?;
+        let proc = self.mounts.len();
+        self.attach(b"/proc", procfs::ProcFs { frames: bytes as u64, processes: BTreeMap::new() })?;
+        self.proc_mount = Some(proc);
         self.attach(b"/dev/shm", tmpfs::TmpFs::new(6, mm.pool_frames(), 0o1777))?;
         self.anon_mount = Some(self.mounts.len());
         self.mounts.push(Mount { fs: Box::new(tmpfs::TmpFs::new(7, mm.pool_frames(), 0o700)), parent: None });
         Ok(())
+    }
+
+    pub(crate) fn proc_table(&mut self) -> Option<&mut BTreeMap<u32, ProcInfo>> {
+        self.mounts[self.proc_mount?].fs.proc_table()
     }
 
     pub(crate) fn attach_host(&mut self, guest: &[u8], host: &Path, no_mode: bool) -> Result<(), i32> {

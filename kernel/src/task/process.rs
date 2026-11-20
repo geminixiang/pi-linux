@@ -40,6 +40,7 @@ impl Instance {
                 let r = p.signals.action(&mut task.image.mm, a);
                 if r.is_ok() && p.signals.auto_reap() {
                     k.procs.retain(|_, child| child.ppid != pid || child.zombie.is_none());
+                    k.reap_proc_view();
                 }
                 result(r)
             }
@@ -92,7 +93,7 @@ impl Instance {
         if vfork && a[1] != 0 { regs.sp = a[1]; }
         let mut image = loader::Image { mm, pc: regs.pc, sp: regs.sp, main: task.image.main.clone(),
             interpreter: task.image.interpreter.clone(), interpreter_path: task.image.interpreter_path.clone(),
-            path: task.image.path.clone(), key: task.image.key, interp_key: task.image.interp_key };
+            path: task.image.path.clone(), key: task.image.key, interp_key: task.image.interp_key, cmdline: task.image.cmdline.clone() };
         let inst = self.clone();
         // The worker cannot take its initial Task until we release the lock.
         Self::worker(child)
@@ -106,15 +107,18 @@ impl Instance {
         }
         let child_task = Task { image, syscalls, state };
         child_task.bind(regs);
-        let mut p = Process::new(pid, group, session, child_task, k.procs[&pid].signals.fork(), None);
+        let parent = &k.procs[&pid];
+        let mut p = Process::new(pid, group, session, child_task, parent.comm.clone(), parent.signals.fork(), None);
         p.vfork_parent = vfork.then_some(pid);
         k.procs.insert(child, p);
+        k.update_proc(child);
         k.next_pid = next;
         Ok((child, vfork))
     }
 
     fn exec(&self, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<(), i32> {
         let path = syscall::user_path(&mut task.image.mm, a[0])?;
+        let comm = procview::command_name(&path);
         let mut left = (2 << 20) - (path.len() + 1);
         let argv = read_strings(&mut task.image.mm, a[1], &mut left)?;
         let env = read_strings(&mut task.image.mm, a[2], &mut left)?;
@@ -147,7 +151,11 @@ impl Instance {
         task.syscalls.exe = absolute_exe(&k.fs, task.syscalls.cwd.as_ref(), &task.image.path);
         let proc = k.procs.get_mut(&pid).unwrap();
         proc.execed = true;
+        proc.comm = comm;
+        proc.exe = task.syscalls.exe.clone();
+        proc.cmdline = task.image.cmdline.clone();
         proc.signals.exec();
+        k.update_proc(pid);
         task.bind(xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
         if reuse { task.reuse(); }
         k.return_vfork_mm(pid, prior.mm);
@@ -158,6 +166,7 @@ impl Instance {
     pub(super) fn finish(&self, k: &mut Kernel, pid: u32, mut task: Task, status: i32) {
         if k.failure.is_some() {
             k.procs.remove(&pid);
+            k.update_proc(pid);
             self.wake.notify_all();
             return;
         }
@@ -180,6 +189,8 @@ impl Instance {
         } else { false };
         if keep { k.procs.get_mut(&pid).unwrap().zombie = Some(status); }
         else { k.procs.remove(&pid); }
+        k.update_proc(pid);
+        k.reap_proc_view();
         self.wake.notify_all();
     }
 }
@@ -235,6 +246,7 @@ impl Kernel {
             }
         }
         self.procs.remove(&child);
+        self.update_proc(child);
         Call::Io(Outcome::Return(i64::from(child), change))
     }
 }

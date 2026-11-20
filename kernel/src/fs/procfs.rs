@@ -1,7 +1,19 @@
 use super::*;
 use crate::abi::{EINVAL, ENOENT, ENOTDIR};
 
-pub(super) struct ProcFs { pub frames: u64 }
+pub(super) struct ProcFs { pub frames: u64, pub processes: BTreeMap<u32, ProcInfo> }
+
+#[derive(Clone)]
+pub(crate) struct ProcInfo {
+    pub ppid: u32,
+    pub pgid: u32,
+    pub sid: u32,
+    pub comm: Vec<u8>,
+    pub exe: Vec<u8>,
+    pub cmdline: Arc<[u8]>,
+    pub zombie: bool,
+}
+
 const DEV: u64 = 4;
 const ROOT: u64 = 1;
 const SELF: u64 = 2;
@@ -19,19 +31,26 @@ const BASE: &[(u64, &[u8], u32)] = &[
     (MEM, b"meminfo", S_IFREG), (SYS, b"sys", S_IFDIR), (KERNEL, b"kernel", S_IFDIR),
     (PID_MAX, b"pid_max", S_IFREG), (RELEASE, b"osrelease", S_IFREG), (TYPE, b"ostype", S_IFREG),
 ];
-const PID_NAMES: &[(&[u8], u32)] = &[(b"", S_IFDIR), (b"stat", S_IFREG), (b"maps", S_IFREG), (b"fd", S_IFDIR)];
+const PID_NAMES: &[(&[u8], u32)] = &[
+    (b"", S_IFDIR), (b"stat", S_IFREG), (b"maps", S_IFREG), (b"fd", S_IFDIR),
+    (b"comm", S_IFREG), (b"cmdline", S_IFREG), (b"exe", S_IFLNK),
+];
 
 fn ino(n: &Node) -> Result<u64, i32> { if let Node::Inode(i) = n { Ok(*i) } else { Err(EINVAL) } }
-fn split(n: u64) -> Option<(u64, usize)> { (n >= PROCESS).then(|| ((n - PROCESS) >> 3, (n & 7) as usize)) }
+fn split(n: u64) -> Option<(u32, usize)> { (n >= PROCESS).then(|| (((n - PROCESS) >> 3) as u32, (n & 7) as usize)) }
+fn pid_ino(pid: u32) -> u64 { PROCESS + (u64::from(pid) << 3) }
 fn parent(n: u64) -> u64 {
     match n { KERNEL => SYS, PID_MAX | RELEASE | TYPE => KERNEL, _ => split(n).filter(|&(_, part)| part != 0).map_or(ROOT, |_| n & !7) }
 }
-fn entry(n: u64) -> Option<(u32, &'static [u8])> {
-    if let Some((_, part)) = split(n) { return PID_NAMES.get(part).map(|&(name, ty)| (ty, name)); }
-    BASE.iter().find_map(|&(id, name, ty)| (id == n).then_some((ty, name)))
-}
 
 impl ProcFs {
+    fn entry(&self, n: u64) -> Option<u32> {
+        if let Some((pid, part)) = split(n) {
+            self.processes.get(&pid)?;
+            return PID_NAMES.get(part).map(|&(_, ty)| ty);
+        }
+        BASE.iter().find_map(|&(id, _, ty)| (id == n).then_some(ty))
+    }
     fn contents(&self, i: u64) -> Result<Vec<u8>, i32> {
         let bytes = match i {
             CPU => b"processor\t: 0\nFeatures\t: fp asimd\nCPU architecture: 8\n".to_vec(),
@@ -39,11 +58,23 @@ impl ProcFs {
             PID_MAX => b"2147483647\n".to_vec(),
             RELEASE => b"6.6.0-pilinux\n".to_vec(),
             TYPE => b"Linux\n".to_vec(),
-            _ => match split(i) {
-                Some((pid, 1)) => format!("{pid} (guest) R 0 {pid} {pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0\n").into_bytes(),
-                Some((_, 2)) => vec![],
-                _ => return Err(ENOENT),
-            },
+            _ => {
+                let (pid, part) = split(i).ok_or(ENOENT)?;
+                let p = self.processes.get(&pid).ok_or(ENOENT)?;
+                match part {
+                    1 => {
+                        let mut stat = format!("{pid} (").into_bytes();
+                        stat.extend(&p.comm);
+                        let state = if p.zombie { 'Z' } else { 'R' };
+                        stat.extend(format!(") {state} {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0\n", p.ppid, p.pgid, p.sid).bytes());
+                        stat
+                    }
+                    2 => vec![], // maps is a placeholder until the VMA view is exposed
+                    4 => [p.comm.as_slice(), b"\n"].concat(),
+                    5 => if p.zombie { vec![] } else { p.cmdline.to_vec() },
+                    _ => return Err(ENOENT),
+                }
+            }
         };
         Ok(bytes)
     }
@@ -51,28 +82,29 @@ impl ProcFs {
 
 impl Fs for ProcFs {
     fn root(&self) -> Node { Node::Inode(ROOT) }
+    fn proc_table(&mut self) -> Option<&mut BTreeMap<u32, ProcInfo>> { Some(&mut self.processes) }
     fn statfs(&self) -> (u64, u64) { (0x9fa0, 0) }
     fn lookup(&self, n: &Node, name: &[u8]) -> Result<Node, i32> {
         let i = ino(n)?;
-        if entry(i).is_none_or(|(ty, _)| ty != S_IFDIR) { return Err(ENOTDIR); }
+        if self.entry(i) != Some(S_IFDIR) { return Err(ENOTDIR); }
         if name == b"." { return Ok(n.clone()); }
         if name == b".." { return Ok(Node::Inode(parent(i))); }
-        if let Some((pid, 0)) = split(i) {
-            return PID_NAMES.iter().position(|&(s, _)| s == name).map(|p| Node::Inode(PROCESS + (pid << 3) + p as u64)).ok_or(ENOENT);
+        if split(i).is_some_and(|(_, part)| part == 0) {
+            return PID_NAMES.iter().position(|&(s, _)| s == name).map(|p| Node::Inode(i + p as u64)).ok_or(ENOENT);
         }
         if let Some(&(id, ..)) = BASE.iter().find(|&&(id, s, _)| id != ROOT && s == name && parent(id) == i) {
             return Ok(Node::Inode(id));
         }
         if i == ROOT {
-            if let Some(id) = std::str::from_utf8(name).ok().and_then(|s| s.parse::<u32>().ok()).filter(|&id| id > 0 && id <= i32::MAX as u32) {
-                return Ok(Node::Inode(PROCESS + (u64::from(id) << 3)));
+            if let Some(id) = std::str::from_utf8(name).ok().and_then(|s| s.parse::<u32>().ok()).filter(|id| self.processes.contains_key(id)) {
+                return Ok(Node::Inode(pid_ino(id)));
             }
         }
         Err(ENOENT)
     }
     fn getattr(&self, n: &Node) -> Result<Stat, i32> {
         let i = ino(n)?;
-        let (ty, _) = entry(i).ok_or(ENOENT)?;
+        let ty = self.entry(i).ok_or(ENOENT)?;
         let (mode, nlink) = match ty { S_IFDIR => (ty | 0o555, 2), S_IFLNK => (ty | 0o777, 1), _ => (ty | 0o444, 1) };
         Ok(Stat { ino: i, dev: DEV, mode, nlink, blksize: 4096, ..Stat::default() })
     }
@@ -88,7 +120,11 @@ impl Fs for ProcFs {
         }
     }
     fn readlink(&self, n: &Node) -> Result<Vec<u8>, i32> {
-        if ino(n)? == SELF { Ok(b"1".to_vec()) } else { Err(EINVAL) }
+        let i = ino(n)?;
+        if i == SELF { return Ok(b"1".to_vec()); }
+        let (pid, part) = split(i).ok_or(EINVAL)?;
+        if part != 6 { return Err(EINVAL); }
+        self.processes.get(&pid).filter(|p| !p.zombie).map(|p| p.exe.clone()).ok_or(ENOENT)
     }
     fn open(&self, n: Node, _: u32) -> Result<(Node, OpenData), i32> { Ok((n, OpenData::Virtual)) }
     fn read_at(&self, n: &Node, out: &mut [u8], off: u64) -> Result<usize, i32> {
@@ -101,10 +137,13 @@ impl Fs for ProcFs {
     fn list(&self, n: &Node) -> Result<Vec<HostDirent>, i32> {
         let i = ino(n)?;
         let mut entries = vec![HostDirent { ino: i, kind: 4, name: b".".to_vec() }, HostDirent { ino: parent(i), kind: 4, name: b"..".to_vec() }];
-        if let Some((_, 0)) = split(i) {
+        if split(i).is_some_and(|(_, part)| part == 0) {
             entries.extend(PID_NAMES.iter().enumerate().skip(1).map(|(ix, &(s, ty))| HostDirent { ino: i + ix as u64, kind: (ty >> 12) as u8, name: s.to_vec() }));
         } else {
             entries.extend(BASE.iter().filter(|&&(id, ..)| id != ROOT && parent(id) == i).map(|&(ino, s, ty)| HostDirent { ino, kind: (ty >> 12) as u8, name: s.to_vec() }));
+        }
+        if i == ROOT {
+            entries.extend(self.processes.keys().map(|&pid| HostDirent { ino: pid_ino(pid), kind: 4, name: pid.to_string().into_bytes() }));
         }
         Ok(entries)
     }

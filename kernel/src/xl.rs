@@ -47,6 +47,7 @@ unsafe extern "C" {
     pub fn xl_tlb_flush(cpu: *mut Cpu);
     pub fn xl_cache_flush(cache: *mut Cache);
     pub fn xl_run(cpu: *mut Cpu) -> c_int;
+    pub fn xl_run_profile(cpu: *mut Cpu, phase: extern "C" fn(c_int)) -> c_int;
     pub fn xl_kick(cpu: *mut Cpu);
     pub fn xl_clear_exclusive(cpu: *mut Cpu);
     fn xl_abi_check(offsets: *const u32, count: usize) -> c_int;

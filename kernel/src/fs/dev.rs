@@ -2,7 +2,8 @@ use super::*;
 use crate::abi::{EACCES, EINVAL, ENOENT, ENOSPC, ENOTDIR, ENXIO};
 
 pub(super) struct DevFs;
-const DEV: u64 = 3;
+pub(super) fn fills_reads(dev: u64, rdev: u64) -> bool { dev == DEV && matches!(rdev, 0x105 | 0x107) }
+pub(super) const DEV: u64 = 3;
 const CHR: u32 = 0o020000;
 const ROOT: u64 = 1;
 const NULL: u64 = 2;

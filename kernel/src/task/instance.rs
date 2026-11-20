@@ -32,14 +32,17 @@ impl Instance {
     ) -> Result<Arc<Self>, i32> {
         let pool = crate::mm::Mm::new(config.ram_bytes)?;
         if system { fs.attach_system(&pool, config.ram_bytes)?; }
+        let profiler = profile::Profiler::start(config.max_tasks as usize);
         Ok(Arc::new(Self {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(),
                 next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default() }),
-            wake: Condvar::new(), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, log_fd: Mutex::new(log_fd),
+            wake: Condvar::new(), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, log_fd: Mutex::new(log_fd),
         }))
     }
 
     pub(crate) fn spawn(self: &Arc<Self>, argv: &[&[u8]], env: &[&[u8]], cwd: Option<&[u8]>, fds: [i32; 3], strict: bool, measure_cpu: bool) -> Result<Proc, i32> {
+        let _worker = self.profiler.as_ref().and_then(|p| p.worker());
+        let _phase = profile::scope(profile::SYSCALL + abi::EXECVE as usize);
         let path = *argv.first().ok_or(abi::EINVAL)?;
         let mut k = self.lock();
         Self::live(&k)?;
@@ -72,7 +75,8 @@ impl Instance {
             status: AtomicI32::new(RUNNING),
             cpu_ns: measure_cpu.then(|| AtomicU64::new(u64::MAX)),
         });
-        k.procs.insert(id, Process::new(0, id, id, task, Signals::default(), Some(done.clone())));
+        k.procs.insert(id, Process::new(0, id, id, task, procview::command_name(path), Signals::default(), Some(done.clone())));
+        k.update_proc(id);
         k.next_pid = next;
         if self.trace { eprintln!("[{id}] execve({:?}, ...) = 0", String::from_utf8_lossy(path)); }
         Ok(Proc { instance: self.clone(), group: id, done })
@@ -83,9 +87,11 @@ impl Instance {
     }
 
     pub(crate) fn close(&self) -> Result<(), i32> {
+        let _worker = self.profiler.as_ref().and_then(|p| p.worker());
         let mut k = self.lock();
         k.stopping = true;
         k.procs.retain(|_, p| p.zombie.is_none());
+        k.reap_proc_view();
         self.kick_all(&k);
         while !k.procs.is_empty() { k = self.wait_lock(k); }
         k.caches.clear_idle();
@@ -109,6 +115,7 @@ impl Instance {
         k.stopping = true;
         k.caches.clear_idle();
         k.procs.retain(|_, p| p.zombie.is_none());
+        k.reap_proc_view();
         self.kick_all(k);
     }
 
@@ -154,11 +161,16 @@ impl Instance {
             }
         }
     }
-    pub(super) fn lock(&self) -> MutexGuard<'_, Kernel> { self.recover(self.k.lock(), |g| g) }
+    pub(super) fn lock(&self) -> MutexGuard<'_, Kernel> {
+        let _phase = profile::scope(profile::LOCK);
+        self.recover(self.k.lock(), |g| g)
+    }
     pub(super) fn wait_lock<'a>(&self, k: MutexGuard<'a, Kernel>) -> MutexGuard<'a, Kernel> {
+        let _phase = profile::park();
         self.recover(self.wake.wait(k), |g| g)
     }
     pub(super) fn wait_until<'a>(&self, k: MutexGuard<'a, Kernel>, at: Instant) -> MutexGuard<'a, Kernel> {
+        let _phase = profile::park();
         self.recover(self.wake.wait_timeout(k, at.saturating_duration_since(Instant::now())), |g| &mut g.0).0
     }
 }

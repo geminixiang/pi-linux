@@ -16,6 +16,7 @@ pub(crate) struct OpenNode {
     pub offset: u64,
     pub flags: u32,
     pub(crate) key: (u64, u64),
+    rdev: u64,
 }
 
 impl Vfs {
@@ -71,7 +72,7 @@ impl Vfs {
         let st = match &data { OpenData::Host(f, _) => f.stat()?, OpenData::Virtual => st };
         let key = (st.dev, st.ino);
         let pin = self.backend(&node).pin(node.local());
-        Ok(OpenNode { node, dir, data, _pin: pin, name, cursor: None, offset: 0, flags, key })
+        Ok(OpenNode { node, dir, data, _pin: pin, name, cursor: None, offset: 0, flags, key, rdev: st.rdev })
     }
 
     pub(crate) fn list(&mut self, base: Option<&DirPath>, path: &[u8]) -> Result<Vec<HostDirent>, i32> {
@@ -98,7 +99,7 @@ impl OpenNode {
         if flags & O_TRUNC != 0 { fs.backend_mut(&self.node).truncate(self.node.local(), 0)?; }
         let data = match &self.data { OpenData::Host(f, m) => OpenData::Host(f.clone(), *m), OpenData::Virtual => OpenData::Virtual };
         Ok(Self { node: self.node.clone(), dir: self.dir.clone(), data, _pin: self._pin.clone(),
-            name: self.name.clone(), cursor: None, offset: 0, flags, key: (st.dev, st.ino) })
+            name: self.name.clone(), cursor: None, offset: 0, flags, key: (st.dev, st.ino), rdev: st.rdev })
     }
 
     pub(crate) fn map_file(&self, fs: &Vfs) -> Result<Arc<FileSource>, i32> {
@@ -117,6 +118,8 @@ impl OpenNode {
             OpenData::Virtual => fs.getattr(&self.node),
         }
     }
+    pub(crate) fn zero_fills(&self) -> bool { super::dev::fills_reads(self.key.0, self.rdev) }
+
     pub(crate) fn read_at(&self, fs: &Vfs, out: &mut [u8], off: u64) -> Result<usize, i32> {
         if self.flags & O_ACCMODE == O_WRONLY { return Err(EBADF); }
         if self.dir.is_some() { return Err(EISDIR); }

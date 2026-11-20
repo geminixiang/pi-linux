@@ -10,6 +10,28 @@ impl Vfs {
         Ok((dir, &path[cut..end]))
     }
 
+    /// Return the resolved file name, not the spelling used to invoke it.
+    pub(crate) fn executable_path(&self, base: Option<&Node>, path: &[u8]) -> Result<Vec<u8>, i32> {
+        let (mut dir, mut name) = self.parent(base, path)?;
+        let mut name_bytes = Vec::new();
+        for _ in 0..=40 {
+            let n = self.lookup_mounted(&dir, name)?;
+            if self.getattr(&n)?.mode & S_IFMT != S_IFLNK {
+                let mut full = self.node_path(&dir)?;
+                if full.len() > 1 { full.push(b'/'); }
+                full.extend(name);
+                return Ok(full);
+            }
+            let target = self.link_target(&n)?;
+            let (next, leaf) = self.parent(Some(&dir), &target)?;
+            name_bytes.clear();
+            name_bytes.extend(leaf);
+            dir = next;
+            name = &name_bytes;
+        }
+        Err(abi::ELOOP)
+    }
+
     pub(crate) fn create(&mut self, base: Option<&Node>, path: &[u8], mode: u32, target: Vec<u8>, rdev: u64) -> Result<(), i32> {
         let dir = mode & S_IFMT == S_IFDIR;
         if !dir && path.ends_with(b"/") { return Err(abi::ENOENT); }

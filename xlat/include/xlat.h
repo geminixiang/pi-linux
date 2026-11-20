@@ -36,6 +36,8 @@ void xl_cache_flush(XlCache *);
 void xl_cache_free(XlCache *);
 void xl_cpu_bind(XlCpu *, const uint64_t *pt_root, XlCache *);
 enum XlExit xl_run(XlCpu *);
+/* Optional sampling marker around the C translator; 1 entering, 0 leaving. */
+enum XlExit xl_run_profile(XlCpu *, void (*phase)(int));
 void xl_tlb_flush(XlCpu *);
 void xl_tlb_flush_range(XlCpu *, uint64_t start, uint64_t len);
 void xl_kick(XlCpu *);

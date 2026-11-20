@@ -212,14 +212,17 @@ Block *block_slot(XlCache *cache, uint64_t pc) {
     if (!b->used) { *b = (Block){.pc = pc, .used = true}; cache->nslots++; }
     return b;
 }
-static enum XlExit translate(Cpu *cpu, Block *block) {
+static enum XlExit translate(Cpu *cpu, Block *block, void (*phase)(int)) {
     XlCache *cache = cpu->cache;
     if (cache->map_bytes / 4 - cache->end < MAX_BLOCK_WORDS || cache->nslots >= BLOCKS * 3 / 4 ||
         cache->nlinks + 2 > LINKS) return XL_CACHE_FULL;
     enum XlExit reason;
     const uint8_t *code = xl_code_page(cpu, block->pc, &reason);
     if (!code) return reason;
-    if (writable(cache)) { cache->error = errno; return XL_HOST_ERROR; }
+    if (phase) phase(2);
+    int rw_error = writable(cache);
+    if (phase) phase(1);
+    if (rw_error) { cache->error = errno; return XL_HOST_ERROR; }
     Gen g = {.jit = cache, .block = block, .pc = block->pc};
     Pos start = cache->end;
     block->code_plus1 = start + 1;
@@ -252,7 +255,10 @@ static enum XlExit translate(Cpu *cpu, Block *block) {
     }
     block->pending = 0;
     sync_code(cache, start, cache->end);
-    if (executable(cache)) { cache->error = errno; return XL_HOST_ERROR; }
+    if (phase) phase(2);
+    int rx_error = executable(cache);
+    if (phase) phase(1);
+    if (rx_error) { cache->error = errno; return XL_HOST_ERROR; }
     cache->nblocks++;
     cache->nbytes += 4 * (cache->end - start);
     return XL_DISPATCH;
@@ -281,7 +287,7 @@ int xl_test_wild(XlCpu *guest, int *detail) {
     return result;
 }
 
-enum XlExit xl_run(XlCpu *guest) {
+enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
     Cpu *cpu = (Cpu *)guest;
     XlCache *cache = cpu->cache;
     if (!cache || cache->failed) return XL_HOST_ERROR;
@@ -294,7 +300,9 @@ enum XlExit xl_run(XlCpu *guest) {
         if (atomic_exchange_explicit(&cpu->poll, 0, memory_order_relaxed)) return XL_POLL;
         Block *block = block_slot(cache, guest->pc);
         if (!block->code_plus1) {
-            enum XlExit translated = translate(cpu, block);
+            if (phase) phase(1);
+            enum XlExit translated = translate(cpu, block, phase);
+            if (phase) phase(0);
             if ((unsigned)translated != XL_DISPATCH) {
                 if (translated == XL_HOST_ERROR) cache->failed = true;
                 return translated;
@@ -307,5 +315,7 @@ enum XlExit xl_run(XlCpu *guest) {
     if (reason == XL_POLL) atomic_exchange_explicit(&cpu->poll, 0, memory_order_relaxed);
     return (enum XlExit)reason;
 }
+
+enum XlExit xl_run(XlCpu *guest) { return xl_run_profile(guest, NULL); }
 
 int xl_cache_error(const XlCache *cache) { return cache->error; }

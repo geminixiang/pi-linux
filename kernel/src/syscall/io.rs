@@ -97,6 +97,9 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
     }
     match files.kind_mut(d) {
         Fd::File(f) => {
+            // Zero/full are not bounded by pipe availability or an object read.
+            // Keep the copy bounded, but let a normal multi-page dd block fill.
+            let len = if f.zero_fills() { count.min(WRITE_CAP as u64) as usize } else { len };
             let mut data = buffer(len)?;
             let n = f.read_at(fs, &mut data, positioned.unwrap_or(f.offset))?;
             let change = mm.copy_out(addr, &data[..n])?;

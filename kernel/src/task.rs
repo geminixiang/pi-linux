@@ -5,8 +5,10 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
+use crate::profile;
 
 mod process;
+mod procview;
 mod group;
 mod cache;
 mod instance;
@@ -54,6 +56,9 @@ struct Process {
     group: u32,
     session: u32,
     execed: bool,
+    comm: Vec<u8>,
+    exe: Vec<u8>,
+    cmdline: Arc<[u8]>,
     completion: Option<Arc<Completion>>,
     signals: Signals,
     starting: Option<Task>,
@@ -65,8 +70,10 @@ struct Process {
 }
 
 impl Process {
-    fn new(ppid: u32, group: u32, session: u32, task: Task, signals: Signals, completion: Option<Arc<Completion>>) -> Self {
-        Self { ppid, group, session, execed: false, completion, signals, starting: Some(task), running: None, host_wait: None, vfork_parent: None, vfork_result: None, zombie: None }
+    fn new(ppid: u32, group: u32, session: u32, task: Task, comm: Vec<u8>, signals: Signals, completion: Option<Arc<Completion>>) -> Self {
+        let exe = task.syscalls.exe.clone();
+        let cmdline = task.image.cmdline.clone();
+        Self { ppid, group, session, execed: false, comm, exe, cmdline, completion, signals, starting: Some(task), running: None, host_wait: None, vfork_parent: None, vfork_result: None, zombie: None }
     }
 
     fn kick(&self) {
@@ -97,6 +104,7 @@ pub(crate) struct Instance {
     trace: bool,
     regprof: bool,
     config: Config,
+    profiler: Option<Arc<profile::Profiler>>,
     log_fd: Mutex<Option<std::fs::File>>,
 }
 
@@ -129,12 +137,14 @@ pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i
 
 impl Instance {
     fn run_task(self: &Arc<Self>, pid: u32) {
+        let _worker = self.profiler.as_ref().and_then(|p| p.worker());
         crate::host::block_sigpipe();
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.task_loop(pid))) {
             let mut k = self.k.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             self.k.clear_poison();
             self.fail_locked(&mut k, instance::panic_message(&panic));
             k.procs.remove(&pid);
+            k.update_proc(pid);
             self.discard_failed_files(&mut k);
             self.wake.notify_all();
         }
@@ -163,11 +173,17 @@ impl Instance {
             blocked = false;
             if signals.stopped() { k = self.wait_lock(k); continue; }
 
-            k = self.lease(k, pid, &task);
+            k = { let _phase = profile::scope(profile::LEASE); self.lease(k, pid, &task) };
             if k.stopping { break i32::from(signal::SIGKILL); }
             if k.procs[&pid].running.is_none() { continue; }
             drop(k);
-            let event = unsafe { xl::xl_run(cpu) };
+            let event = {
+                let _phase = profile::scope(profile::CODE);
+                unsafe {
+                    if self.profiler.is_some() { xl::xl_run_profile(cpu, profile::translation) }
+                    else { xl::xl_run(cpu) }
+                }
+            };
             k = self.lock();
             self.unlease(&mut k, pid);
             if k.stopping { break i32::from(signal::SIGKILL); }
@@ -175,7 +191,10 @@ impl Instance {
                 let nr = unsafe { (*cpu).x[8] };
                 let args: [u64; 6] = unsafe { (&(*cpu).x)[..6].try_into().unwrap() };
                 loop {
-                    let outcome = self.syscall(&mut k, pid, &mut task, nr, args);
+                    let outcome = {
+                        let _phase = profile::scope(profile::SYSCALL + nr.min(512) as usize);
+                        self.syscall(&mut k, pid, &mut task, nr, args)
+                    };
                     if self.trace { trace(pid, nr, args, &outcome); }
                     match outcome {
                         Call::Io(Outcome::Until(at)) => {
@@ -193,7 +212,7 @@ impl Instance {
                                 };
                                 k.procs.get_mut(&pid).unwrap().host_wait = Some(wake.clone());
                                 drop(k);
-                                let result = wait.wait(&wake);
+                                let result = { let _phase = profile::park(); wait.wait(&wake) };
                                 k = self.lock();
                                 k.procs.get_mut(&pid).unwrap().host_wait = None;
                                 if let Err(e) = result { unsafe { (*cpu).x[0] = neg(e) as u64; } break; }
@@ -235,6 +254,7 @@ impl Instance {
                 }
                 task.syscalls.deadline = None;
             } else {
+                let _phase = profile::scope(if matches!(event, xl::FAULT | xl::CODE_WRITABLE) { profile::FAULT } else { profile::OTHER });
                 self.translator_exit(&mut k, pid, &mut task, event);
             }
         };
@@ -254,6 +274,7 @@ impl Instance {
 }
 
 fn absolute_exe(fs: &Vfs, cwd: Option<&crate::fs::DirPath>, path: &[u8]) -> Vec<u8> {
+    if let Ok(resolved) = fs.executable_path(cwd, path) { return resolved; }
     if path.starts_with(b"/") { return path.to_vec(); }
     let Ok(mut base) = fs.cwd(cwd) else { return path.to_vec(); };
     if base.len() > 1 { base.push(b'/'); }
