@@ -1,0 +1,127 @@
+use super::*;
+use crate::abi::*;
+use crate::host::DirStream;
+
+pub(super) enum OpenData { Host(Arc<HostFile>), Virtual }
+enum Source { Host(DirStream), Virtual(std::vec::IntoIter<HostDirent>) }
+struct Cursor { pending: VecDeque<HostDirent>, cookie: u64, source: Source }
+
+pub(crate) struct OpenNode {
+    node: Node,
+    pub dir: Option<DirPath>,
+    data: OpenData,
+    cursor: Option<Cursor>,
+    pub offset: u64,
+    pub flags: u32,
+}
+
+impl Vfs {
+    pub(crate) fn open(&mut self, base: Option<&DirPath>, path: &[u8], flags: u32, mode: u32) -> Result<OpenNode, i32> {
+        let write = flags & O_ACCMODE != O_RDONLY || flags & (O_CREAT | O_TRUNC) != 0;
+        if write && !self.backend.writable() { return Err(EROFS); }
+        let known = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_NOCTTY | O_DIRECTORY
+            | O_NOFOLLOW | O_LARGEFILE | O_CLOEXEC | O_NONBLOCK;
+        if flags & !known != 0 || flags & O_ACCMODE == O_ACCMODE || flags & (O_CREAT | O_DIRECTORY) == (O_CREAT | O_DIRECTORY) {
+            return Err(EINVAL);
+        }
+        let create = flags & O_CREAT != 0;
+        let exclusive = create && flags & O_EXCL != 0;
+        let n = match self.walk(base, path, flags & O_NOFOLLOW == 0 && !exclusive, create)? {
+            Walk::Found(_) if exclusive => return Err(EEXIST),
+            Walk::Found(n) => n,
+            Walk::Missing(p, name) => self.backend.create(&p, &name, S_IFREG | (mode & 0o7777), vec![], 0)?,
+        };
+        let ty = self.backend.getattr(&n)?.mode & S_IFMT;
+        if ty == S_IFLNK { return Err(ELOOP); }
+        if ty != S_IFDIR && flags & O_DIRECTORY != 0 { return Err(ENOTDIR); }
+        if ty == S_IFDIR && write { return Err(EISDIR); }
+        if flags & O_TRUNC != 0 && ty == S_IFREG { self.backend.truncate(&n, 0)?; }
+        let (node, data) = self.backend.open(n, ty)?;
+        let dir = (ty == S_IFDIR).then(|| node.clone());
+        Ok(OpenNode { node, dir, data, cursor: None, offset: 0, flags })
+    }
+
+    pub(crate) fn list(&mut self, base: Option<&DirPath>, path: &[u8]) -> Result<Vec<HostDirent>, i32> {
+        let n = self.open(base, path, O_DIRECTORY, 0)?;
+        match n.source(self)? {
+            Source::Host(mut d) => {
+                let mut entries = Vec::new();
+                while let Some(e) = d.next()? { entries.push(e); }
+                Ok(entries)
+            }
+            Source::Virtual(iter) => Ok(iter.collect()),
+        }
+    }
+}
+
+impl OpenNode {
+    pub(crate) fn stat(&self, fs: &Vfs) -> Result<Stat, i32> {
+        match &self.data {
+            OpenData::Host(f) => f.stat(),
+            OpenData::Virtual => fs.backend.getattr(&self.node),
+        }
+    }
+    pub(crate) fn read_at(&self, fs: &Vfs, out: &mut [u8], off: u64) -> Result<usize, i32> {
+        if self.flags & O_ACCMODE == O_WRONLY { return Err(EBADF); }
+        if self.dir.is_some() { return Err(EISDIR); }
+        match &self.data {
+            OpenData::Host(f) => f.read_at(out, off),
+            OpenData::Virtual => fs.backend.read_at(&self.node, out, off),
+        }
+    }
+    pub(crate) fn write_at(&self, fs: &mut Vfs, data: &[u8], off: u64) -> Result<(usize, u64), i32> {
+        if matches!(&self.data, OpenData::Host(_)) { return Err(EROFS); }
+        if self.flags & O_ACCMODE == O_RDONLY { return Err(EBADF); }
+        let start = if self.flags & O_APPEND != 0 { self.stat(fs)?.size as u64 } else { off };
+        fs.backend.write_at(&self.node, data, start).map(|n| (n, start))
+    }
+    pub(crate) fn truncate(&self, fs: &mut Vfs, len: u64) -> Result<(), i32> {
+        if self.flags & O_ACCMODE == O_RDONLY { return Err(EINVAL); }
+        fs.backend.truncate(&self.node, len)
+    }
+    pub(crate) fn setattr(&self, fs: &mut Vfs, attrs: SetAttr) -> Result<(), i32> { fs.backend.setattr(&self.node, attrs) }
+
+    pub(crate) fn rewind_dir(&mut self) { self.cursor = None; }
+
+    fn source(&self, fs: &Vfs) -> Result<Source, i32> {
+        if self.dir.is_none() { return Err(ENOTDIR); }
+        match &self.data {
+            OpenData::Host(f) => Ok(Source::Host(DirStream::new(&crate::host::open_at(f, c".", true)?)?)),
+            OpenData::Virtual => Ok(Source::Virtual(fs.backend.list(&self.node)?.into_iter())),
+        }
+    }
+
+    pub(crate) fn stage(&mut self, fs: &Vfs, limit: usize) -> Result<(Vec<u8>, usize), i32> {
+        if self.cursor.is_none() {
+            self.cursor = Some(Cursor { pending: VecDeque::new(), cookie: 0, source: self.source(fs)? });
+        }
+        let iter = self.cursor.as_mut().unwrap();
+        let mut out = Vec::new();
+        let mut used = 0;
+        loop {
+            if used == iter.pending.len() {
+                let next = match &mut iter.source { Source::Host(d) => d.next(), Source::Virtual(it) => Ok(it.next()) };
+                match next {
+                    Ok(Some(e)) => iter.pending.push_back(e),
+                    Ok(None) => break,
+                    Err(_) if used != 0 => break,
+                    Err(e) => return Err(e),
+                }
+            }
+            let e = &iter.pending[used];
+            if out.len() + dirent_len(&e.name) > limit {
+                if used == 0 { return Err(EINVAL); }
+                break;
+            }
+            used += 1;
+            push_dirent(&mut out, e.ino, iter.cookie + used as u64, e.kind, &e.name);
+        }
+        Ok((out, used))
+    }
+
+    pub(crate) fn commit(&mut self, used: usize) {
+        let iter = self.cursor.as_mut().unwrap();
+        iter.pending.drain(..used);
+        iter.cookie += used as u64;
+    }
+}

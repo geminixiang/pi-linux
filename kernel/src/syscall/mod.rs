@@ -1,5 +1,5 @@
 use crate::abi::{self, *};
-use crate::fs::{DirPath, HostFs, OpenNode};
+use crate::fs::{DirPath, OpenNode, Vfs};
 use crate::host::{HostWait, Stdio};
 use crate::mm::{Change, Mm, PAGE};
 use std::sync::Arc;
@@ -7,6 +7,7 @@ use std::sync::Arc;
 mod files;
 mod io;
 mod pipe;
+mod path;
 pub(crate) use files::Files;
 use files::{Descriptor, Fd};
 use io::{IoError, IoResult};
@@ -23,6 +24,8 @@ pub(crate) enum Outcome {
 
 pub(crate) struct Syscalls {
     fds: Vec<Option<Descriptor>>,
+    pub(crate) cwd: Option<DirPath>,
+    umask: u32,
     pub(crate) clear_child_tid: u64,
 }
 
@@ -46,12 +49,12 @@ impl Syscalls {
         let fds = stdio.into_iter().map(|s| {
             s.map(|s| files.new_open(Fd::Host(Arc::new(s), Vec::new()), false))
         }).collect();
-        Ok(Self { fds, clear_child_tid: 0 })
+        Ok(Self { fds, cwd: None, umask: 0o022, clear_child_tid: 0 })
     }
 
     pub(crate) fn fork(&self, files: &mut Files) -> Self {
         for desc in self.fds.iter().flatten() { files.retain(*desc); }
-        Self { fds: self.fds.clone(), clear_child_tid: 0 }
+        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), umask: self.umask, clear_child_tid: 0 }
     }
 
     pub(crate) fn close_on_exec(&mut self, files: &mut Files) {
@@ -73,15 +76,16 @@ impl Syscalls {
         self.fds.get(fd as u32 as usize).and_then(|slot| *slot).ok_or(EBADF)
     }
 
-    fn dir<'a>(&self, files: &'a Files, fd: u64, path: &[u8]) -> Result<Option<&'a DirPath>, i32> {
-        if path.starts_with(b"/") || fd as i32 == AT_FDCWD { return Ok(None); }
+    fn dir<'a>(&'a self, files: &'a Files, fd: u64, path: &[u8]) -> Result<Option<&'a DirPath>, i32> {
+        if path.starts_with(b"/") { return Ok(None); }
+        if fd as i32 == AT_FDCWD { return Ok(self.cwd.as_ref()); }
         if let Fd::File(f) = files.kind(self.fd(fd)?) {
             if let Some(dir) = &f.dir { return Ok(Some(dir)); }
         }
         Err(ENOTDIR)
     }
 
-    pub(crate) fn call(&mut self, files: &mut Files, mm: &mut Mm, fs: &HostFs, nr: u64, args: [u64; 6]) -> Outcome {
+    pub(crate) fn call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, args: [u64; 6]) -> Outcome {
         let r = match nr {
             EXIT_GROUP => return Outcome::Exit(args[0] as u8),
             GETUID => Ok((0, Change::default())),
@@ -90,8 +94,11 @@ impl Syscalls {
             MPROTECT => protection(args[2]).and_then(|p| mm.mprotect(args[0], args[1], p)).map(|change| (0, change)),
             MMAP => mmap(mm, args),
             PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
-            SYS_READ | SYS_WRITE | WRITEV => return self.io_call(files, mm, nr, args).into(),
-            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | GETDENTS64 | DUP3 | SENDFILE => self.file_call(files, mm, fs, nr, args),
+            SYS_READ | SYS_WRITE | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
+            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | FSTAT | GETDENTS64 | DUP | DUP3 | SENDFILE | LSEEK => self.file_call(files, mm, fs, nr, args),
+            GETCWD | CHDIR | FCHDIR | MKNODAT | MKDIRAT | UNLINKAT | SYMLINKAT | LINKAT | RENAMEAT | RENAMEAT2
+            | FACCESSAT | FACCESSAT2 | READLINKAT | FCHMOD | FCHMODAT | FCHOWNAT | FCHOWN | UTIMENSAT
+            | SYNC | FSYNC | FDATASYNC | TRUNCATE | FTRUNCATE | UMASK => self.path_call(files, mm, fs, nr, args),
             // Live execve and the process and signal calls are dispatched by the task loop.
             _ => return Outcome::Unsupported,
         };
@@ -101,7 +108,7 @@ impl Syscalls {
         }
     }
 
-    fn file_call(&mut self, files: &mut Files, mm: &mut Mm, fs: &HostFs, nr: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<(u64, Change), i32> {
+    fn file_call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<(u64, Change), i32> {
         let value = match nr {
             IOCTL => {
                 self.fd(a)?;
@@ -109,14 +116,8 @@ impl Syscalls {
                 return Err(EINVAL);
             }
             CLOSE => { files.release(self.slot(a)?.take().unwrap()); 0 }
-            FCNTL => {
-                let f = self.slot(a)?.as_mut().unwrap();
-                match b as u32 {
-                    F_GETFD => u64::from(f.cloexec),
-                    F_SETFD => { f.cloexec = c as u32 & FD_CLOEXEC != 0; 0 }
-                    _ => return Err(EINVAL),
-                }
-            }
+            FCNTL => self.fcntl(files, a, b as u32, c)?,
+            DUP => self.dup(files, a, 0, false)?,
             DUP3 => self.dup3(files, a, b, c as u32)?,
             SENDFILE => {
                 self.fd(a)?;
@@ -126,12 +127,9 @@ impl Syscalls {
             }
             OPENAT => {
                 let flags = c as u32;
-                if flags & (3 | 0o100 | 0o1000 | 0o2000 | 0o20000000) != 0 { return Err(EROFS); }
-                let known = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_LARGEFILE | O_NONBLOCK;
-                if flags & !known != 0 { return Err(EINVAL); }
                 let path = user_path(mm, b)?;
                 let [fd] = self.slots()?;
-                let f = fs.open(self.dir(files, a, &path)?, &path, flags)?;
+                let f = fs.open(self.dir(files, a, &path)?, &path, flags, d as u32 & !self.umask)?;
                 self.set(fd, files.new_open(Fd::File(f), flags & O_CLOEXEC != 0));
                 fd as u64
             }
@@ -140,26 +138,21 @@ impl Syscalls {
                 if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 { return Err(EINVAL); }
                 let path = if b == 0 && flags & AT_EMPTY_PATH != 0 { Vec::new() } else { user_path(mm, b)? };
                 let stat = if path.is_empty() && flags & AT_EMPTY_PATH != 0 && a as i32 != AT_FDCWD {
-                    match files.kind(self.fd(a)?) {
-                        Fd::Host(s, _) => s.stat()?,
-                        Fd::File(f) => f.file.stat()?,
-                        Fd::Pipe { id, .. } => Stat { ino: *id as u64 + 1, mode: 0o010600,
-                            nlink: 1, blksize: PAGE as i32, ..Stat::default() },
-                    }
+                    self.fstat(files, fs, a)?
                 } else {
                     let path: &[u8] = if path.is_empty() && flags & AT_EMPTY_PATH != 0 { b"." } else { &path };
                     fs.stat(self.dir(files, a, path)?, path, flags & AT_SYMLINK_NOFOLLOW == 0)?
                 };
                 return mm.copy_out(c, &stat.encode()).map(|change| (0, change));
             }
+            FSTAT => return mm.copy_out(b, &self.fstat(files, fs, a)?.encode()).map(|change| (0, change)),
+            LSEEK => self.lseek(files, fs, a, b as i64, c as u32)?,
             GETDENTS64 => {
                 let Fd::File(f) = files.kind_mut(self.fd(a)?) else { return Err(ENOTDIR); };
-                let dirents = f.dirents()?;
-                // Returning a short buffer is legal and keeps transient allocations bounded.
                 let limit = (c as u32 as usize).min(64 * 1024);
-                let (bytes, used) = dirents.stage(limit)?;
+                let (bytes, used) = f.stage(fs, limit)?;
                 let change = mm.copy_out(b, &bytes)?;
-                dirents.commit(used);
+                f.commit(used);
                 return Ok((bytes.len() as u64, change));
             }
             _ => unreachable!(),

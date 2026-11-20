@@ -48,8 +48,9 @@ struct pl_stat {
 };
 typedef int (*pl_dirent_cb)(void *ctx, const char *name, uint64_t ino, uint32_t type);
 
-/* Step 3: one read-only HostFs mount at /, existing private store directory.
- * A zero RAM limit selects 1 GiB; zero max_tasks selects 512.
+/* With no mounts, the existing private directory is opened as a writable store.
+ * The step-3 read-only HostFs mount at / is still accepted for compatibility.
+ * A zero RAM limit selects the default; zero max_tasks selects 512.
  * Files and processes keep references to the instance after pl_close.
  * No call may race destruction of the handle it takes. */
 int pl_open(const struct pl_config *, pl_instance **out);
@@ -57,7 +58,7 @@ int pl_close(pl_instance *);
 /* NULL returns the calling thread's error. Non-NULL prefers the instance's
  * failure message. The returned pointer lasts until this thread's next call. */
 const char *pl_last_error(pl_instance *);
-/* argv/envp are NULL-terminated; envp may be NULL. cwd is NULL or /.
+/* argv/envp are NULL-terminated; envp may be NULL. cwd is NULL or absolute.
  * Standard stream descriptors are duplicated; -1 selects /dev/null. */
 int pl_spawn(pl_instance *, const struct pl_spawn *, pl_proc **out);
 /* timeout_ms is -1 for indefinite wait; timeout returns -ETIMEDOUT.
@@ -66,6 +67,14 @@ int pl_wait(pl_proc *, int64_t timeout_ms, int *status);
 int pl_kill(pl_proc *, int signo);
 void pl_proc_free(pl_proc *);
 
+/* Guest Linux flags, not the host's <fcntl.h> values. */
+#define PL_O_RDONLY 0
+#define PL_O_WRONLY 1
+#define PL_O_RDWR 2
+#define PL_O_CREAT 0100
+#define PL_O_EXCL 0200
+#define PL_O_TRUNC 01000
+#define PL_O_APPEND 02000
 int pl_file_open(pl_instance *, const char *path, int flags, int mode, pl_file **out);
 long pl_file_read(pl_file *, void *buf, size_t n, int64_t off);
 long pl_file_write(pl_file *, const void *buf, size_t n, int64_t off);

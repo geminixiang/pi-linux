@@ -30,7 +30,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
-check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/embed-read build/write-stderr build/step2b-process
+check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process
 	CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib
 	./build/decode-check
 	./build/t1-mac
@@ -40,6 +40,10 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/pilinu
 
 	./build/pilinux-mac run --root . /build/step2b-process
 	./build/embed-check
+	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; ./build/store-embed --selftest "$$store" build/embed-read
+
+build/store-embed: tests/store-embed.c include/pilinux.h build/libpilinux.dylib
+	$(MAC_CC) -std=c11 $(WARN) -Iinclude tests/store-embed.c build/libpilinux.dylib -Wl,-rpath,@executable_path -o $@
 
 build/embed-check: tests/embed.c include/pilinux.h build/libpilinux.dylib
 	$(MAC_CC) -std=c11 $(WARN) -Iinclude tests/embed.c build/libpilinux.dylib -Wl,-rpath,@executable_path -o $@

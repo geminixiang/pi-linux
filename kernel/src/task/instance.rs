@@ -24,29 +24,30 @@ pub(crate) struct Proc {
 }
 
 impl Instance {
-    pub(crate) fn new(root: &Path, interp: Option<&[u8]>, trace: bool, regprof: bool,
+    pub(crate) fn new(fs: Vfs, interp: Option<&[u8]>, trace: bool, regprof: bool,
         config: Config, log_fd: Option<File>,
     ) -> Result<Arc<Self>, i32> {
-        let fs = HostFs::open_root(root)?;
         let pool = crate::mm::Mm::new(config.ram_bytes)?;
         Ok(Arc::new(Self {
-            k: Mutex::new(Kernel { fs, pool, failure: None, files: Files::default(), procs: BTreeMap::new(),
+            k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(),
                 next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], idle_cache: None }),
             wake: Condvar::new(), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, log_fd: Mutex::new(log_fd),
         }))
     }
 
-    pub(crate) fn spawn(self: &Arc<Self>, argv: &[&[u8]], env: &[&[u8]], fds: [i32; 3], strict: bool, measure_cpu: bool) -> Result<Proc, i32> {
+    pub(crate) fn spawn(self: &Arc<Self>, argv: &[&[u8]], env: &[&[u8]], cwd: Option<&[u8]>, fds: [i32; 3], strict: bool, measure_cpu: bool) -> Result<Proc, i32> {
         let path = *argv.first().ok_or(abi::EINVAL)?;
         let mut k = self.lock();
         Self::live(&k)?;
         if k.procs.len() >= self.config.max_tasks as usize { return Err(abi::EAGAIN); }
         let id = k.next_pid;
         let next = id.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(abi::EAGAIN)?;
-        let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, path, argv, env, self.interpreter.as_deref())?;
+        let cwd = cwd.map(|p| k.fs.open(None, p, abi::O_DIRECTORY, 0)).transpose()?.and_then(|f| f.dir);
+        let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, cwd.as_ref(), path, argv, env, self.interpreter.as_deref())?;
         signal::map_trampoline(&mut image.mm)?;
         let state = xl::State::new(self.config.dual, self.config.fault_guard)?;
-        let syscalls = Syscalls::with_stdio(&mut k.files, fds, strict)?;
+        let mut syscalls = Syscalls::with_stdio(&mut k.files, fds, strict)?;
+        syscalls.cwd = cwd;
         let inst = self.clone();
         if Self::worker(id).spawn(move || inst.run_task(id)).is_err() {
             let mut syscalls = syscalls;
@@ -69,13 +70,15 @@ impl Instance {
         std::thread::Builder::new().name(format!("pl-{pid}")).stack_size(512 * 1024)
     }
 
-    pub(crate) fn close(&self) {
+    pub(crate) fn close(&self) -> Result<(), i32> {
         let mut k = self.lock();
         k.stopping = true;
         k.procs.retain(|_, p| p.zombie.is_none());
         self.kick_all(&k);
         while !k.procs.is_empty() { k = self.wait_lock(k); }
         k.idle_cache = None;
+        let reliable = k.failure.is_none();
+        k.fs.close(reliable)
     }
 
     fn kick_all(&self, k: &Kernel) {
@@ -105,11 +108,24 @@ impl Instance {
 
     pub(crate) fn check(&self) -> Result<(), i32> { Self::live(&self.lock()) }
 
-    pub(crate) fn with_fs<T>(&self, f: impl FnOnce(&HostFs) -> Result<T, i32>) -> Result<T, i32> {
-        let k = self.lock();
+    pub(crate) fn with_fs<T>(&self, f: impl FnOnce(&mut Vfs) -> Result<T, i32>) -> Result<T, i32> {
+        let mut k = self.lock();
         Self::live(&k)?;
-        f(&k.fs)
+        k.maintain_store()?;
+        f(&mut k.fs)
     }
+}
+
+impl Kernel {
+    pub(super) fn maintain_store(&mut self) -> Result<(), i32> {
+        let periodic = self.store_sync.elapsed() >= Duration::from_secs(1);
+        self.fs.maintain(periodic)?;
+        if periodic { self.store_sync = Instant::now(); }
+        Ok(())
+    }
+}
+
+impl Instance {
 
     fn live(k: &Kernel) -> Result<(), i32> {
         if k.failure.is_some() || k.stopping { Err(FAILED) } else { Ok(()) }
@@ -173,7 +189,7 @@ pub(crate) fn panic_message(panic: &Box<dyn Any + Send>) -> String {
 }
 
 impl Instance {
-    pub(super) fn write_log(&self, data: &[u8]) {
+    pub(crate) fn write_log(&self, data: &[u8]) {
         if data.is_empty() { return; }
         if let Some(fd) = &mut *self.log_fd.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
             for line in String::from_utf8_lossy(data).lines() {

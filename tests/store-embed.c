@@ -1,0 +1,116 @@
+// Drive the writable ABI without using the host tree as guest storage.
+#include "pilinux.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void verify(int ok, const char *what) {
+    if (ok) return;
+    fprintf(stderr, "%s: %s\n", what, pl_last_error(NULL));
+    exit(1);
+}
+#define OK(expr) verify((expr) == 0, #expr)
+
+static pl_instance *open_store(const char *dir) {
+    struct pl_config cfg = { .abi = PL_ABI_VERSION, .store_dir = dir, .log_fd = 2 };
+    pl_instance *inst = NULL;
+    OK(pl_open(&cfg, &inst));
+    return inst;
+}
+
+static pl_file *create(pl_instance *inst, const char *path, int mode) {
+    pl_file *f = NULL;
+    OK(pl_file_open(inst, path, PL_O_RDWR | PL_O_CREAT | PL_O_EXCL, mode, &f));
+    return f;
+}
+
+static void copy(pl_instance *inst, const char *guest, const char *host, int mode) {
+    FILE *src = fopen(host, "rb");
+    verify(src != NULL, host);
+    pl_file *dst = create(inst, guest, mode);
+    unsigned char buf[65536];
+    int64_t off = 0;
+    for (size_t n; (n = fread(buf, 1, sizeof buf, src)) != 0;) {
+        size_t done = 0;
+        while (done < n) {
+            long w = pl_file_write(dst, buf + done, n - done, off);
+            verify(w > 0, "pl_file_write");
+            done += (size_t)w;
+            off += w;
+        }
+    }
+    verify(!ferror(src), "read bootstrap file");
+    fclose(src);
+    OK(pl_file_close(dst));
+}
+
+static int guest(pl_instance *inst, const char *cwd, const char *const *argv) {
+    const char *env[] = { "PATH=/bin:/usr/sbin:/usr/bin:/sbin", "HOME=/root", "LC_ALL=C", NULL };
+    struct pl_spawn args = { .argv = argv, .envp = env, .cwd = cwd, .stdin_fd = -1,
+                             .stdout_fd = 1, .stderr_fd = 2 };
+    pl_proc *p;
+    OK(pl_spawn(inst, &args, &p));
+    int status;
+    OK(pl_wait(p, -1, &status));
+    pl_proc_free(p);
+    if (status != 0 && status != (99 << 8)) fprintf(stderr, "guest wait status: %d\n", status);
+    return status;
+}
+
+static int lookup_entry(void *ctx, const char *name, uint64_t ino, uint32_t ty) {
+    if (strcmp(name, "probe") != 0) return 0;
+    struct pl_stat st;
+    OK(pl_stat(ctx, "/bin/probe", &st)); // callbacks run outside the kernel lock
+    verify(st.ino == ino && ty == 8, "readdir type and inode");
+    return 1;
+}
+
+static void selftest(const char *dir, const char *elf) {
+    pl_instance *inst = open_store(dir);
+    OK(pl_mkdir(inst, "/bin", 0755));
+    copy(inst, "/bin/probe", elf, 0755);
+    pl_file *script = create(inst, "/bin/script", 0755);
+    const char body[] = "#!/bin/probe\n";
+    verify(pl_file_write(script, body, sizeof body - 1, 0) == sizeof body - 1, "write script");
+    OK(pl_file_close(script));
+    OK(pl_readdir(inst, "/bin", lookup_entry, inst));
+    const char *args[] = { "./script", NULL };
+    verify(guest(inst, "/bin", args) == (99 << 8), "run script from relative cwd");
+    pl_file *f = create(inst, "/tmpfile", 0644);
+    verify(pl_file_write(f, "xyz", 3, 1) == 3, "write at offset");
+    OK(pl_rename(inst, "/tmpfile", "/result"));
+    OK(pl_remove(inst, "/result"));
+    char contents[4];
+    verify(pl_file_read(f, contents, sizeof contents, 0) == 4, "open file survives unlink");
+    verify(memcmp(contents, "\0xyz", 4) == 0, "read sparse bytes");
+    OK(pl_close(inst));
+    inst = open_store(dir); // an old file handle must not retain the store lock
+    verify(pl_file_read(f, contents, sizeof contents, 0) == PL_E_FAILED, "old file fails after close");
+    OK(pl_file_close(f));
+    verify(guest(inst, "/bin", args) == (99 << 8), "run after snapshot");
+    OK(pl_close(inst));
+    puts("Writable C ABI: bytes, reentrant readdir, script exec, orphan and reopen");
+}
+
+static void install(const char *dir, const char *tar, const char *box, const char *musl) {
+    pl_instance *inst = open_store(dir);
+    OK(pl_mkdir(inst, "/bin", 0755));
+    OK(pl_mkdir(inst, "/lib", 0755));
+    copy(inst, "/bin/busybox", box, 0755);
+    copy(inst, "/lib/ld-musl-aarch64.so.1", musl, 0755);
+    copy(inst, "/.bootstrap.tar.gz", tar, 0600);
+    const char *args[] = { "/bin/busybox", "tar", "-xzf", "/.bootstrap.tar.gz", NULL };
+    verify(guest(inst, "/", args) == 0, "unpack minirootfs");
+    OK(pl_remove(inst, "/.bootstrap.tar.gz"));
+    OK(pl_close(inst));
+}
+
+int main(int argc, char **argv) {
+    if (argc == 4 && strcmp(argv[1], "--selftest") == 0) selftest(argv[2], argv[3]);
+    else if (argc == 6 && strcmp(argv[1], "--install") == 0) install(argv[2], argv[3], argv[4], argv[5]);
+    else {
+        fprintf(stderr, "usage: %s --selftest STORE ELF | --install STORE ARCHIVE BUSYBOX MUSL\n", argv[0]);
+        return 2;
+    }
+    return 0;
+}

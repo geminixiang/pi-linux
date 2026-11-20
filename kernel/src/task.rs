@@ -1,4 +1,4 @@
-use crate::{abi, fs::HostFs, host::WakeFd, loader, mm::Change, signal::{self, Delivery, Event, Signals}, syscall::{self, Files, Outcome, Syscalls}, xl};
+use crate::{abi, fs::Vfs, host::WakeFd, loader, mm::Change, signal::{self, Delivery, Event, Signals}, syscall::{self, Files, Outcome, Syscalls}, xl};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -20,6 +20,7 @@ pub struct Report {
 
 pub struct Options<'a> {
     pub root: &'a Path,
+    pub store: Option<&'a Path>,
     pub interpreter: Option<&'a [u8]>,
     pub trace: bool,
     pub regprof: bool,
@@ -69,7 +70,8 @@ impl Process {
 }
 
 struct Kernel {
-    fs: HostFs,
+    fs: Vfs,
+    store_sync: Instant,
     pool: crate::mm::Mm,
     failure: Option<String>,
     files: Files,
@@ -115,11 +117,12 @@ impl Task {
 
 pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i32> {
     let start = Instant::now();
-    let inst = Instance::new(opts.root, opts.interpreter, opts.trace, opts.regprof, Config::default(), None)?;
-    let proc = inst.spawn(argv, env, [0, 1, 2], false, false)?;
+    let fs = match opts.store { Some(path) => Vfs::open_store(path)?.0, None => Vfs::open_root(opts.root)? };
+    let inst = Instance::new(fs, opts.interpreter, opts.trace, opts.regprof, Config::default(), None)?;
+    let proc = inst.spawn(argv, env, None, [0, 1, 2], false, false)?;
     let status = proc.wait(None)?;
     let elapsed = start.elapsed();
-    inst.close();
+    inst.close()?;
     let k = inst.lock();
     let _ = opts.log.write_all(&k.log);
     let status = if status & 0x7f == 0 { (status >> 8) as u8 } else { 128 + (status & 0x7f) as u8 };

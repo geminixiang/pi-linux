@@ -7,7 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub(super) struct Disk {
-    _lock: File,
+    pub lock: Option<File>,
     meta: PathBuf,
     pub obj: PathBuf,
     journal: File,
@@ -37,7 +37,7 @@ impl Disk {
         fs::create_dir_all(&obj).map_err(map_error)?;
         sync_dir(root).map_err(map_error)?;
         let journal = options().read(true).append(true).create(true).open(meta.join("journal")).map_err(map_error)?;
-        let mut disk = Self { _lock: lock, meta, obj, journal, seq: 0, len: 0, broken: false };
+        let mut disk = Self { lock: Some(lock), meta, obj, journal, seq: 0, len: 0, broken: false };
         let snap = fs::read(disk.meta.join("snapshot"));
         let (watermark, mut table) = match snap {
             Ok(bytes) => codec::read_snapshot(&bytes)?,

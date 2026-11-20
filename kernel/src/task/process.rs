@@ -41,7 +41,10 @@ impl Instance {
                     Err(_) => Call::Killed(signal::SIGSEGV),
                 }
             }
-            _ => Call::Io(task.syscalls.call(&mut k.files, &mut task.image.mm, &k.fs, nr, a)),
+            _ => {
+                if let Err(e) = k.maintain_store() { return ret(neg(e)); }
+                Call::Io(task.syscalls.call(&mut k.files, &mut task.image.mm, &mut k.fs, nr, a))
+            }
         }
     }
 
@@ -80,7 +83,7 @@ impl Instance {
         let argv: Vec<_> = argv.iter().map(Vec::as_slice).collect();
         let env: Vec<_> = env.iter().map(Vec::as_slice).collect();
         let mm = task.image.mm.empty_peer()?;
-        let mut image = loader::load_in(mm, &k.fs, &path, &argv, &env, self.interpreter.as_deref())?;
+        let mut image = loader::load_in(mm, &k.fs, task.syscalls.cwd.as_ref(), &path, &argv, &env, self.interpreter.as_deref())?;
         signal::map_trampoline(&mut image.mm)?;
         // No guest-visible changes until the complete new image is viable.
         let prior = std::mem::replace(&mut task.image, image);

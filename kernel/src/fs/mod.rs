@@ -1,178 +1,134 @@
-//! Step 2a read-only HostFs. Guest paths are byte strings and never handed
-//! to the host as paths: only the walker follows links or processes `..`.
+//! Guest path walk and open descriptions shared by all filesystem backends.
 use crate::abi::{self, Stat};
-use crate::host::{self, DirStream, HostFile};
-use std::collections::VecDeque;
-use std::ffi::CString;
-use std::path::Path;
-use std::sync::Arc;
+use crate::host::{HostDirent, HostFile};
+use std::{collections::VecDeque, path::Path, sync::Arc};
 
-// Mutation entry points are used by the writable VFS once it is wired in.
-#[allow(dead_code)]
+mod hostfs;
+mod mutate;
+mod open;
 pub(crate) mod store;
+use hostfs::{HostFs, HostNode};
+pub(crate) use open::OpenNode;
+use open::OpenData;
+use store::{SetAttr, StoreFs};
 
-const S_IFMT: u32 = 0o170000;
-const S_IFDIR: u32 = 0o040000;
-const S_IFLNK: u32 = 0o120000;
-const S_IFREG: u32 = 0o100000;
-
-pub(crate) struct HostFs {
-    root: DirPath,
-}
+pub(crate) const S_IFMT: u32 = 0o170000;
+pub(crate) const S_IFDIR: u32 = 0o040000;
+pub(crate) const S_IFLNK: u32 = 0o120000;
+pub(crate) const S_IFREG: u32 = 0o100000;
 
 #[derive(Clone)]
-pub(crate) struct DirPath(Vec<Arc<HostFile>>);
+pub(crate) enum Node { Host(HostNode), Inode(u64) }
+pub(crate) type DirPath = Node;
 
-impl DirPath {
-    fn file(&self) -> &HostFile {
-        self.0.last().expect("root remains in directory stack")
-    }
+trait Fs: Send {
+    fn root(&self) -> Node;
+    fn lookup(&self, dir: &Node, name: &[u8]) -> Result<Node, i32>;
+    fn getattr(&self, n: &Node) -> Result<Stat, i32>;
+    fn path(&self, n: &Node) -> Result<Vec<u8>, i32>;
+    fn readlink(&self, n: &Node) -> Result<Vec<u8>, i32>;
+    fn open(&self, n: Node, ty: u32) -> Result<(Node, OpenData), i32>;
+    fn writable(&self) -> bool { false }
+    fn create(&mut self, _: &Node, _: &[u8], _: u32, _: Vec<u8>, _: u64) -> Result<Node, i32> { Err(abi::EROFS) }
+    fn unlink(&mut self, _: &Node, _: &[u8], _: bool) -> Result<(), i32> { Err(abi::EROFS) }
+    fn rename(&mut self, _: &Node, _: &[u8], _: &Node, _: &[u8]) -> Result<(), i32> { Err(abi::EROFS) }
+    fn link(&mut self, _: &Node, _: &Node, _: &[u8]) -> Result<(), i32> { Err(abi::EROFS) }
+    fn setattr(&mut self, _: &Node, _: SetAttr) -> Result<(), i32> { Err(abi::EROFS) }
+    fn list(&self, _: &Node) -> Result<Vec<HostDirent>, i32> { Err(abi::ENOTDIR) }
+    fn read_at(&self, _: &Node, _: &mut [u8], _: u64) -> Result<usize, i32> { Err(abi::EBADF) }
+    fn write_at(&mut self, _: &Node, _: &[u8], _: u64) -> Result<usize, i32> { Err(abi::EROFS) }
+    fn truncate(&mut self, _: &Node, _: u64) -> Result<(), i32> { Err(abi::EROFS) }
+    fn sync(&mut self) -> Result<(), i32> { Ok(()) }
+    fn maintain(&mut self, _: bool) -> Result<(), i32> { Ok(()) }
+    fn close(&mut self, _: bool) -> Result<(), i32> { Ok(()) }
 }
 
-struct Node {
-    parent: DirPath,
-    name: CString,
-    stat: Stat,
-}
+pub(crate) struct Vfs { backend: Box<dyn Fs> }
+enum Walk { Found(Node), Missing(Node, Vec<u8>) }
 
-pub(crate) struct OpenNode {
-    pub file: Arc<HostFile>,
-    pub dir: Option<DirPath>,
-    pub dirents: Option<Dirents>,
-    pub offset: u64,
-}
-
-impl HostFs {
+impl Vfs {
     pub(crate) fn open_root(path: &Path) -> Result<Self, i32> {
-        Ok(Self { root: DirPath(vec![Arc::new(host::open_root(path)?)]) })
+        Ok(Self { backend: Box::new(HostFs::new(path)?) })
+    }
+    pub(crate) fn open_store(path: &Path) -> Result<(Self, store::Recovery), i32> {
+        let (store, recovery) = StoreFs::open(path)?;
+        Ok((Self { backend: Box::new(store) }, recovery))
     }
 
-    fn resolve(&self, base: Option<&DirPath>, path: &[u8], follow: bool) -> Result<Node, i32> {
-        if path.is_empty() {
-            return Err(abi::ENOENT);
-        }
-        if path.len() >= abi::PATH_MAX {
-            return Err(abi::ENAMETOOLONG);
-        }
-        let mut dirs = if path[0] == b'/' { &self.root } else { base.unwrap_or(&self.root) }.clone();
+    fn walk(&self, base: Option<&Node>, path: &[u8], follow: bool, create: bool) -> Result<Walk, i32> {
+        if path.is_empty() { return Err(abi::ENOENT); }
+        if path.len() >= abi::PATH_MAX { return Err(abi::ENAMETOOLONG); }
+        if path.contains(&0) { return Err(abi::EINVAL); }
+        let root = self.backend.root();
+        let mut dir = if path[0] == b'/' { root.clone() } else { base.unwrap_or(&root).clone() };
         let mut todo = VecDeque::new();
         prepend(&mut todo, path);
         let mut links = 0;
         while let Some(component) = todo.pop_front() {
-            match component.as_slice() {
-                b"." => continue,
-                b".." => {
-                    if dirs.0.len() > 1 { dirs.0.pop(); }
-                    continue;
+            let child = match self.backend.lookup(&dir, &component) {
+                Ok(n) => n,
+                Err(abi::ENOENT) if create && todo.is_empty() && !matches!(component.as_slice(), b"." | b"..") => {
+                    return Ok(Walk::Missing(dir, component));
                 }
-                _ => {}
-            }
-            let name = CString::new(component).map_err(|_| abi::EINVAL)?;
-            let stat = host::stat_at(dirs.file(), &name)?;
-            if stat.mode & S_IFMT == S_IFLNK && (follow || !todo.is_empty()) {
+                Err(e) => return Err(e),
+            };
+            if (follow || !todo.is_empty()) && self.backend.getattr(&child)?.mode & S_IFMT == S_IFLNK {
                 links += 1;
-                if links > 40 {
-                    return Err(abi::ELOOP);
-                }
-                let target = host::read_link_at(dirs.file(), &name)?;
+                if links > 40 { return Err(abi::ELOOP); }
+                let target = self.backend.readlink(&child)?;
                 if target.is_empty() { return Err(abi::ENOENT); }
-                if target[0] == b'/' { dirs = self.root.clone(); }
+                if target[0] == b'/' { dir = root.clone(); }
                 prepend(&mut todo, &target);
-            } else if todo.is_empty() {
-                return Ok(Node { parent: dirs, name, stat });
-            } else if stat.mode & S_IFMT == S_IFDIR {
-                let fd = host::search_at(dirs.file(), &name)?;
-                dirs.0.push(Arc::new(fd));
-            } else {
-                return Err(abi::ENOTDIR);
-            }
+            } else { dir = child; }
         }
-        let stat = dirs.file().stat()?;
-        Ok(Node { parent: dirs, name: c".".to_owned(), stat })
+        Ok(Walk::Found(dir))
     }
 
-    pub(crate) fn stat(&self, base: Option<&DirPath>, path: &[u8], follow: bool) -> Result<Stat, i32> {
-        Ok(self.resolve(base, path, follow)?.stat)
-    }
-
-    pub(crate) fn open(&self, base: Option<&DirPath>, path: &[u8], flags: u32) -> Result<OpenNode, i32> {
-        let node = self.resolve(base, path, flags & abi::O_NOFOLLOW == 0)?;
-        let kind = node.stat.mode & S_IFMT;
-        if kind == S_IFLNK { return Err(abi::ELOOP); }
-        if flags & abi::O_DIRECTORY != 0 && kind != S_IFDIR { return Err(abi::ENOTDIR); }
-        // Opening host device nodes is not supported by the read-only mount.
-        if kind != S_IFDIR && kind != S_IFREG { return Err(abi::EACCES); }
-        let file = Arc::new(host::open_at(node.parent.file(), &node.name, kind == S_IFDIR)?);
-        let actual = file.stat()?.mode & S_IFMT;
-        if actual != kind { return Err(abi::EAGAIN); }
-        if kind == S_IFDIR {
-            let mut dir = node.parent;
-            if node.name.as_c_str() != c"." {
-                dir.0.push(file.clone());
-            }
-            Ok(OpenNode { file, dir: Some(dir), dirents: None, offset: 0 })
-        } else {
-            Ok(OpenNode { file, dir: None, dirents: None, offset: 0 })
+    pub(crate) fn resolve(&self, base: Option<&Node>, path: &[u8], follow: bool) -> Result<Node, i32> {
+        match self.walk(base, path, follow, false)? {
+            Walk::Found(n) => Ok(n),
+            Walk::Missing(..) => unreachable!(),
         }
     }
 
-    pub(crate) fn read_elf(&self, path: &[u8]) -> Result<Vec<u8>, i32> {
-        let open = self.open(None, path, 0)?;
-        if open.dir.is_some() { return Err(abi::EISDIR); }
-        open.file.read_all(128 * 1024 * 1024)
+    pub(crate) fn stat(&self, base: Option<&Node>, path: &[u8], follow: bool) -> Result<Stat, i32> {
+        self.backend.getattr(&self.resolve(base, path, follow)?)
     }
+    pub(crate) fn readlink(&self, base: Option<&Node>, path: &[u8]) -> Result<Vec<u8>, i32> {
+        self.backend.readlink(&self.resolve(base, path, false)?)
+    }
+    pub(crate) fn read_elf(&self, base: Option<&Node>, path: &[u8]) -> Result<Vec<u8>, i32> {
+        let node = self.resolve(base, path, true)?;
+        let st = self.backend.getattr(&node)?;
+        if st.mode & S_IFMT != S_IFREG { return Err(abi::EACCES); }
+        match self.backend.open(node, S_IFREG)? {
+            (_, OpenData::Host(file)) => file.read_all(128 << 20),
+            (node, OpenData::Virtual) => {
+                let size = st.size as usize;
+                if size > 128 << 20 { return Err(abi::EOVERFLOW); }
+                let mut vec = Vec::new();
+                vec.try_reserve_exact(size).map_err(|_| abi::ENOMEM)?;
+                vec.resize(size, 0);
+                let mut offset = 0;
+                while offset < size {
+                    let n = self.backend.read_at(&node, &mut vec[offset..], offset as u64)?;
+                    if n == 0 { return Err(abi::EIO); }
+                    offset += n;
+                }
+                Ok(vec)
+            }
+        }
+    }
+    pub(crate) fn cwd(&self, base: Option<&Node>) -> Result<Vec<u8>, i32> {
+        base.map_or_else(|| Ok(b"/".to_vec()), |n| self.backend.path(n))
+    }
+    pub(crate) fn maintain(&mut self, periodic: bool) -> Result<(), i32> { self.backend.maintain(periodic) }
+    pub(crate) fn close(&mut self, reliable: bool) -> Result<(), i32> { self.backend.close(reliable) }
+    pub(crate) fn sync(&mut self) -> Result<(), i32> { self.backend.sync() }
 }
 
 fn prepend(todo: &mut VecDeque<Vec<u8>>, path: &[u8]) {
     // `file/` must fail ENOTDIR; an explicit final `.` forces directory lookup.
     if path.ends_with(b"/") { todo.push_front(b".".to_vec()); }
-    for part in path.rsplit(|b| *b == b'/').filter(|p| !p.is_empty()) {
-        todo.push_front(part.to_vec());
-    }
-}
-
-pub(crate) struct Dirents {
-    stream: DirStream,
-    pending: VecDeque<host::HostDirent>,
-    cookie: u64,
-}
-
-impl OpenNode {
-    pub(crate) fn dirents(&mut self) -> Result<&mut Dirents, i32> {
-        if self.dir.is_none() { return Err(abi::ENOTDIR); }
-        if self.dirents.is_none() {
-            self.dirents = Some(Dirents { stream: DirStream::new(&self.file)?, pending: VecDeque::new(), cookie: 0 });
-        }
-        Ok(self.dirents.as_mut().expect("initialized stream"))
-    }
-}
-
-impl Dirents {
-    pub(crate) fn stage(&mut self, limit: usize) -> Result<(Vec<u8>, usize), i32> {
-        let mut out = Vec::new();
-        let mut used = 0;
-        loop {
-            if used == self.pending.len() {
-                match self.stream.next() {
-                    Ok(Some(e)) => self.pending.push_back(e),
-                    Ok(None) => break,
-                    Err(_) if used != 0 => break,
-                    Err(e) => return Err(e),
-                }
-            }
-            let entry = &self.pending[used];
-            if out.len() + abi::dirent_len(&entry.name) > limit {
-                if used == 0 { return Err(abi::EINVAL); }
-                break;
-            }
-            used += 1;
-            abi::push_dirent(&mut out, entry.ino, self.cookie + used as u64, entry.kind, &entry.name);
-        }
-        Ok((out, used))
-    }
-
-    pub(crate) fn commit(&mut self, used: usize) {
-        self.pending.drain(..used);
-        self.cookie += used as u64;
-    }
+    for part in path.rsplit(|b| *b == b'/').filter(|p| !p.is_empty()) { todo.push_front(part.to_vec()); }
 }

@@ -34,12 +34,22 @@ const READ_CAP: usize = 64 * 1024;
 const WRITE_CAP: usize = 16 * 1024 * 1024;
 
 impl Syscalls {
-    pub(super) fn io_call(&self, files: &mut Files, mm: &mut Mm, nr: u64, [fd, addr, count, ..]: [u64; 6]) -> IoResult {
+    pub(super) fn io_call(&self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, [fd, addr, count, off, ..]: [u64; 6]) -> IoResult {
         let desc = self.fd(fd)?;
-        if nr == SYS_READ { return read(files, mm, desc, addr, count); }
+        let positioned = matches!(nr, PREAD64 | PWRITE64).then_some(off);
+        if positioned.is_some_and(|p| p > i64::MAX as u64) { return Err(EINVAL.into()); }
+        if positioned.is_some() && !matches!(files.kind(desc), Fd::File(_)) { return Err(ESPIPE.into()); }
+        if matches!(nr, SYS_READ | PREAD64) { return read(files, mm, fs, desc, addr, count, positioned); }
         let iov = if nr == WRITEV { iovecs(mm, addr, count as i32)? } else { vec![(addr, count)] };
         let len = iov.iter().fold(0, |acc: u64, (_, n)| acc.saturating_add(*n)).min(WRITE_CAP as u64) as usize;
-        match files.kind(desc) {
+        match files.kind_mut(desc) {
+            Fd::File(f) => {
+                let mut data = write_buffers(mm, &iov, len)?;
+                let data = if data.len() == 1 { data.pop().unwrap() } else { data.concat() };
+                let (n, start) = f.write_at(fs, &data, positioned.unwrap_or(f.offset))?;
+                if positioned.is_none() { f.offset = start + n as u64; }
+                Ok((n as u64, Change::default()))
+            }
             Fd::Host(s, _) if s.can_write() => {
                 let data = write_buffers(mm, &iov, len)?;
                 let n = match s.writev(&data) {
@@ -61,7 +71,7 @@ impl Syscalls {
     }
 }
 
-fn read(files: &mut Files, mm: &mut Mm, d: Descriptor, addr: u64, count: u64) -> IoResult {
+fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, count: u64, positioned: Option<u64>) -> IoResult {
     let len = count.min(READ_CAP as u64) as usize;
     if let Fd::Pipe { id, write, nonblock } = *files.kind(d) {
         if write { return Err(EBADF.into()); }
@@ -69,11 +79,10 @@ fn read(files: &mut Files, mm: &mut Mm, d: Descriptor, addr: u64, count: u64) ->
     }
     match files.kind_mut(d) {
         Fd::File(f) => {
-            if f.dir.is_some() { return Err(EISDIR.into()); }
             let mut data = buffer(len)?;
-            let n = if len == 0 { 0 } else { f.file.read_at(&mut data, f.offset)? };
+            let n = f.read_at(fs, &mut data, positioned.unwrap_or(f.offset))?;
             let change = mm.copy_out(addr, &data[..n])?;
-            f.offset += n as u64;
+            if positioned.is_none() { f.offset += n as u64; }
             Ok((n as u64, change))
         }
         Fd::Host(s, pending) if s.can_read() => {

@@ -6,6 +6,7 @@ mod data;
 mod disk;
 mod ops;
 mod table;
+mod vfs;
 #[cfg(test)]
 mod tests;
 

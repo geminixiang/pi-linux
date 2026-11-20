@@ -1,6 +1,6 @@
 //! C callers own the pointers and must not free a handle while a call uses it.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
-use crate::{abi, host, task::{Config, FAILED, Instance, Proc, panic_message}};
+use crate::{abi, fs::Vfs, host, task::{Config, FAILED, Instance, Proc, panic_message}};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
@@ -85,14 +85,19 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         if cfg.is_null() { return Err(ARG); }
         if cfg.cast::<u32>().read() != 1 { return Err(ABI); }
         let cfg = &*cfg;
-        if cfg.nmounts != 1 || cfg.mounts.is_null() || cfg.ndns != 0 || cfg.flags & !3 != 0 || cfg.log < -1 {
+        if cfg.nmounts > 1 || cfg.nmounts == 1 && cfg.mounts.is_null() || cfg.ndns != 0 || cfg.flags & !3 != 0 || cfg.log < -1 {
             return Err(ARG);
         }
-        let m = &*cfg.mounts;
-        if bytes(m.guest)? != b"/" || m.flags & !3 != 0 { return Err(ARG); }
         let store = Path::new(OsStr::from_bytes(bytes(cfg.store)?));
-        let root = Path::new(OsStr::from_bytes(bytes(m.host)?));
-        let _ = host::open_root(store)?;
+        let (fs, recovery) = if cfg.nmounts == 0 {
+            let (fs, report) = Vfs::open_store(store)?;
+            (fs, Some(report))
+        } else {
+            let m = &*cfg.mounts;
+            if bytes(m.guest)? != b"/" || m.flags & !3 != 0 { return Err(ARG); }
+            let _ = host::open_root(store)?;
+            (Vfs::open_root(Path::new(OsStr::from_bytes(bytes(m.host)?)))?, None)
+        };
         let mut config = Config::default();
         if cfg.ram != 0 { config.ram_bytes = usize::try_from(cfg.ram).map_err(|_| ARG)?; }
         if cfg.max_tasks != 0 { config.max_tasks = cfg.max_tasks; }
@@ -107,7 +112,13 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
             }
         }
         let log = if cfg.log == -1 { None } else { Some(host::dup_file(cfg.log)?) };
-        *out = Box::into_raw(Box::new(Handle(Instance::new(root, None, false, false, config, log)?)));
+        let inst = Instance::new(fs, None, false, false, config, log)?;
+        if let Some(r) = recovery {
+            if r.journal_tail != 0 || r.garbage != 0 || !r.torn.is_empty() || !r.missing.is_empty() {
+                inst.write_log(format!("store recovery: {r:?}").as_bytes());
+            }
+        }
+        *out = Box::into_raw(Box::new(Handle(inst)));
         Ok(())
     })
 }
@@ -117,7 +128,7 @@ pub extern "C" fn pl_close(handle: *mut Handle) -> c_int {
     if handle.is_null() { return call(None, || Err(ARG)); }
     // Retain a reference for marking failure if closing unwinds.
     let h = unsafe { Box::from_raw(handle) };
-    call(Some(&h.0), || { h.0.close(); Ok(()) })
+    call(Some(&h.0), || h.0.close())
 }
 
 #[unsafe(no_mangle)]
@@ -146,11 +157,12 @@ fn spawn(handle: *const Handle, args: *const Spawn, out: *mut *mut Proc, measure
         let h = h.ok_or(ARG)?;
         h.0.check()?;
         let args = args.as_ref().ok_or(ARG)?;
-        if !args.cwd.is_null() && bytes(args.cwd)? != b"/" { return Err(ARG); }
+        let cwd = if args.cwd.is_null() { None } else { Some(bytes(args.cwd)?) };
+        if cwd.is_some_and(|p| !p.starts_with(b"/")) { return Err(ARG); }
         let argv = strings(args.argv)?;
         if argv.first().is_none_or(|p| p.is_empty()) { return Err(ARG); }
         let env = strings(args.envp)?;
-        *out = Box::into_raw(Box::new(h.0.spawn(&argv, &env, [args.stdin, args.stdout, args.stderr], true, measure_cpu)?));
+        *out = Box::into_raw(Box::new(h.0.spawn(&argv, &env, cwd, [args.stdin, args.stdout, args.stderr], true, measure_cpu)?));
         Ok(())
     })
 }

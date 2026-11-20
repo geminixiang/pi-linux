@@ -1,7 +1,7 @@
 mod stack;
 
 use crate::abi::{ENOEXEC, PATH_MAX};
-use crate::fs::HostFs;
+use crate::fs::{DirPath, Vfs};
 use crate::mm::{EXEC, LIMIT, Mm, PAGE, READ, WRITE, page_down, page_up};
 
 const MAIN_BASE: u64 = 0x10_0000_0000;
@@ -119,19 +119,19 @@ impl<'a> Elf<'a> {
 
 #[cfg(test)]
 pub(crate) fn load(
-    fs: &HostFs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
+    fs: &Vfs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
 ) -> Result<Image, i32> {
-    load_in(Mm::new(1 << 30)?, fs, path, argv, env, interpreter)
+    load_in(Mm::new(1 << 30)?, fs, None, path, argv, env, interpreter)
 }
 
 pub(crate) fn load_in(
-    mut mm: Mm, fs: &HostFs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
+    mut mm: Mm, fs: &Vfs, cwd: Option<&DirPath>, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
 ) -> Result<Image, i32> {
     let mut resolved = path.to_vec();
     let mut args: Vec<Vec<u8>> = argv.iter().map(|arg| arg.to_vec()).collect();
     let mut depth = 0;
     let bytes = loop {
-        let bytes = fs.read_elf(&resolved)?;
+        let bytes = fs.read_elf(cwd, &resolved)?;
         let Some(script) = bytes.strip_prefix(b"#!") else { break bytes; };
         if depth == 5 { return Err(crate::abi::ELOOP); }
         depth += 1;
@@ -155,7 +155,7 @@ pub(crate) fn load_in(
     if elf.interp.is_some() && main.phdr.is_none() { return Err(ENOEXEC); }
     mm.set_brk_start(main.end).map_err(|_| ENOEXEC)?;
     let interpreter = if let Some(path) = elf.interp {
-        let bytes = fs.read_elf(interpreter.unwrap_or(path))?;
+        let bytes = fs.read_elf(cwd, interpreter.unwrap_or(path))?;
         let interp = Elf::parse(&bytes)?;
         if interp.kind != ET_DYN || interp.interp.is_some() { return Err(ENOEXEC); }
         Some(interp.map(&mut mm, INTERP_BASE)?)
