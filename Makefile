@@ -66,8 +66,9 @@ build/embed-check: tests/embed.c include/pilinux.h build/libpilinux.dylib
 build/embed-read: tests/embed-read.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
+# This assembly fixture explicitly verifies preservation of d0 across signals.
 build/step2b-process: tests/step2b-process.S | build
-	$(CLANG) $(GUEST_FLAGS) $< -o $@
+	$(CLANG) $(filter-out -mgeneral-regs-only,$(GUEST_FLAGS)) $< -o $@
 
 build/step4-fork-code: tests/step4-fork-code.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
