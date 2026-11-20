@@ -1,9 +1,6 @@
-# Step 5 results — implementation passes stress; parity gate open
+# Step 5 results — closed on Mac; Android execution deferred
 
-**Decisions needed before closing Step 5:**
-
-1. **Keep the full libc-test parity gate, or scope it to the interfaces Step 5 promises?** Full parity would pull in robust lists and priority-inheritance futexes (§3 says `ENOSYS`), sockets (Step 6), SysV IPC, and file-backed shared mappings (§8 defers them). I recommend keeping the full results visible and explicitly excluding only interfaces deferred by design from the Step 5 gate. Resource-limit and `daemon` differences still need work or a separate scope decision. No exclusions were applied to the measured result.
-2. **Replace synchronous lease drain now, or first measure the actual goal programs?** Draining accounted for 10.88 s of a 20.48 s repeat of the map/fork stress, before the stopped operations themselves. At the same time, libc-test spent only 0.029 s draining over 282 profiled cases. §8 suggests moving to §3's grace-period design if revocation dominates. I recommend measuring the goal workloads before replacing the protocol; no lock or lease redesign was made.
+The Mac exit gates passed: `make check`, scoped libc-test parity, and the ten-minute eight-thread stress and pool audit. Full libc-test results remain visible below. The conditional entry `ISB` recovered most of the BusyBox slowdown: **5.34×** native with the sampler, versus **6.95×** with an unconditional barrier. The lock and lease protocol are unchanged; measure revocation in the actual goal programs in [Step 7](design.md#step-7-apk-add-python3-git-curl-works) before revisiting them.
 
 **Decision already recorded: anonymous `MAP_SHARED` is supported for data and futexes, but `PROT_EXEC` is rejected at `mmap` and `mprotect`.** The shared backing survives `fork`, including when the first fault is after the fork. Executable shared aliases would need cross-mm code invalidation; the current revocation stops only the writer's mm. Shared writable *file* mappings remain deferred.
 
@@ -17,14 +14,14 @@ The arena decision is closed: [design §3](design.md#code-arenas-and-threads) sp
 
 | Gate, in test order | Result |
 | --- | --- |
-| Mac xlat: Darwin alias, concurrent `B` patch stress, five-point publication test | **Pass.** `make check` ran 1,000,000 rewrites; both destinations were seen (~163 million times each in the fork-stage run), with no other result. At all five pauses a runner could enter the source; lookup missed until publication, and the old stub stayed valid until the single `B` patch. Two concurrent misses produced one target block. Logs: `build/step5-xlat-check.log`, `build/step5-fork-check.log`. |
-| Mac xlat under ThreadSanitizer | **Pass** for the standalone test (`build/step5-xlat-tsan.log`). The cache, emitter and decoder C and test harness were instrumented; generated code and the assembly/MMU execution helpers were not. |
-| Fork siblings without the arena lease | **Pass** on the shared-cache fork fixture and Mac `make check` (including the Android build). BusyBox matched all 13 distinct failures against the pinned Alpine VM. Guest 217.05 s, native 32.45 s (6.69×; run `build/step5/busybox/run.Q9ZHyg`). |
+| Mac xlat: Darwin alias, concurrent `B` patch stress and publication | **Pass.** 1,000,000 rewrites all reached one of the two targets, and both were seen. At six publication pauses the source ran, lookup missed until the slot was published, and the old stub remained valid until patched. The test also dispatches to the new block while its slot is visible but the generation is odd. Two concurrent misses still produce one target block. Log: `build/step5-close-check.log`. |
+| Mac xlat under ThreadSanitizer | **Pass** for the conditional-`ISB` standalone test (`build/step5/isb-tsan.log`). The cache, emitter and decoder C and test harness were instrumented; generated code and the assembly/MMU execution helpers were not. |
+| Fork siblings without the arena lease | **Pass** on the shared-cache fork fixture, Mac `make check`, and BusyBox (all 13 native failures matched). Conditional-`ISB` BusyBox: 172.74 s guest, 32.34 s native (5.34×, sampled). |
 | T3 mm leases, code flush/detach, CODE vs W, threaded `vfork` | **Pass** for the scripted kernel cases (`build/step5-t3-check.log`, 26 Rust tests). The unmap test uses simulated TLB/cache contents; a separate test uses real arena bindings (without executing generated code) and leaves a fork sibling running in the lease model while the stopped mm detaches. The `vfork` case scripts shared-mm membership; it is not a threaded guest run. |
 | Native futex-key and shared-alias probe | Both native controls passed. The kernel checks shared data after fork and rejects `PROT_EXEC`. Futex unit tests cover private keys across COW, shared frame lifetime, requeue and bitsets. |
-| musl libc-test functional and regression parity against Alpine VM | **Not met.** All 12 native failures also failed in pi-linux, but pi-linux had 30 more. Compared 284 executables; see breakdown below. |
+| musl libc-test functional and regression parity against Alpine VM | **Pass** for the 266 in-scope executables: exactly the same 12 failures. Full 284-case run: 12 native failures, 30 pi-linux failures; the 18 guest-only failures are all explicitly deferred. |
 | T2 eight-thread contention and private futex across fork/COW | **Pass** on the Mac and aarch64 Alpine VM. Eight workers start from one gate and perform 40,000 total exclusive increments. The tests also check TLS, distinct TIDs, `clear_child_tid`/futex join, requeue followed by wake across COW, targeted signal delivery and `membarrier`. |
-| T2 threaded code mutation, exec, timers and notification fds | **Pass** on both hosts. A worker sees the new target after a `B` write and stays running during unmap; a nonleader `exec` replaces a spinning sibling and keeps the process ID; `eventfd` semaphore readiness, `epoll` edge rearm, `timerfd`, and a `SIGALRM` interrupting an active guest pass. The final `make check` also passes all 29 Rust tests and builds Android. |
+| T2 threaded code mutation, exec, timers and notification fds | **Pass** on both hosts. A worker sees the new target after a `B` write and stays running during unmap; a nonleader `exec` replaces a spinning sibling and keeps the process ID; `eventfd` semaphore readiness, `epoll` edge rearm, `timerfd`, and a `SIGALRM` interrupting an active guest pass. The final `make check` also passes all 31 Rust tests and builds Android. |
 | Mac 10-minute T2 stress: eight threads, contended atomics, `mmap`/`munmap`, `fork`, and final pool refcounts | **Pass.** 600.03 s; 4,392,536,576 checked increments, 17,158,346 map/unmap rounds and 536,202 fork/wait pairs. All pool references and free entries matched at exit; only the instance root frame remained. |
 
 The block-table high-water mark is now 24,576 occupied slots (up from 12,288), including placeholders for outgoing branches. The link array grows in the same proportion. The per-arena 32 MiB reservation is unchanged; measure memory and table pressure again with Python in Step 7.
@@ -43,7 +40,7 @@ The [Step 4 profile](step4-results.md#mac-wall-profile) attributed 30.48 s (16.2
 
 The direct lock-wait sum excludes reacquisition inside condition-variable waits and can overlap across workers. The revocation sum includes the stopped syscall/fault and its invalidation; it is not just the time waiting for kicked tasks. It overlaps with the sampler's kernel categories, so the two should not be added. Lock acquisition did not lead the sampled categories; the kernel lock was not split. Raw evidence: `build/step5/stress-600.log` and `build/step5/stress-600.tsv`.
 
-A 20.48 s repeat with drain timing split out spent **10.88 s requesting and draining stops** (53.1% of wall), of **12.52 s stop-to-resume**. Its sampled kernel-lock category was 5.63 s; contended acquisition summed 9.57 s. This repeat used `9d325d3`; the ten-minute run used `a46c579`, before drain timing was split out. Raw repeat: `build/step5/stress-20.tsv`.
+A 20.48 s repeat with drain timing split out spent **10.88 s requesting and draining stops** (53.1% of wall), of **12.52 s stop-to-resume**. Its sampled kernel-lock category was 5.63 s; contended acquisition summed 9.57 s. This repeat used `9d325d3`; the ten-minute run used `a46c579`, before drain timing was split out. Raw repeat: `build/step5/stress-20.tsv`. The closeout binary also passed a five-second smoke run with 38,078,976 checked increments, 148,746 map/unmap rounds and 4,652 forks, with the same pool audit (`build/step5/stress-closeout-5.log`).
 
 ```sh
 make build/step5-stress build/pilinux-mac
@@ -53,34 +50,44 @@ PL_CHECK_POOL=1 PL_WALL_PROFILE=build/stress-600.tsv \
 
 ## libc-test comparison
 
-Upstream `63e36e934e8f2bedf645303a90b64098e2af6c8f`, built inside aarch64 Alpine. The final comparison ran the same static and dynamic binaries in the pinned Alpine 3.24.4 root, deliberately gave each case its own stdin and timeout, and included `/dev/shm` and the VM's matching procfs in the native root. No functional or regression executable was excluded. Earlier runs exposed harness issues (native tests changed the shared stdin offset; a later run lacked `/dev/shm` and procfs) and are not used below.
+Upstream `63e36e934e8f2bedf645303a90b64098e2af6c8f`, built inside aarch64 Alpine. The final comparison ran the same static and dynamic binaries in the pinned Alpine 3.24.4 root, deliberately gave each case its own stdin and timeout, and included `/dev/shm` and the VM's matching procfs in the native root. No functional or regression executable was omitted from either run; only the gate comparison excludes the documented cases. Earlier runs exposed harness issues (native tests changed the shared stdin offset; a later run lacked `/dev/shm` and procfs) and are not used below.
 
 | Set | Executables | Native failures | pi-linux failures |
 | --- | ---: | ---: | ---: |
-| Functional | 145 | 6 | 22 |
-| Regression | 139 | 6 | 20 |
-| **Total** | **284** | **12** | **42** |
+| Functional | 145 | 6 | 20 |
+| Regression | 139 | 6 | 10 |
+| **Full suite** | **284** | **12** | **30** |
+| **Scoped gate** | **266** | **12** | **12** |
 
-Guest-only failures (each has a static and a dynamic run):
+The only exclusions are the following guest-only failures (both static and dynamic):
 
-- Deferred or unimplemented interfaces: `pthread_mutex_pi`, `pthread_robust`, `pthread-robust-detach`, `socket`, `ipc_msg`, `ipc_sem`, `ipc_shm`, `sem_open`, `sem_close-unmap`.
-- Still divergent: `sscanf_long`, `daemon-failure`, `malloc-oom`, `pthread_create-oom`, `rlimit-open-files`, `setenv-oom`. The OOM and file-limit tests report missing resource-limit syscalls; this is not evidence of a pool leak.
+| Cases | Deferred by |
+| --- | --- |
+| `pthread_mutex_pi`, `pthread_robust`, `pthread-robust-detach` | [§3 Futex and time](design.md#futex-and-time): priority inheritance and robust lists return `ENOSYS`. |
+| `socket` | [§8 Step 6](design.md#step-6-network-and-crypto): sockets. |
+| `ipc_msg`, `ipc_sem`, `ipc_shm` | [§8 After the goal](design.md#after-the-goal-not-ordered-here): SysV IPC waits until a goal program needs it. |
+| `sem_open`, `sem_close-unmap` | [§8 After the goal](design.md#after-the-goal-not-ordered-here): named semaphore mappings wait until a goal program needs them. |
 
-The 282 cases that wrote profiles total **12.65 s** sampled wall. Kernel mutex acquisition accounted for **1.04 s (8.3%)**. The sum of direct contended acquisitions was **67.00 s** across workers, 66.87 s in the two `raise-race` cases alone. Stop-to-resume summed **0.042 s** (12,448 stops), including **0.029 s** requesting and draining leases. The profiles exclude the two `pthread_robust` cases killed at the 8 s limit. There is no evidence here for splitting the kernel lock.
+Both variants of `sscanf_long`, `daemon-failure`, `malloc-oom`, `pthread_create-oom`, `rlimit-open-files` and `setenv-oom` now pass. `prlimit64`/`getrlimit`/`setrlimit` provide process limits, including `RLIMIT_NOFILE` descriptor allocation and `RLIMIT_DATA` growth checks. Reserving PID 1 for the virtual reaper fixes the live-parent check in `daemon-failure`.
 
-Evidence: `build/step5/libc-final/{native.tsv,guest.tsv,guest-profile.tsv}`, `build/step5/libc-final.log`, `build/step5/libc-native-build.log`. Rerun with `python3 scripts/check-step5-libc.py "$ALPINE_ARCHIVE" "$LIBC_TEST_BUILD" "$NEW_OUT"`.
+The 282 cases that wrote profiles total **13.09 s** sampled wall. Kernel mutex acquisition accounted for **1.07 s (8.2%)**. The sum of direct contended acquisitions was **88.53 s** across workers, 88.41 s in the two `raise-race` cases alone. Stop-to-resume summed **0.023 s** (10,444 stops), including **0.010 s** requesting and draining leases. The profiles exclude the two `pthread_robust` cases killed at the 8 s limit. No change to the lock.
+
+Evidence: `build/step5/libc-closeout/{native.tsv,guest.tsv,deferred.tsv,guest-profile.tsv}`, `build/step5/libc-closeout.log`, `build/step5/libc-native-build.log`. Rerun with `python3 scripts/check-step5-libc.py "$ALPINE_ARCHIVE" "$LIBC_TEST_BUILD" "$NEW_OUT"`.
 
 ## BusyBox profile: entry `ISB`
 
-All three sampled runs matched the pinned Alpine VM's 13 distinct failures. The sampler attributes wall time over active workers; these are not sums of CPU time. The Step 5 comparison used commit `17b8ffd`. The diagnostic differed from it only by removing the `ISB` in `xl_enter`; it was built from an archive outside the tracked tree and is not a valid production configuration.
+All four sampled runs matched the pinned Alpine VM's 13 distinct failures. The sampler attributes wall time over active workers; these are not sums of CPU time. The Step 5 comparison used commit `17b8ffd`. The diagnostic differed from it only by removing the `ISB` in `xl_enter`; it was built from an archive outside the tracked tree and is not a valid production configuration.
 
 | Run | Guest / native wall (s) | Ratio | In `xl_enter` (s) | Translation (s) | Translator mutex (s) | Kernel lock (s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Step 4 baseline (`6447bb9`) | 191.88 / 32.78 | 5.85× | 92.66 | 9.87 | — | 31.60 |
 | Step 5 shared arenas | 231.96 / 33.36 | 6.95× | 154.47 | 5.34 | 0.033 | 28.83 |
 | Step 5 diagnostic, entry `ISB` omitted | 164.55 / 32.75 | 5.02× | 88.92 | 5.55 | 0.027 | 30.37 |
+| Step 5 closeout, conditional entry `ISB` (`90f743e`) | 172.74 / 32.34 | **5.34×** | 89.93 | 5.69 | 0.025 | 34.46 |
 
-Omitting `ISB` reduced sampled time in `xl_enter` by 65.55 s and total guest wall by 67.41 s. This isolates the entry barrier as the main regression in this comparison; translator-lock wait is negligible, and kernel-lock time did not increase. It is one run per arm, not a variance estimate. No production fix: a branch into published code found in the table still needs the entry synchronization in §3. Raw TSVs: `build/step5/profile-step4/build/runs/run.7zCE6H`, `build/step5/profile-shared/build/runs/run.q9ohlG`, and `build/step5/profile-no-isb/build/runs/run.dWuGEO`.
+Omitting `ISB` in the diagnostic reduced sampled time in `xl_enter` by 65.55 s, isolating the entry barrier as the main regression. The production generation check restores `xl_enter` to within 1.01 s of that diagnostic. Total guest wall dropped 59.22 s versus the unconditional run; it is still 8.19 s above the diagnostic and does not meet the old 5× Step 4 budget. The closeout has other kernel changes and these are single runs, not a variance estimate. Closeout revocation totaled 0.026 s across 66 stops, of which 0.000009 s was drain. Translator-mutex acquisition stayed below 0.04 s throughout.
+
+Raw TSVs: `build/step5/profile-step4/build/runs/run.7zCE6H`, `build/step5/profile-shared/build/runs/run.q9ohlG`, `build/step5/profile-no-isb/build/runs/run.dWuGEO`, and `build/step5/busybox-conditional-isb/run.I3mzP1`.
 
 ## Deferred Android cases
 
