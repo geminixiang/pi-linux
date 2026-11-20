@@ -14,6 +14,19 @@ fn result(r: Result<Change, i32>) -> Call {
     match r { Ok(change) => Call::Io(Outcome::Return(0, change)), Err(e) => ret(neg(e)) }
 }
 
+pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
+    match nr {
+        CLONE => args[0] & !0xff != 0x4100, // vfork only attaches another CPU
+        // Guest-buffer writes can break COW or invalidate translated code,
+        // regardless of whether the syscall itself is a VM operation.
+        BRK | MMAP | MUNMAP | MPROTECT | MADVISE | MREMAP | EXECVE | WAIT4 | RT_SIGACTION | RT_SIGPROCMASK
+        | PIPE2 | SYS_READ | READV | PREAD64 | PPOLL | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT
+        | STATFS | FSTATFS | CLOCK_GETTIME | GETTIMEOFDAY | UNAME => true,
+        FCNTL => args[1] as u32 == F_GETLK,
+        _ => false,
+    }
+}
+
 impl Instance {
     pub(super) fn syscall(self: &Arc<Self>, k: &mut Kernel, pid: u32, task: &mut Task, nr: u64, a: [u64; 6]) -> Call {
         match nr {
@@ -296,8 +309,10 @@ impl Instance {
                         else { space.mm.protect_code(regs.fault_addr) };
                     match fix {
                         Ok(change) => {
-                            if space.flush(change, self.config.dual, self.regprof).is_ok() { return; }
-                            Event::simple(signal::SIGKILL)
+                            if space.flush(change, self.config.dual, self.regprof).is_err() {
+                                self.fail_locked(k, "failed to invalidate code after page fault".into());
+                            }
+                            return;
                         }
                         Err(e) => {
                             let _ = writeln!(k.log, "fault pc={:#x} addr={:#x} access={} errno={e}", regs.pc, regs.fault_addr, regs.fault_access);
@@ -319,8 +334,10 @@ impl Instance {
                 Event::fault(if event == xl::UNDEF { signal::SIGILL } else { signal::SIGTRAP }, 1, regs.pc)
             }
             xl::CACHE_FULL => {
-                if k.spaces[task.image.mm].flush(Change { flush_code: true, flush_tlb: false }, self.config.dual, self.regprof).is_ok() { return; }
-                Event::simple(signal::SIGKILL)
+                if k.spaces[task.image.mm].flush(Change { flush_code: true, flush_tlb: false }, self.config.dual, self.regprof).is_err() {
+                    self.fail_locked(k, "failed to reset a full code arena".into());
+                }
+                return;
             }
             xl::POLL => return,
             xl::GUARD_FAULT => {

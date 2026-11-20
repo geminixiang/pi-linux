@@ -96,6 +96,8 @@ struct Kernel {
     regprof: [u64; 32],
     caches: cache::Caches,
     spaces: space::Spaces,
+    revocations: u64,
+    revocation_elapsed: Duration,
 }
 
 pub(crate) struct Instance {
@@ -147,23 +149,34 @@ impl Instance {
         let clock = completion.as_ref().and_then(|c| c.cpu_ns.as_ref());
         let cpu_start = clock.and_then(|_| crate::host::thread_cpu_ns());
         let mut blocked = false;
-    let status = 'run: loop {
+        let status = 'run: loop {
+            let space_id = task.image.mm;
+            k = self.await_resume(k, space_id);
             if k.stopping { break i32::from(signal::SIGKILL); }
-            let Kernel { procs, spaces, .. } = &mut *k;
-            let signals = &mut procs.get_mut(&pid).unwrap().signals;
-            let space = &mut spaces[task.image.mm];
-            match signals.deliver(&mut space.mm, unsafe { &mut *cpu }, blocked) {
-                Delivery::Handler(change) => {
+            if k.procs[&pid].signals.ready() {
+                let revoked;
+                (k, revoked) = self.revoke(k, space_id, pid);
+                let Kernel { procs, spaces, .. } = &mut *k;
+                let space = &mut spaces[space_id];
+                let delivery = procs.get_mut(&pid).unwrap().signals.deliver(&mut space.mm, unsafe { &mut *cpu }, blocked);
+                if let Delivery::Handler(change) = delivery {
                     unsafe { xl::xl_clear_exclusive(cpu); }
-                    if space.flush(change, self.config.dual, self.regprof).is_err() { break i32::from(signal::SIGKILL); }
+                    if space.flush(change, self.config.dual, self.regprof).is_err() {
+                        self.fail_locked(&mut k, "failed to invalidate code on signal delivery".into());
+                    }
                 }
-                Delivery::Terminate(sig) => break i32::from(sig),
-                Delivery::Stop => if blocked { unsafe { (*cpu).pc -= 4; } },
-                Delivery::Idle => (),
+                self.resume(&mut k, space_id, pid, revoked);
+                match delivery {
+                    Delivery::Terminate(sig) => break i32::from(sig),
+                    Delivery::Stop if blocked => unsafe { (*cpu).pc -= 4; },
+                    _ => (),
+                }
             }
             blocked = false;
-            if signals.stopped() { k = self.wait_lock(k); continue; }
+            if k.stopping { break i32::from(signal::SIGKILL); }
+            if k.procs[&pid].signals.stopped() { k = self.wait_lock(k); continue; }
 
+            assert!(k.spaces[space_id].leases.take(pid));
             k.procs.get_mut(&pid).unwrap().running = Some(Lease(cpu));
             drop(k);
             let event = {
@@ -175,15 +188,27 @@ impl Instance {
             };
             k = self.lock();
             k.procs.get_mut(&pid).unwrap().running = None;
+            if k.spaces[space_id].leases.leave(pid) { self.wake.notify_all(); }
+            k = self.await_resume(k, space_id);
             if k.stopping { break i32::from(signal::SIGKILL); }
             if event == xl::SYSCALL {
                 let nr = unsafe { (*cpu).x[8] };
                 let args: [u64; 6] = unsafe { (&(*cpu).x)[..6].try_into().unwrap() };
                 loop {
+                    let revoked;
+                    k = self.await_resume(k, space_id);
+                    if k.stopping { break 'run i32::from(signal::SIGKILL); }
+                    (k, revoked) = if process::may_change_mm(nr, args) { self.revoke(k, space_id, pid) } else { (k, None) };
                     let outcome = {
                         let _phase = profile::scope(profile::SYSCALL + nr.min(512) as usize);
                         self.syscall(&mut k, pid, &mut task, nr, args)
                     };
+                    if let Call::Io(Outcome::Return(_, change)) = outcome {
+                        if k.spaces[space_id].flush(change, self.config.dual, self.regprof).is_err() {
+                            self.fail_locked(&mut k, "failed to invalidate code after syscall".into());
+                        }
+                    }
+                    self.resume(&mut k, space_id, pid, revoked);
                     if self.trace { trace(pid, nr, args, &outcome); }
                     match outcome {
                         Call::Io(Outcome::Until(at)) => {
@@ -207,11 +232,8 @@ impl Instance {
                                 if let Err(e) = result { unsafe { (*cpu).x[0] = neg(e) as u64; } break; }
                             }
                         }
-                        Call::Io(Outcome::Return(v, change)) => {
+                        Call::Io(Outcome::Return(v, _)) => {
                             unsafe { (*cpu).x[0] = v as u64; }
-                            if k.spaces[task.image.mm].flush(change, self.config.dual, self.regprof).is_err() {
-                                break 'run i32::from(signal::SIGKILL);
-                            }
                             if k.files.pipe_wake() || nr == abi::FLOCK || v >= 0 && matches!(nr, abi::CLOSE | abi::DUP3 | abi::FCNTL) {
                                 self.wake.notify_all();
                             }
@@ -245,8 +267,13 @@ impl Instance {
                 }
                 task.syscalls.deadline = None;
             } else {
+                let revoked;
+                (k, revoked) = if matches!(event, xl::FAULT | xl::CODE_WRITABLE | xl::CACHE_FULL) {
+                    self.revoke(k, space_id, pid)
+                } else { (k, None) };
                 let _phase = profile::scope(if matches!(event, xl::FAULT | xl::CODE_WRITABLE) { profile::FAULT } else { profile::OTHER });
                 self.translator_exit(&mut k, pid, &mut task, event);
+                self.resume(&mut k, space_id, pid, revoked);
             }
         };
         if let (Some(start), Some(clock)) = (cpu_start, clock) {

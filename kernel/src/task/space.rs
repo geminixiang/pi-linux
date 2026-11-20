@@ -1,5 +1,6 @@
 use super::*;
-use crate::mm::Mm;
+use crate::mm::{Mm, leases::Leases};
+use std::sync::MutexGuard;
 use std::ops::{Index, IndexMut};
 
 /// Stable across vfork and independent of the process and the arena.
@@ -10,6 +11,7 @@ pub(super) struct Space {
     pub mm: Mm,
     pub arena: cache::Arena,
     pub cpus: BTreeMap<u32, Arc<xl::State>>,
+    pub leases: Leases,
 }
 
 #[derive(Default)]
@@ -22,12 +24,13 @@ impl Spaces {
     pub fn insert(&mut self, mm: Mm, arena: cache::Arena) -> SpaceId {
         let id = SpaceId(self.next);
         self.next = self.next.checked_add(1).unwrap();
-        self.by_id.insert(id, Space { mm, arena, cpus: BTreeMap::new() });
+        self.by_id.insert(id, Space { mm, arena, cpus: BTreeMap::new(), leases: Leases::default() });
         id
     }
 
     pub fn remove_task(&mut self, id: SpaceId, tid: u32) {
         let space = &mut self[id];
+        space.leases.leave(tid);
         space.cpus.remove(&tid).unwrap();
         if space.cpus.is_empty() { self.by_id.remove(&id); }
     }
@@ -60,9 +63,9 @@ impl Space {
         assert!(self.cpus.insert(tid, task.state.clone()).is_none());
     }
 
-    // At this stage, vfork is the only way to share an mm, and its parent
-    // parks until the child leaves. All CPUs of this mm are out of xl_run.
     pub fn flush(&mut self, change: Change, dual: bool, profile: bool) -> Result<(), i32> {
+        if !change.flush_code && !change.flush_tlb { return Ok(()); }
+        assert!(self.leases.drained());
         if change.flush_code && Arc::strong_count(&self.arena) > 1 {
             let next = cache::fresh(dual, profile)?;
             for state in self.cpus.values() {
@@ -77,5 +80,35 @@ impl Space {
             if change.flush_code { unsafe { xl::xl_cache_flush(self.arena.as_ptr()); } }
         }
         Ok(())
+    }
+}
+
+impl Instance {
+    pub(super) fn await_resume<'a>(&self, mut k: MutexGuard<'a, Kernel>, id: SpaceId) -> MutexGuard<'a, Kernel> {
+        while !k.stopping && k.spaces[id].leases.stopped() { k = self.wait_lock(k); }
+        k
+    }
+
+    // Stop only when there can be a sibling. The fast path keeps the
+    // kernel lock, which also excludes all new leases until the operation ends.
+    pub(super) fn revoke<'a>(&self, mut k: MutexGuard<'a, Kernel>, id: SpaceId, tid: u32)
+        -> (MutexGuard<'a, Kernel>, Option<Instant>) {
+        if k.spaces[id].cpus.len() == 1 { return (k, None); }
+        let start = Instant::now();
+        let space = &mut k.spaces[id];
+        for runner in space.leases.stop(tid) {
+            unsafe { xl::xl_kick(space.cpus[&runner].cpu.as_ptr()); }
+        }
+        while !k.spaces[id].leases.drained() { k = self.wait_lock(k); }
+        (k, Some(start))
+    }
+
+    pub(super) fn resume(&self, k: &mut Kernel, id: SpaceId, tid: u32, start: Option<Instant>) {
+        if let Some(start) = start {
+            k.spaces[id].leases.resume(tid);
+            k.revocations += 1;
+            k.revocation_elapsed += start.elapsed();
+            self.wake.notify_all();
+        }
     }
 }
