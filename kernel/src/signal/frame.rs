@@ -25,7 +25,7 @@ pub(crate) fn map_trampoline(mm: &mut Mm) -> Result<(), i32> {
     mm.populate(TRAMPOLINE, code.as_flattened())
 }
 
-pub(crate) enum Delivery { Idle, Handler(Change), Terminate(u8), Stop }
+pub(crate) enum Delivery { Idle, Handler(Change), Terminate(u8), Stop, RetryStopped }
 
 fn put32(bytes: &mut [u8], off: usize, value: u32) { bytes[off..off+4].copy_from_slice(&value.to_le_bytes()); }
 fn word32(bytes: &[u8], off: usize) -> u32 { u32::from_le_bytes(bytes[off..off+4].try_into().unwrap()) }
@@ -63,22 +63,26 @@ fn frame(cpu: &xl::Cpu, event: Event, mask: u64, altstack: AltStack) -> [u8; FRA
 impl Signals {
     // `cpu` is the kernel's live translator state, held without a run lease.
     pub(crate) fn deliver(&mut self, actions: &mut Actions, mm: &mut Mm, cpu: &mut xl::Cpu, blocked: bool) -> Delivery {
-        let Some((event, disposition)) = self.take(actions) else { self.end_wait_mask(); return Delivery::Idle; };
+        let Some((index, event, disposition)) = self.next_action(actions) else { self.end_wait_mask(); return Delivery::Idle; };
+        let action = actions.get(event.signo);
+        let sp = if disposition == Disposition::Catch {
+            self.altstack.top(cpu.sp, action.flags & SA_ONSTACK != 0).checked_sub(FRAME_SIZE as u64).map(|s| s & !15)
+        } else { None };
+        // A stopped retry must see the same pending signal and unchanged
+        // regs/masks. Check the whole frame before committing anything.
+        if let Some(sp) = sp && mm.check_copy_out(sp, FRAME_SIZE).is_err() { return Delivery::RetryStopped; }
+        self.pending.remove(index);
         match disposition {
             Disposition::Ignore => unreachable!(),
             Disposition::Terminate => return Delivery::Terminate(event.signo),
             Disposition::Stop => { self.end_wait_mask(); self.stopped = true; return Delivery::Stop; }
             Disposition::Catch => (),
         }
-        let action = actions.get(event.signo);
+        let Some(sp) = sp else { return Delivery::Terminate(SIGSEGV); };
         if blocked {
             if action.flags & SA_RESTART != 0 { cpu.pc -= 4; }
             else { cpu.x[0] = (-i64::from(abi::EINTR)) as u64; }
         }
-        let top = self.altstack.top(cpu.sp, action.flags & SA_ONSTACK != 0);
-        let Some(sp) = top.checked_sub(FRAME_SIZE as u64).map(|s| s & !15) else {
-            return Delivery::Terminate(SIGSEGV);
-        };
         let saved_mask = self.wait_saved_mask.take().unwrap_or(self.mask);
         let bytes = frame(cpu, event, saved_mask, self.altstack);
         let change = match mm.copy_out(sp, &bytes) {

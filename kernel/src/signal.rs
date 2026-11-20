@@ -228,11 +228,12 @@ impl Signals {
         }).min_by_key(|&(_, event)| (!event.synchronous(), event.signo)).map(|(i, _)| i)
     }
 
-    fn take(&mut self, actions: &Actions) -> Option<(Event, Disposition)> {
+    fn next_action(&mut self, actions: &Actions) -> Option<(usize, Event, Disposition)> {
         while let Some(i) = self.next_index() {
-            let event = self.pending.remove(i).unwrap();
+            let event = self.pending[i];
             let disposition = self.disposition(actions, event);
-            if disposition != Disposition::Ignore { return Some((event, disposition)); }
+            if disposition != Disposition::Ignore { return Some((i, event, disposition)); }
+            self.pending.remove(i);
         }
         None
     }

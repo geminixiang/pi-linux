@@ -29,7 +29,8 @@ fn child_signal_is_masked_coalesced_and_not_inherited_pending() {
     assert!(child.pending.is_empty());
     s.procmask(&mut mm, [1, a, 0, 8, 0, 0]).unwrap();
     assert!(s.ready(&actions));
-    let (event, disposition) = s.take(&actions).unwrap();
+    let (index, event, disposition) = s.next_action(&actions).unwrap();
+    s.pending.remove(index);
     assert!(disposition == Disposition::Catch);
     assert!(matches!(event.data, Data::Child { pid: 123, status: 4 }));
     assert!(!s.ready(&actions));
@@ -51,7 +52,7 @@ fn exec_resets_caught_dispositions_and_keeps_ignores_and_mask() {
     assert_eq!(s.pending.len(), 1);
     s.post(&actions, Event::fault(SIGSEGV, 1, 0x1234));
     assert!(s.ready(&actions));
-    assert!(matches!(s.take(&actions), Some((_, Disposition::Terminate))));
+    assert!(matches!(s.next_action(&actions), Some((_, _, Disposition::Terminate))));
 }
 
 #[cfg(feature = "xlat")]
@@ -76,7 +77,19 @@ fn aarch64_frame_round_trip_restores_guest_edits_and_syscall_restart_pc() {
     mm.copy_out(a, &alt).unwrap();
     s.sigaltstack(&mut mm, cpu.sp, a, 0).unwrap();
     s.post(&actions, Event::child(20, 7 << 8));
-    assert!(matches!(s.deliver(&mut actions, &mut mm, cpu, true), Delivery::Handler(_)));
+    // The signal frame spans the present altstack page and an absent page.
+    // A direct attempt must not consume the pending signal or adjust the
+    // syscall PC until it knows both pages can be written without revocation.
+    mm.set_try_copy_out(true);
+    let _ = s.deliver(&mut actions, &mut mm, cpu, true);
+    mm.set_try_copy_out(false);
+    assert!(s.ready(&actions));
+    assert_eq!((cpu.pc, cpu.x[0], cpu.sp, s.mask), (0x104, 314, a + 4 * PAGE, 0));
+    mm.fault(a + PAGE, crate::mm::WRITE).unwrap();
+    mm.set_try_copy_out(true);
+    assert!(matches!(s.deliver(&mut actions, &mut mm, cpu, true), Delivery::Handler(change)
+        if !change.flush_code && !change.flush_tlb));
+    mm.set_try_copy_out(false);
     assert_eq!((cpu.pc, cpu.x[0], cpu.x[1], cpu.x[2]), (0x300, 17, cpu.sp, cpu.sp + 128));
     assert!((a..a + 2 * PAGE).contains(&cpu.sp));
     let mut info = [0; 32];

@@ -199,14 +199,22 @@ impl Instance {
             if let Some(status) = k.exit_status(tgid, pid) { break status; }
             k.take_process_signals(tgid, pid);
             if k.signal_ready(pid) {
-                let revoked;
-                (k, revoked) = self.revoke(k, space_id, pid, profile::stops::Cause::Signal);
-                let Kernel { procs, threads, spaces, .. } = &mut *k;
-                let space = &mut spaces[space_id];
-                let delivery = threads.get_mut(&pid).unwrap().signals.deliver(&mut procs.get_mut(&tgid).unwrap().actions, &mut space.mm, unsafe { &mut *cpu }, blocked);
+                let mut revoked = None;
+                let mut direct = k.spaces[space_id].cpus.len() > 1;
+                let delivery = loop {
+                    let Kernel { procs, threads, spaces, .. } = &mut *k;
+                    let mm = &mut spaces[space_id].mm;
+                    mm.set_try_copy_out(direct);
+                    let delivery = threads.get_mut(&pid).unwrap().signals.deliver(&mut procs.get_mut(&tgid).unwrap().actions, mm, unsafe { &mut *cpu }, blocked);
+                    mm.set_try_copy_out(false);
+                    if !matches!(delivery, Delivery::RetryStopped) { break delivery; }
+                    debug_assert!(direct);
+                    direct = false;
+                    (k, revoked) = self.revoke(k, space_id, pid, profile::stops::Cause::Signal);
+                };
                 if let Delivery::Handler(change) = delivery {
                     unsafe { xl::xl_clear_exclusive(cpu); }
-                    if space.flush(change, self.config.dual, self.regprof).is_err() {
+                    if k.spaces[space_id].flush(change, self.config.dual, self.regprof).is_err() {
                         self.fail_locked(&mut k, "failed to invalidate code on signal delivery".into());
                     }
                 }
