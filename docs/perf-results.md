@@ -1,0 +1,116 @@
+# Mac performance: npm, Go, Cargo and short commands
+
+## Proposal — design first, no cache implemented
+
+**Keep npm's file-backed translations across unrelated JIT writes.** In the baseline, 4.82M file-backed block emissions repeated byte-identical code in the **same process**. They took 89% of measured emission time: about **3.94 s of 8.76 s** on the separate wall profile if none of that work had to recur. This is a ceiling, not a speedup. Retiring obsolete CODE marks after a full flush helps, but most repeats remain. The next design should index blocks and incoming edges by guest page. Under the existing mm stop, retire the affected blocks and their indirect entries, restore incoming direct `B` words to their stubs, and leave unaffected blocks published. Keep the conservative fork-shared-arena detach until page ownership is specified. Bound unreclaimed code; the existing full flush remains the fallback. Gate it on a two-thread write/remap test that proves old instructions are never run **and** an unaffected hot block is not retranslated.
+
+**Prototype per-file reuse for Go, not as the npm fix.** Cold `go build` retranslated 169,086 distinct file offsets in multiple processes; the counted emission spent 98.2% of its time on file/offset/bytes keys in processes after the first. The zero-cost ceiling on **translation alone** is **3.40 s of 39.48 s (8.6%)** for Go and **0.265 s of 2.18 s (12.2%)** for Cargo. npm and the three one-shot CLIs have zero within-run cross-process reuse in these samples. A preseeded cache could affect subsequent invocations; that is not measured here.
+
+Start with bounded in-memory block templates on cold misses, attached to the actual executable VMA. Key by file identity, offset, exact source bytes (or a strong digest), translator ABI/options and relevant host ISA features. Relocate guest-PC constants for the actual mapping, rebuild links in the destination arena and use the existing CODE validation, RW/RX views, synchronization and publication order. Don't accept persisted host code from guest-writable storage. Prove net savings after validation, relocation and publication before designing a durable host-only format; wrong-version, same-size changed bytes, changed mapping address and fork/write/remap must all miss or invalidate safely. [FEX-Emu and Box64 references](references.md#performance-follow-up-per-file-translation-reuse) explain the mapping, relocation and compatibility checks; no code was copied.
+
+## Measurement
+
+Apple M4 / macOS 27.0.1. The [Step 8 inputs](step8-results.md#reference-and-inputs) are Alpine 3.24.4/aarch64, Go 1.26.11, Node 24.22.3/npm 11.12.1, Rust/Cargo 1.96.1 and static jq 1.8.1. The Mac runner uses 4 guest CPUs and a 312 MiB pool, except cold Go at **889 MiB**. Go and Cargo use the existing cold build **and run** checks; npm clears npm's cache and uses the live registry. The short checks invoke the ELFs directly. No phone or Android emulator ran.
+
+Two separate Mac runs per row: one with `PL_WALL_PROFILE`, one with `PL_XLAT_PROFILE`. All exited zero. The second changes the emitted indirect lookup code to count probes and records a row per block publication. Neither run is a quiet speed benchmark. The existing `elegant_meitner` libc-test container was active in the Alpine VM during profiling. It was still using about 70% of one CPU after the final profile; it was not paused. **No new quiet Mac/VM ratios were collected.** The prior [Step 8 ratios](step8-results.md#writable-tmpfs-and-node-rerun) also disclose overlap.
+
+### Baseline wall allocation (seconds)
+
+| Exclusive sampler bucket | npm install | Go build | Cargo build | go version | jq | node -e |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sampled wall | 8.758 | 39.482 | 2.178 | .082 | .433 | .299 |
+| Generated code + assembly entry/exit | 1.641 | 22.483 | .402 | .010 | .005 | .085 |
+| Dispatcher C | .095 | 1.472 | .021 | .001 | — | .006 |
+| Translation | 4.420 | 3.462 | .603 | .009 | .003 | .105 |
+| Translator mutex | 1.704 | 3.060 | .032 | .001 | — | .011 |
+| Kernel lock | .106 | 6.511 | .077 | .002 | — | .002 |
+| Syscall service (inc. nested StoreFs I/O) | .340 | 1.077 | .302 | .006 | — | .026 |
+| Fault: anon / file / COW / other | .001 / .089 / — / .030 | .090 / .034 / .011 / .021 | — / .613 / — / .005 | — / .004 / — / — | — / — / — / — | — / .009 / — / — |
+| Lease drain, sampled | .011 | .198 | .005 | — | — | — |
+| Store I/O outside syscall service | .025 | .041 | .047 | .039 | .415 | .029 |
+| Other kernel / no active worker | .077 / .220 | 1.020 / .003 | .070 / — | .010 / — | .010 / — | .026 / — |
+| C ABI open / command / close (ms, same profile) | 16 / 8724 / 35 | 19 / 39427 / 65 | 10 / 2120 / 63 | 23 / 35 / 48 | 9 / 9 / 426 | 17 / 262 / 38 |
+
+Each ~1 ms tick is divided among active workers, not added once per worker. Parked workers do not vote except the stopper while it drains. A dash means no samples (not zero cost). The sampler starts inside `pl_open`; do not add runner phases to its buckets. The generated-code row includes inline indirect/TLB checks and `xl_enter`/`xl_leave` register traffic, not just guest instructions. The C dispatcher row covers both direct and indirect fallback; it does **not** time the inline cache independently. Syscall service excludes sleeping between handler retries; it includes nested StoreFs work and, for `execve`, the initial loader in `pl_spawn`.
+
+Largest sampled syscall handlers in each profile (milliseconds; complete per-number rows in raw `.wall` or the `syscalls` summary):
+
+| Workload | Syscall service, largest first |
+| --- | --- |
+| npm install | `read` 87, `epoll_pwait` 81, `fcntl` 40, `newfstatat` 30, `pread64` 27, `execve` 26 |
+| Go build | `read` 227, `write` 206, `clock_gettime` 169, `execve` 109, `nanosleep` 96, `futex` 61 |
+| Cargo build | `read` 136, `readv` 92, `writev` 26, `execve` 16, `clock_gettime` 10 |
+| go version | `execve` 6 |
+| jq | no syscall samples at this resolution |
+| node -e | `execve` 21, `munmap` 1.5, `mmap` 1.5, `rt_sigaction` 1.5 |
+
+### Baseline event counts
+
+| Workload | Published blocks | File blocks / distinct file offsets | Offsets in >1 PID / excess first emissions in new PIDs | Indirect miss / probes | Primary block-table miss / lookups |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| npm install | 5,389,401 | 5,053,566 / 234,471 | 0 / 0 | 8.86M / 47.75M (18.6%) | 5.40M / 13.18M (41.0%) |
+| Go build | 13,426,018 | 13,423,231 / 264,042 | 169,086 / 12,877,893 | 303.94M / 2930.54M (10.4%) | 13.84M / 321.37M (4.3%) |
+| Cargo build | 501,577 | 501,402 / 295,886 | 44,011 / 172,782 | 1.56M / 22.60M (6.9%) | 520k / 2.01M (25.9%) |
+| go version | 14,879 | 14,875 / 14,875 | 0 / 0 | 8,332 / 54,684 (15.2%) | 15,326 / 21,442 (71.5%) |
+| jq | 5,083 | 5,083 / 5,083 | 0 / 0 | 10,073 / 145,849 (6.9%) | 5,191 / 13,673 (38.0%) |
+| node -e | 105,373 | 105,091 / 77,151 | 0 / 0 | 331k / 3.39M (9.8%) | 107k / 421k (25.5%) |
+
+PID means process, not task or arena. Attribution uses mapped file identity (device, inode, size, mtime, ctime, revision) and VMA file offset while the worker still holds its lease. The analyzer also groups by a fingerprint of the consumed guest bytes; all multi-PID offset counts above agree with the corresponding byte-key counts. The Go compiler alone accounts for 151,692 of Go's multi-PID offsets; Alpine's LLVM library accounts for 32,188 of Cargo's. Anonymous JIT code and ELF tails copied into anonymous pages are not attributed to a file. Also excluded: hits in a fork-shared arena or the existing whole-image cache; those are not emissions. Block-table misses may succeed on recheck, fault or find a full arena instead of emitting; direct fallback exits are a separate counter (Go 10.39M, npm 4.24M, Cargo 328k).
+
+| Workload | Guest fault work: anon / file / COW | Stops / stops with runner | Summed elapsed / drain (ms) | Largest drain causes (stop count; drain ms) |
+| --- | ---: | ---: | ---: | --- |
+| npm install | 28,471 / 8,452 / 411 | 9,120 / 1,841 | 60.5 / 26.5 | `munmap` 5,925; 19.7. Write fault 291; 2.9. CODE prepare 667; 2.5. |
+| Go build | 1,084,217 / 582,476 / 130,918 | 17,653 / 10,726 | 1823 / 1225 | Signal 10,836; 1061. `mmap` 1,156; 58. `clone` 900; 49. |
+| Cargo build | 14,224 / 61,707 / 7,710 | 2,016 / 287 | 10 / 4.5 | `madvise` 1,081; 2.3. `munmap` 206; 1.1. `mprotect` 29; 0.4. |
+| go version | 305 / 1,310 / 342 | 10 / 5 | .186 / .092 | `clone` 3; .068. Signal 3; .024. |
+| jq | 172 / 176 / 6 | 0 / 0 | 0 / 0 | None. |
+| node -e | 3,879 / 5,171 / 401 | 3,139 / 62 | 2.53 / .73 | `munmap` 1,029; .61. `mremap` 2,048; .038. |
+
+Fault counts are from translator exits, not faults serviced on behalf of a syscall. A file fault followed by a copy can count once in each kind; permission-only upgrades, CODE prepare and fault handling overhead fall in `fault_other`. The stop sums include time overlapping other address spaces; only the sampled drain belongs in the wall allocation. Kernel lock contention sums are overlapping too (Go 48.92 task-seconds, versus 6.51 sampled wall seconds).
+
+## What to try, in order
+
+- **npm:** arena invalidation/re-emission first (50% translation, 19% translator mutex). The code-write stops themselves drained just milliseconds. Don't spend the budget reducing stop handshakes for this workload.
+- **Go:** generated execution and boundary traffic are the largest bucket (57%); the kernel lock is next (16%). One block-table miss per 23 dispatcher probes, and 304M indirect-cache misses, make a cheaper indirect hit-on-fallback path more promising than additional direct links alone. The latter can only address a small fraction of the observed exits. Keep the single-lock/lease rules; profile its hot callers before proposing any split. Cross-process translation reuse is smaller but directly attributable (8.6% translation-only ceiling) and could also reduce mutex pressure; don't add that pressure to the ceiling.
+- **Cargo:** file faults (28%), then translation (28%). Compare resident snapshot hits vs real page fills before selecting batching/readahead; the counts include both. Per-file reuse removes at most the measured cross-process fraction, not all translation.
+- **Short starts:** fix store startup/close first where it dominates (`jq`, `go version`). For Node, translation accounts for 35% and generated execution for 28%; cold one-shot per-file reuse within the same command has nothing to hit. Avoid extrapolating a single sub-10 ms runner phase or one slow checkpoint to a quiet ratio.
+
+## Small changes and checks
+
+**Retire obsolete CODE marks when the mm flushes or detaches its entire arena.** This uses the same stopped path and leaves frame identity and guest permissions unchanged. The failing Rust test observes stale protection after a detach; with the fix the detached mm no longer needs code invalidation for that write, while a sibling's bound arena and marks survive. The test also exercises in-place flush. Separate npm profiles: CODE-write exits **281 → 229**, byte-identical same-process file repeats **4,819,095 → 4,352,824**, sampled translation **4.420 → 4.160 s**. A repeat using frozen dylibs also saw fewer CODE writes (**252 → 208**) and less sampled translation (**4.361 → 3.972 s**). The Node `-e` control still reported two CODE writes and printed `6`. The full flush still scans resident PTEs and the remaining repeats still need a separate design.
+
+**Don't rewrite an unchanged StoreFs resolver file at open.** Return without a write only for the regular StoreFs file with identical bytes; keep the previous update/error behavior for other cases. The failing test appended 242 bytes to an already-clean journal. With the fix the journal remains empty and the marker stays present. A same-length change still persists across close and reopen.
+
+Five serial, alternating, frozen **profiled** pairs per short command. Every run exited zero and A/B stdout matched. These are diagnostics, not quiet speed claims. The close phase is the most consistent change; the command phase medians do not necessarily sum to the total median.
+
+| Case | Runner total, before → after (ms, median [range]) | Close phase, before → after (ms, median) |
+| --- | --- | ---: |
+| go version | 96.4 [78.7–132.7] → 44.3 [41.9–46.3] | 42.6 → 1.2 |
+| jq | 53.7 [46.2–65.3] → 13.4 [12.8–13.6] | 35.6 → 0.4 |
+| node -e | 287.7 [271.0–315.6] → 238.7 [235.8–270.0] | 33.0 → 2.2 |
+
+`make check` passed for each change, including the Mac native-instruction oracle, 58 Rust tests on the final code, C ABI/guest fixtures and the Android cross-build. Nothing ran on Android.
+
+## Reproduce
+
+Use the Mac stores and VM roots from [Step 8](step8-results.md#how-to-rerun). Work on clones of the guest stores. Freeze the runner alongside its dylib; a copy of the runner alone still loads Cargo's absolute install name. No emulator/phone and no other benchmark running during quiet samples. The driver checks for emulators and resets build artifacts outside the measured command; verify the statuses and compare output before comparing times. Direct CLI mode deliberately skips the Step 8 shell wrapper.
+
+```sh
+scratch=$(mktemp -d "$PWD/build/perf.XXXXXX")
+for lang in node go rust bare; do cp -cR "build/step8/$lang-full" "$scratch/$lang-full"; done
+bash scripts/perf-freeze-runner.sh "$scratch/runner"
+export STEP8_RUNNER="$scratch/runner/run" STEP8_DIRECT_SHORT=1
+run() {
+  local mode=$1
+  STEP8_MODE=$mode STEP8_RESULTS="$scratch/$mode" bash scripts/step8-pairs.sh "$scratch" npm-install cargo-build go-version jq node
+  STEP8_MODE=$mode STEP8_RESULTS="$scratch/$mode" STEP8_MIB=889 bash scripts/step8-pairs.sh "$scratch" go-build
+}
+export STEP8_REPS=1 STEP8_MAC_ONLY=1 PL_MEMORY_PROFILE_SUMMARY=1
+run profile && run counts
+python3 scripts/perf-profile.py "$scratch/profile/go-build.1.wall" "$scratch/counts/go-build.1.counts"
+# Separate quiet paired series, once the host and VM are idle:
+unset STEP8_MAC_ONLY PL_MEMORY_PROFILE_SUMMARY
+STEP8_REPS=3 run quiet
+```
+
+Local raw evidence: `build/perf/baseline/{profile,counts,frozen-npm}` and the six JSON summaries; `build/perf/retire-code/`, `build/perf/resolver/frozen-ab/` and `build/perf/{clear-code-red,dns-red}.log`. The count traces for builds can be over 1 GiB uncompressed. `perf-profile.py` accepts gzip and emits per-file totals, each sampled syscall, and every stop cause. It scales the share of timed emission in later PIDs by the **separate** emission wall bucket, not by the counted run's latency.
