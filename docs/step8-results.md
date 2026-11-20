@@ -1,0 +1,124 @@
+# Step 8 — Mac development-tool probe
+
+**Decision needed: should we design read-only file-backed `MAP_SHARED` for v1?** Go imports compiler archives through it, and Alpine Node's ICU uses it for its locale data; without ICU collation `npm install` cannot start Arborist. Go telemetry also asks for writable shared mappings, but falls back. The alternative is external Go builds and preinstalled JS dependencies. Coherent shared file mappings are outside this probe; do not silently treat `MAP_SHARED` as `MAP_PRIVATE`.
+
+**Decision needed only if official GNU binaries are required:** should we add a glibc guest root, or stick to Alpine packages and musl/static releases? The two tested GNU releases do not start on native Alpine even with `gcompat`. Adding emulated syscalls cannot supply their missing user-space symbols.
+
+## Reference and inputs
+
+Measured on Apple M4 / Darwin 27.0.0, 16 KiB host pages, 4 KiB pi-linux guest pages. The reference is the aarch64 Linux `6.8.0-117-generic` VM on the same Mac, pinned Docker Alpine image `alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf` and an Alpine 3.24.4 minirootfs (SHA-256 `4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de`). The Mac side runs the production translator over writable StoreFs, with 4 guest CPUs and a 312 MiB pool. The VM container is limited to 4 CPUs during the probe; this is not a phone benchmark. The Rust 889 MiB run is a Mac cap comparison, not a run on the S24.
+
+All three offline `apk add` commands passed on both sides from the same signed indexes and package bytes. The roots already had `gcompat` 1.1.0-r4 and Alpine's GCC/C++ runtime libraries for the GNU comparison. Installed packages were `nodejs` 24.22.3-r0 / `npm` 11.12.1-r0 (81.2 MiB, 35 packages total); `go` 1.26.11-r0 (347.6 MiB, 34); `rust` / `cargo` 1.96.1-r0 (551.4 MiB, 49). These sizes are disk, not pool use. One early Node install had missing APKs in the staging tar; it is not a guest incompatibility and is excluded from the comparison.
+
+| Artifact | SHA-256 of the downloaded bytes |
+| --- | --- |
+| [gh 2.83.2, linux arm64](https://github.com/cli/cli/releases/download/v2.83.2/gh_2.83.2_linux_arm64.tar.gz) | `b1a0c0a0fcf18524e36996caddc92a062355ed014defc836203fe20fba75a38e` |
+| [ripgrep 15.2.0, aarch64 musl](https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-unknown-linux-musl.tar.gz) | `800b1e7206afe799dfb5a6901f23147cfaabe0e52210538100f61e86e1740915` |
+| [uv 0.9.16, aarch64 musl](https://github.com/astral-sh/uv/releases/download/0.9.16/uv-aarch64-unknown-linux-musl.tar.gz) | `cb6730e083f17b38aea88c2bdfc3d4c834a832444087d30d7914bd460ae15b79` |
+| [uv 0.9.16, aarch64 GNU](https://github.com/astral-sh/uv/releases/download/0.9.16/uv-aarch64-unknown-linux-gnu.tar.gz) | `a8e9e3f7e621e212d9663ea28827bd8fb9ec11c453ae88d520b48e969e9ff5db` |
+| [jq 1.8.1, linux arm64](https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-arm64) | `6bc62f25981328edd3cfcfe6fe51b073f2d7e7710d7ef7fcdac28d4e384fc3d4` |
+| [Node.js v24.11.1, linux arm64](https://nodejs.org/download/release/v24.11.1/node-v24.11.1-linux-arm64.tar.xz) | `6b0863fb9f627bf4a6c5948dce1de4398174a2e05dbe717503d828e211ca01f0` |
+
+Both sides ran identical extracted binaries. `gh`, `rg`, musl `uv`, and this `jq` ELF are static. The GNU `uv` and upstream Node ELFs request `/lib/ld-linux-aarch64.so.1`. A separate curl check downloaded the official `jq` URL inside both Alpine roots, checked its SHA-256 with BusyBox, and ran it; both printed `jq.download: OK` and `42`.
+
+## First failures and what changed
+
+| Check | First blocker (reached after successful setup) | Fix or disposition |
+| --- | --- | --- |
+| Alpine `node -e` | `SIGILL` on scalar `FCVTZS s` (`0x5ea1b800`), then `mmap(PROT_NONE, MAP_ANON\|MAP_PRIVATE\|MAP_NORESERVE)` returned `EINVAL` at the Oilpan GC table reservation, not pool OOM | Decode the scalar conversion and shift; accept `MAP_NORESERVE`, since guest reservations do not allocate frames until touched. `node -e` prints `6` on both sides. |
+| V8 optimize/deoptimize | Missing vector comparisons and `ORN`; some optimizers also hit `sched_getparam` (`ENOSYS`) via `pthread_getschedparam` | SIMD leaves and read-only default scheduling queries. `--trace-opt --trace-deopt` on both sides shows two TurboFan compilations of `sum`, with an eager `wrong map` deopt between them. |
+| `npm install` | Same startup blockers, then `uv_set_process_title` gave musl `memset` an end 16 bytes **before** its buffer start. The current blocker after fixing argv and the SIMD misses is `new Intl.Collator('en')`: ICU's `mmap(PROT_READ, MAP_SHARED)` of `/usr/share/icu/78.1/icudt78l.dat` (3,021,952 bytes) succeeds natively and returns `EINVAL` on the Mac. | Place argv/env strings in ascending address order, as Linux does. After that fix and decoder fixes, npm reaches ICU and reports `RangeError: Internal error. Icu error.` Do not replace the collation behavior or bypass the npm workload. |
+| `npm test` | No packages after the failed install. | Stage the VM-installed `node_modules` and lockfile on both sides and test independently. A pass is not npm install parity. |
+| Go build/test | `MAP_SHARED` writable telemetry mapping returns `EINVAL` and falls back; the first fatal divergence is read-only `MAP_SHARED` of an import archive, followed by `could not import internal/goarch (invalid argument)`. | No merged workaround. VM-built program and test executable pass under pi-linux; that does not count as `go build` or `go test` parity. |
+| Go module download | All three quiet cold Mac tries report `net/http: TLS handshake timeout` at `proxy.golang.org`; all three VM tries pass. An earlier Mac attempt hit the harness deadline. | A traced retry returned `200` for the module and checksum tiles, including the ZIP. No TLS root cause was isolated; the traced success does not establish cold parity. |
+| Rust / Cargo | `cargo new` first hits `CMGT` (`0x0e243400`). `cargo build`/`test` next hit `socketpair(AF_UNIX, SOCK_SEQPACKET\|SOCK_CLOEXEC)` → `ESOCKTNOSUPPORT` before executing rustc. | Add packet boundaries and connected EOF to the existing unnamed pair implementation; no named Unix sockets or ancillary fd passing. After several baseline SIMD leaves for cargo, LLVM and the test executable, build prints `rust: 42`, test passes `adds_inputs`, and the `itoa` 1.0.15 build prints `itoa: 42`. |
+| `gh` | `UADDLV` (`0x2e303800`), then `MRS ID_AA64ISAR0_EL1` | After `UADDLV`, the missing `/proc/self/auxv` made Go's CPU fallback assume the claimed Linux version emulated ID registers. Expose the saved guest exec auxv; no new hardware capabilities. `gh --version` matches. |
+| `rg` | `CMLT #0` (`0x0e20a920`), then `CMGE #0` and `ADDV h` | Decoder leaves. Same matching line (`1:alpha 42`). |
+| musl `uv` | `CMLT #0` (`0x0e20a800`), then `UMINV` and immediate `ORR` | Decoder leaves. `uv --version` matches. |
+| `jq` | `UMAXP` (`0x6e22a445`) then `UMINP`; `set_robust_list` and `rseq` fallbacks were nonfatal | Decoder leaves. Same result (`42`). |
+| GNU `uv` / upstream Node, bare Alpine | Missing ELF interpreter; BusyBox prints `not found` even though the files are present | Same failure on VM and Mac. |
+| GNU `uv` / upstream Node, with `gcompat` **and** libgcc/libstdc++ | `__res_init` (uv), `fcntl64` (Node) unresolved | Same first missing symbols on VM and Mac. With `gcompat` alone the shared GCC/C++ runtime libraries are also missing. Do not patch the binaries or claim general GNU compatibility. |
+
+### Go threads and memory
+
+Run the same VM-built test ELF on both sides: `TestLoopback` passes (goroutine, channel and TCP HTTP); `TestAsyncPreemption` passes with `GOMAXPROCS=1`, a call-free loop, and a waiting goroutine. The separate native and Mac traces each have five `clone` calls and respectively four and three `tgkill(...SIGURG...)` calls in that sample. Counts vary with scheduling. The Mac trace accepts two 512 MiB `PROT_NONE` reservations, and declines to place the heap at out-of-range hints such as `0x1e9600000000`: the addresses returned are in the guest's 39-bit range, and the runtime falls back. A reservation is not a committed frame and the 312 MiB cap did not block startup. See [references.md](references.md#step-8-guest-jits-and-go-preemption) for the FEX and Box64 comparison.
+
+### Rust memory limits
+
+Cold-target profile runs with pool audit enabled succeeded at both caps, including clearing the crate registry cache and downloading `itoa` again. Pool peaks (312 MiB cap / 889 MiB cap): build **120.41 / 120.35 MiB**, test **131.61 / 131.63 MiB**, and crate build **133.54 / 133.58 MiB**. The peak is under half of the emulator budget and about 15% of the S24 budget. This does not size a large Rust workspace or include translator arenas in the pool.
+
+## Timing and profiles
+
+Wall times below are medians of **three paired runs on the quiet Mac**. The driver ran the VM and Mac commands serially, checked `adb devices` before, between, and after them, and resumed after two emulator appearances. In-progress pairs at those interruptions were discarded. Mac wall time includes C ABI open, command and close/checkpoint; VM time includes `chroot` and the command, not Docker RPC. Cache reset and staging are outside the timed commands. Network cases use live endpoints and include download time. No speed ratio is shown for a failing check. The VM has no pi-linux pool, translated code or lease stops.
+
+| Check | Exit VM / Mac | Wall VM / Mac (s) | Mac ÷ VM | Mac pool / code MiB | Mac mm / CODE stops |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `apk add nodejs npm` | 0 / 0 | 0.420 / 2.177 | 5.19× | 50.54 / 6.83 | 1 / 0 |
+| `node -e` | 0 / 0 | 0.046 / 0.518 | 11.32× | 29.24 / 19.06 | 5,269 / 7 |
+| V8 optimize/deoptimize | 0 / 0 | 0.029 / 0.507 | 17.45× | 34.21 / 19.21 | 5,691 / 16 |
+| `npm install` | 0 / 1 | 0.441 / 5.513 | — | 54.88 / 22.97 | 30,202 / 435 |
+| `npm test` (staged deps) | 0 / 0 | 0.168 / 16.280 | 96.79× | 69.27 / 28.27 | 1,025,108 / 463 |
+| `apk add go` | 0 / 0 | 1.303 / 6.182 | 4.74× | 49.96 / 3.83 | 0 / 0 |
+| `go version` | 0 / 0 | 0.0052 / 0.559 | 106.99× | 8.08 / 4.66 | 235 / 0 |
+| `go build` + run | 0 / 1 | 4.394 / 10.465 | — | 88.09 / 77.79 | 528,918 / 0 |
+| `go test` | 0 / 1 | 5.267 / 10.703 | — | 106.54 / 81.63 | 615,925 / 0 |
+| `go mod download` | 0 / 1 | 0.291 / 15.899 | — | 14.05 / 10.79 | 767 / 0 |
+| VM-built Go HTTP program | 0 / 0 | 0.0039 / 0.063 | 16.08× | 4.58 / 4.11 | 421 / 0 |
+| VM-built Go tests | 0 / 0 | 0.038 / 0.129 | 3.43× | 5.42 / 4.80 | 555 / 0 |
+| `apk add rust cargo` | 0 / 0 | 1.783 / 5.602 | 3.14× | 49.32 / 3.83 | 0 / 0 |
+| Rust and Cargo versions | 0 / 0 | 0.030 / 0.258 | 8.60× | 40.08 / 21.52 | 42 / 0 |
+| `cargo new` | 0 / 0 | 0.011 / 0.182 | 16.37× | 13.00 / 7.90 | 10 / 0 |
+| `cargo build` + run | 0 / 0 | 0.160 / 2.873 | 17.95× | 120.36 / 47.80 | 88,281 / 0 |
+| `cargo test` | 0 / 0 | 0.183 / 4.242 | 23.20× | 131.71 / 46.79 | 165,007 / 0 |
+| Cold `itoa` build + run | 0 / 0 | 0.904 / 4.622 | 5.12× | 133.42 / 57.18 | 135,604 / 0 |
+| `gh --version` | 0 / 0 | 0.034 / 0.261 | 7.61× | 31.48 / 20.30 | 2,388 / 0 |
+| `rg` musl search | 0 / 0 | 0.0013 / 0.031 | 23.26× | 2.43 / 2.91 | 0 / 0 |
+| `uv --version` (musl) | 0 / 0 | 0.0039 / 0.077 | 19.70× | 5.23 / 13.48 | 0 / 0 |
+| `jq` filter | 0 / 0 | 0.0015 / 0.129 | 85.94× | 1.84 / 1.60 | 0 / 0 |
+| HTTPS download + hash + jq | 0 / 0 | 0.789 / 0.949 | 1.20× | 7.16 / 9.74 | 0 / 0 |
+| GNU uv (bare Alpine) | 127 / 127 | 0.0017 / 0.053 | — | 0.56 / 0.50 | 0 / 0 |
+| GNU uv (gcompat) | 127 / 127 | 0.0035 / 0.146 | — | 4.58 / 0.74 | 0 / 0 |
+| Upstream Node (bare Alpine) | 127 / 127 | 0.0007 / 0.059 | — | 0.56 / 0.50 | 0 / 0 |
+| Upstream Node (gcompat) | 127 / 127 | 0.0024 / 0.146 | — | 3.02 / 0.73 | 0 / 0 |
+
+The raw timing transcripts and emulator checks are in `build/step8/quiet-312/`.
+
+Profile from one matched run per command: pool peak is committed guest frames (including tables and cached file frames), not virtual address space or RSS. Code is peak instance-wide emitted host code: live and idle arenas included, fork-shared arenas counted once, fixed metadata excluded. A CODE **prepare** event is first translation of a writable executable page (revoke W); a CODE **write** event is a write fault on an already tracked page (invalidate code). The stop count is the subset that ran the multi-task stop protocol. This does not count `mprotect`, unrelated COW/copy-outs, or general cache-full stops as code writes.
+
+| Node workload | CODE prepare / write | CODE stops | Stop total / max | Drain total |
+| --- | ---: | ---: | ---: | ---: |
+| `node -e` | 5 / 2 | 7 | 0.136 / 0.062 ms | 0.035 ms |
+| V8 optimize/deoptimize | 10 / 6 | 16 | 0.358 / 0.081 ms | 0.059 ms |
+| `npm install` (fails at ICU) | 286 / 149 | 435 | 11.185 / 0.134 ms | 3.682 ms |
+| `npm test` (VM-installed deps) | 326 / 137 | 463 | 14.129 / 2.682 ms | 7.437 ms |
+
+V8's code-writing stops are not the main cost in these samples. In `npm test`, all stops together numbered 1,025,108, with 77,794 kicking a runner. Aggregate drain was 6.50 s in a 19.10 s **profiled** run (sums may overlap across address spaces); CODE-write/prepare drain was 7.44 ms of that sum. The sampler also attributed 2.98 s to translation. This points to broader stop/translation costs, not a case for per-page JIT invalidation based on this test alone. The workload reached 11 live tasks in one Node process; the standalone JIT reached 7. The prebuilt Go test reached 6 live tasks in one process, and build/test failure samples reached 10. Evidence: `build/step8/profile-312/`, `profile-summary.tsv`, `v8-opt.*.out`, `go.prebuilt.*.strace` and `rust-cold/`.
+
+## How to rerun
+
+`make check` passed on the final implementation (36 Rust tests, native instruction oracle, guest/C ABI fixtures, and Android cross-build). No Step 8 workload ran on the S24 or in the Android emulator.
+
+Use [`tests/step8/probe.sh`](../tests/step8/probe.sh) on both roots. As in [`scripts/step7-vm.sh`](../scripts/step7-vm.sh), use the signed `main`/`community` index snapshot and one copy of the APK bytes per package; point both roots' `/step8-repo/repositories` at `/step8-repo/main` and `/step8-repo/community`. This run's URLs, APK checksums, and index archives are saved in `build/step8/`. Seed `/step8` with the fixture files and the five official binaries plus the second uv build (`bin/gh`, `bin/rg`, `bin/jq`, `bin/node`, `bin/uv-musl`, `bin/uv-gnu`). Supply `/dev` and `/proc` in the native chroots. Stage the bare variant before installing `gcompat libgcc libgcc-static libstdc++`; install npm/Node, Go, and Rust/Cargo in their own roots. Compile `/step8/go-probe` and `/step8/go-probe.test` with `CGO_ENABLED=0` on the VM and stage the same ELFs on both sides. Run native `npm install` once and archive `node_modules` and `package-lock.json` from `/step8/js` into `/step8/npm-deps.tar` on both Node roots. The paired driver restores that archive before `npm test`, outside the measured command.
+
+```sh
+make check
+cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/step8/run.c build/libpilinux.dylib \
+  -Wl,-rpath,@executable_path/.. -o build/step8/run
+STEP8_MODE=profile STEP8_REPS=1 bash scripts/step8-pairs.sh build/step8
+# After adb devices shows no emulator; the script checks each pair too.
+bash scripts/step8-pairs.sh build/step8
+```
+
+The paired driver uses `build/step8/{bare,node,go,rust,download}-full`, `go-runtime/store`, and `full-staged` (before adding any toolchain, after the compatibility packages). In the pinned Docker container `pi-linux-step8` bind `build/step8` to `/out`; use `/offline-{bare,node,go,rust,download}` for the native roots. Build [`native-time.c`](../tests/step8/native-time.c) with `cc -O2 -static` inside the Alpine Rust root and copy it to `/out/timer`; copy [`prepare-install-vm.sh`](../tests/step8/prepare-install-vm.sh) to `/out`. The VM Go variant stages `strace` for the separate signal trace, not for timed commands. The download test has Alpine curl 8.23.0-r0 in both roots.
+
+## Works / works slowly / fails
+
+For this probe, “works slowly” means a passing check taking more than 1 s **and** more than 5× VM time. This is a reporting cutoff, not a v1 or S24 budget. For quick CLI smokes, absolute launch time matters more than the ratio against a 1–4 ms native command.
+
+| Works / works slowly / fails | Workload | Smallest next step |
+| --- | --- | --- |
+| Works | Alpine Node `-e` and V8 JIT; `apk add go`; VM-built Go HTTP and SIGURG tests; `apk add rust cargo`, `cargo new`; static `gh`, musl `rg`/`uv`, static `jq`; in-guest download/hash/execute of `jq` | No compatibility changes for these samples. This says nothing about untested CLI subcommands. |
+| Works slowly | `apk add nodejs npm` (2.18 s); staged `npm test` (16.28 s); Rust build/test (2.87/4.24 s) and cold crate build (4.62 s) | Measure general lease drain and translation before designing an optimization. CODE-bit stops account for very little of the npm sample. |
+| Fails | `npm install`, `go build`, `go test` in the guest | Design read-only file-backed `MAP_SHARED` for ICU data and compiler input archives; rerun before deciding whether more shared-mapping semantics are needed. Until then, stage npm dependencies and build Go elsewhere. |
+| Fails | Cold `go mod download` | Isolate the TLS handshake timeout with one matched cold request and a local TLS control before choosing a socket, runtime, or scheduler change. |
+| Fails on both sides | GNU `uv`, official Node tarball (bare and with `gcompat`) | Use musl uv and Alpine Node, or test the official GNU builds in a separate glibc root if they are required. |
