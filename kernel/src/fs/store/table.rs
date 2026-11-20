@@ -1,6 +1,6 @@
 use crate::{abi::{self, Stat}, host::HostDirent};
 use super::SetAttr;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(in crate::fs) const ROOT: u64 = 1;
 pub(in crate::fs) const TYPE: u32 = 0o170000;
@@ -71,6 +71,9 @@ pub(in crate::fs) enum Edit {
 pub(in crate::fs) struct Table {
     pub next: u64,
     pub nodes: BTreeMap<u64, Node>,
+    // Zero-link Put entries are the on-disk orphan list. This index is
+    // reconstructed by the same apply path for journal and snapshot.
+    orphans: BTreeSet<u64>,
 }
 
 pub(in crate::fs) fn check_name(name: &[u8]) -> Result<(), i32> {
@@ -82,7 +85,14 @@ pub(in crate::fs) fn check_name(name: &[u8]) -> Result<(), i32> {
 }
 
 impl Table {
-    pub fn empty() -> Self { Self { next: ROOT + 1, nodes: BTreeMap::new() } }
+    pub fn empty() -> Self { Self { next: ROOT + 1, nodes: BTreeMap::new(), orphans: BTreeSet::new() } }
+
+    pub fn orphans(&self) -> &BTreeSet<u64> { &self.orphans }
+
+    pub fn forget_orphan(&mut self, ino: u64) {
+        assert!(self.orphans.remove(&ino));
+        assert!(self.nodes.remove(&ino).is_some_and(|n| n.attr.links == 0));
+    }
 
     pub fn new(now: Time) -> Self {
         let mut table = Self::empty();
@@ -92,6 +102,8 @@ impl Table {
 
     fn put(&mut self, ino: u64, attr: Attr) {
         self.next = self.next.max(ino.saturating_add(1));
+        if attr.links == 0 { self.orphans.insert(ino); }
+        else { self.orphans.remove(&ino); }
         if let Some(node) = self.nodes.get_mut(&ino) { node.attr = attr; }
         else { self.nodes.insert(ino, Node { attr, names: Names::new() }); }
     }

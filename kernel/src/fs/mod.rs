@@ -27,7 +27,7 @@ pub(crate) const S_IFLNK: u32 = 0o120000;
 pub(crate) const S_IFREG: u32 = 0o100000;
 
 #[derive(Clone)]
-pub(crate) enum Node { Host(HostNode), Inode(u64), Attached(usize, Box<Node>) }
+pub(crate) enum Node { Host(HostNode), Inode(u64), Store(Arc<u64>), Attached(usize, Box<Node>) }
 pub(crate) type DirPath = Node;
 
 trait Fs: Send {

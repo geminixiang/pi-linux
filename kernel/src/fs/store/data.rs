@@ -6,7 +6,7 @@ use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
 impl StoreFs {
-    fn bucket(&self, ino: u64) -> PathBuf { self.disk.obj.join(format!("{:02x}", ino & 255)) }
+    pub(super) fn bucket(&self, ino: u64) -> PathBuf { self.disk.obj.join(format!("{:02x}", ino & 255)) }
     pub(super) fn object_path(&self, ino: u64) -> PathBuf { self.bucket(ino).join(format!("{ino:016x}")) }
 
     pub(super) fn create_object(&self, ino: u64) -> io::Result<File> {
@@ -93,6 +93,12 @@ impl StoreFs {
     }
 
     pub(crate) fn sync(&mut self) -> Result<(), i32> {
+        self.sync_ordered()?;
+        self.reap_orphans()?;
+        Ok(())
+    }
+
+    fn sync_ordered(&mut self) -> Result<(), i32> {
         #[cfg(feature = "xlat")]
         let _phase = crate::profile::scope(crate::profile::STORE);
         self.writable()?;
@@ -110,41 +116,11 @@ impl StoreFs {
         Ok(())
     }
 
-    // The durable table tells us exactly which zero-link objects to remove.
-    // There is no need to stat live objects or enumerate the object directory.
-    pub(super) fn recover_clean_orphans(&mut self, report: &mut Recovery) -> Result<(), i32> {
-        let mut buckets = [false; 256];
-        for (&ino, node) in &self.table.nodes {
-            if node.attr.links != 0 { continue; }
-            self.pruned = true;
-            if node.attr.kind() != FILE { continue; }
-            match self.rm_object(ino) {
-                Ok(()) => report.garbage += 1,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {},
-                Err(e) => return Err(map_error(e)),
-            }
-            buckets[(ino & 255) as usize] = true;
-        }
-        // Even ENOENT can follow an interrupted unlink. Sync the directory
-        // before the next checkpoint forgets the inode.
-        for (shard, used) in buckets.into_iter().enumerate() {
-            if !used { continue; }
-            match sync_dir(&self.bucket(shard as u64)) {
-                Ok(()) => {},
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {},
-                Err(e) => return Err(map_error(e)),
-            }
-        }
-        self.table.nodes.retain(|_, n| n.attr.links != 0);
-        Ok(())
-    }
-
     pub(super) fn recover_objects(&mut self, report: &mut Recovery) -> Result<(), i32> {
         #[cfg(feature = "xlat")]
         let _phase = crate::profile::scope(crate::profile::STORE);
-        self.table.nodes.retain(|_, n| n.attr.links != 0);
         for (&ino, node) in &self.table.nodes {
-            if node.attr.kind() != FILE { continue; }
+            if node.attr.kind() != FILE || node.attr.links == 0 { continue; }
             self.dirty.insert(ino);
             let oid = self.object(ino, true);
             let f = match oid {
@@ -161,9 +137,11 @@ impl StoreFs {
             if actual != size { f.set_len(size).map_err(map_error)?; }
         }
         let garbage = self.unreferenced_objects()?;
-        if !garbage.is_empty() {
-            // Never delete an object that a rollback to the old journal can recover.
-            self.sync()?;
+        if !self.table.orphans().is_empty() || !garbage.is_empty() {
+            // Make recovered metadata durable before deleting anything that
+            // might still be named in the old snapshot.
+            self.sync_ordered()?;
+            report.garbage += self.reap_orphans()?;
             let mut changed = std::collections::BTreeSet::new();
             for file in &garbage {
                 fs::remove_file(file).map_err(map_error)?;

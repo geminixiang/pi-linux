@@ -1,11 +1,27 @@
 use super::{StoreFs, table::ROOT};
 use crate::{abi, fs::{Fs, Node, OpenData}, host::HostDirent};
+use std::sync::Arc;
 
-fn ino(n: &Node) -> Result<u64, i32> { if let Node::Inode(i) = n { Ok(*i) } else { Err(abi::EIO) } }
+fn pin(n: &Node) -> Result<&Arc<u64>, i32> { if let Node::Store(i) = n { Ok(i) } else { Err(abi::EIO) } }
+fn ino(n: &Node) -> Result<u64, i32> { Ok(**pin(n)?) }
+
+impl StoreFs {
+    fn pinned_node(&self, ino: u64) -> Node {
+        let mut pins = self.pins.borrow_mut();
+        let pin = pins.entry(ino).or_default();
+        Node::Store(pin.upgrade().unwrap_or_else(|| {
+            let node = Arc::new(ino);
+            *pin = Arc::downgrade(&node);
+            node
+        }))
+    }
+}
 
 impl Fs for StoreFs {
-    fn root(&self) -> Node { Node::Inode(ROOT) }
-    fn lookup(&self, dir: &Node, name: &[u8]) -> Result<Node, i32> { self.lookup(ino(dir)?, name).map(Node::Inode) }
+    fn root(&self) -> Node { self.pinned_node(ROOT) }
+    fn lookup(&self, dir: &Node, name: &[u8]) -> Result<Node, i32> {
+        self.lookup(ino(dir)?, name).map(|ino| self.pinned_node(ino))
+    }
     fn getattr(&self, node: &Node) -> Result<abi::Stat, i32> { self.stat(ino(node)?) }
     fn path(&self, node: &Node) -> Result<Vec<u8>, i32> { self.table.path(ino(node)?) }
     fn readlink(&self, node: &Node) -> Result<Vec<u8>, i32> { Ok(self.readlink(ino(node)?)?.to_vec()) }
@@ -13,7 +29,7 @@ impl Fs for StoreFs {
     fn writable(&self) -> bool { true }
     fn statfs(&self) -> (u64, u64) { (0xef53, 1 << 20) }
     fn create(&mut self, dir: &Node, name: &[u8], mode: u32, target: Vec<u8>, rdev: u64) -> Result<Node, i32> {
-        self.create(ino(dir)?, name, mode, target, rdev).map(Node::Inode)
+        self.create(ino(dir)?, name, mode, target, rdev).map(|ino| self.pinned_node(ino))
     }
     fn unlink(&mut self, dir: &Node, name: &[u8], rmdir: bool) -> Result<(), i32> { self.unlink(ino(dir)?, name, rmdir) }
     fn rename(&mut self, from: &Node, src: &[u8], to: &Node, dst: &[u8]) -> Result<(), i32> {
@@ -23,7 +39,9 @@ impl Fs for StoreFs {
     fn setattr(&mut self, n: &Node, a: super::SetAttr) -> Result<(), i32> { self.setattr(ino(n)?, a) }
     fn list(&self, dir: &Node) -> Result<Vec<HostDirent>, i32> { self.table.dirents(ino(dir)?) }
     fn map_file(&self, n: &Node) -> Result<crate::mm::FileReader, i32> {
-        self.object(ino(n)?, false).map(crate::mm::FileReader::Store).map_err(crate::host::map_error)
+        let inode = pin(n)?;
+        let file = self.object(**inode, false).map_err(crate::host::map_error)?;
+        Ok(crate::mm::FileReader::Store { file, _inode: inode.clone() })
     }
     fn read_at(&self, n: &Node, buf: &mut [u8], off: u64) -> Result<usize, i32> { self.read_at(ino(n)?, buf, off) }
     fn write_at(&mut self, n: &Node, buf: &[u8], off: u64) -> Result<usize, i32> { self.write_at(ino(n)?, buf, off) }

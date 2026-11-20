@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+mod orphans;
+
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
@@ -51,7 +53,7 @@ fn every_rename_cut_recovers_a_complete_metadata_tree_and_synced_bytes() {
     let start = fs::metadata(tmp.journal()).unwrap().len();
     s.rename(ROOT, b"temp", ROOT, b"dest").unwrap();
     let mut after = s.table.clone();
-    after.nodes.remove(&old);
+    after.forget_orphan(old);
     drop(s);
     let end = fs::metadata(tmp.journal()).unwrap().len();
     for cut in start..=end {
@@ -160,6 +162,8 @@ fn random_cuts_match_an_independent_name_and_inode_model() {
     let (mut s, _) = tmp.open();
     let mut m = Model { names: BTreeMap::new(), files: BTreeMap::new() };
     let mut expected = Vec::new();
+    let mut cuts = Vec::new();
+    let mut durable = 0;
     let mut random = 0x3823_6d63u32;
     let mut next = || { random = random.wrapping_mul(1664525).wrapping_add(1013904223); random >> 12 };
     let mut seq = 0;
@@ -210,16 +214,22 @@ fn random_cuts_match_an_independent_name_and_inode_model() {
         }
         if n % 9 == 0 {
             s.sync().unwrap();
+            durable = len();
             for (_, _, _, synced) in m.files.values_mut() { *synced = true; }
         }
         expected.push((len(), m.clone()));
+        if n >= 11 && (n - 11) % 4 == 0 {
+            let image = Temp::new();
+            copy_tree(&tmp.0, &image.0);
+            cuts.push((image, len(), durable));
+        }
     }
     drop(s);
-    for (limit, (end, _)) in expected.iter().skip(11).step_by(4).enumerate() {
-        let cut = end - u64::from(next() % 18);
+    // Copy the object state as it was at the cut, and never roll back before
+    // the last sync: a later durable unlink may already have freed its bytes.
+    for (limit, (image, end, durable)) in cuts.into_iter().enumerate() {
+        let cut = (end - u64::from(next() % 18)).max(durable);
         let (_, model) = expected.iter().rev().find(|(record, _)| *record <= cut).unwrap();
-        let image = Temp::new();
-        copy_tree(&tmp.0, &image.0);
         fs::OpenOptions::new().write(true).open(image.journal()).unwrap().set_len(cut).unwrap();
         let (s, report) = image.open();
         assert!(report.missing.is_empty());
@@ -254,6 +264,7 @@ fn metadata_persists_links_case_sensitive_names_and_ids() {
     assert_eq!(body(&s, b), b"two");
     s.rename(d, b"other", ROOT, b"other").unwrap();
     s.snapshot().unwrap();
+    assert!(!s.object_path(b).exists());
     drop(s);
     let (s, report) = tmp.open();
     let st = s.stat(a).unwrap();
@@ -263,6 +274,6 @@ fn metadata_persists_links_case_sensitive_names_and_ids() {
     assert_eq!(s.names(e).unwrap().collect::<Vec<_>>(), [(b"look\xff".as_slice(), link)]);
     assert_eq!(s.readlink(link).unwrap(), b"../../A");
     assert_eq!(s.stat(ROOT).unwrap().nlink, 4);
-    assert_eq!(report.garbage, 1);
+    assert_eq!(report.garbage, 0);
     assert_eq!(s.stat(b).err(), Some(abi::ENOENT));
 }

@@ -75,7 +75,7 @@ fn private_file_mapping_shares_clean_frames_and_remaps_without_copying() {
     std::fs::remove_file(path).unwrap();
     file.write_all(&vec![0x17; PAGE as usize]).unwrap();
     file.write_all(&[0x56; 11]).unwrap();
-    let source = FileSource::new(FileReader::Store(file), crate::abi::Stat { ino: 7, size: PAGE as i64 + 11, ..Default::default() });
+    let source = FileSource::new(FileReader::Store { file, _inode: std::sync::Arc::new(7) }, crate::abi::Stat { ino: 7, size: PAGE as i64 + 11, ..Default::default() });
     let mut a = Mm::new(64 * PAGE as usize).unwrap();
     let mut b = a.empty_peer().unwrap();
     let x = 0x20_0000;

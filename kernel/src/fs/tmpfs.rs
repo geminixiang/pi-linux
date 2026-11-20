@@ -32,7 +32,7 @@ impl TmpFs {
         self.orphans.retain(|i| {
             if Arc::strong_count(&self.objects[i]) != 1 { return true; }
             self.objects.remove(i);
-            self.table.nodes.remove(i);
+            self.table.forget_orphan(*i);
             false
         });
     }

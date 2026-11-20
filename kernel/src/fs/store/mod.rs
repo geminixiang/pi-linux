@@ -5,6 +5,7 @@ mod codec;
 mod data;
 mod disk;
 pub(super) mod ops;
+mod orphans;
 pub(super) mod table;
 mod vfs;
 #[cfg(test)]
@@ -12,7 +13,7 @@ mod tests;
 
 use crate::{abi::{self, Stat}, host::map_error};
 use disk::Disk;
-use std::collections::BTreeSet;
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, sync::Weak};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use table::{Attr, DIR, Edit, FILE, LINK, Table, Time};
@@ -31,6 +32,9 @@ pub(crate) struct StoreFs {
     disk: Disk,
     table: Table,
     dirty: BTreeSet<u64>,
+    // Lookup and handle creation run under the instance lock; outside it a
+    // reference may drop, but an orphan cannot acquire a new first reference.
+    pins: RefCell<BTreeMap<u64, Weak<u64>>>,
     failed: bool,
     pruned: bool,
 }
@@ -62,9 +66,9 @@ impl StoreFs {
     fn open_mode(path: &Path, scrub: bool) -> Result<(Self, Recovery), i32> {
         let (disk, table, mut report, clean) = Disk::open(path, || Table::new(now()))?;
         table.validate()?;
-        let mut this = Self { disk, table, dirty: BTreeSet::new(), failed: false, pruned: false };
+        let mut this = Self { disk, table, dirty: BTreeSet::new(), pins: RefCell::default(), failed: false, pruned: false };
         if clean && !scrub {
-            this.recover_clean_orphans(&mut report)?;
+            report.garbage += this.reap_orphans()?;
         } else {
             // Recovery must remain required if interrupted after trimming an
             // old journal tail or applying only part of the object repair.
@@ -148,6 +152,7 @@ impl StoreFs {
         self.disk.checkpoint(&self.table)?;
         self.disk.mark_clean()?;
         self.pruned = false;
+        self.pins.get_mut().retain(|_, pin| pin.strong_count() != 0);
         Ok(())
     }
 }

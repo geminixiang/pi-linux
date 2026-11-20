@@ -12,7 +12,11 @@ pub(super) struct PageKey {
     offset: u64,
 }
 
-pub(crate) enum Reader { Host(Arc<HostFile>), Store(File), Tmp(Arc<super::TmpObject>) }
+pub(crate) enum Reader {
+    Host(Arc<HostFile>),
+    Store { file: File, _inode: Arc<u64> },
+    Tmp(Arc<super::TmpObject>),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileId(u64, u64, i64, [(i64, i64); 2]);
@@ -49,10 +53,10 @@ impl FileSource {
     pub(crate) fn read_at(&self, data: &mut [u8], off: u64) -> Result<usize, i32> {
         match &self.reader {
             Reader::Host(f) => f.read_at(data, off),
-            Reader::Store(f) => {
+            Reader::Store { file, .. } => {
                 #[cfg(feature = "xlat")]
                 let _phase = crate::profile::scope(crate::profile::STORE);
-                f.read_at(data, off).map_err(map_error)
+                file.read_at(data, off).map_err(map_error)
             }
             Reader::Tmp(f) => Ok(f.read_at(data, off)),
         }
