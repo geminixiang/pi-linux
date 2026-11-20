@@ -15,6 +15,16 @@ fn result(r: Result<Change, i32>) -> Call {
     match r { Ok(change) => Call::Io(Outcome::Return(0, change)), Err(e) => ret(neg(e)) }
 }
 
+pub(super) fn additive_vm(mm: &Mm, nr: u64, a: [u64; 6]) -> Option<profile::stops::Cause> {
+    use profile::stops::Cause;
+    match nr {
+        BRK if mm.brk_preserves_access(a[0]) => Some(Cause::BrkAdditive),
+        MMAP if mm.mmap_preserves_access(a[0], a[1], a[2] as u8, a[3] as u32 & MAP_FIXED != 0) => Some(Cause::MmapAdditive),
+        MPROTECT if mm.mprotect_preserves_access(a[0], a[1], a[2] as u8) => Some(Cause::MprotectAdditive),
+        _ => None,
+    }
+}
+
 pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
     match nr {
         CLONE => args[0] & !0xff != 0x4100, // vfork only attaches another CPU

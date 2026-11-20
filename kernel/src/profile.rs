@@ -1,5 +1,6 @@
 //! Opt-in wall sampler. Each live worker publishes its innermost activity.
 pub(crate) mod memory;
+pub(crate) mod stops;
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -65,6 +66,7 @@ struct Metrics {
     code_stop_ns: AtomicU64,
     code_stop_max_ns: AtomicU64,
     code_drain_ns: AtomicU64,
+    causes: stops::Causes,
 }
 
 impl Profiler {
@@ -84,7 +86,7 @@ impl Profiler {
         self.metrics.lock_wait_ns.fetch_add(elapsed.as_nanos() as u64, Relaxed);
     }
 
-    pub(crate) fn revocation(&self, elapsed: Duration, drain: Duration, with_runner: bool) {
+    pub(crate) fn revocation(&self, cause: stops::Cause, elapsed: Duration, drain: Duration, with_runner: bool) {
         let elapsed = elapsed.as_nanos() as u64;
         let drain = drain.as_nanos() as u64;
         self.metrics.revocation_ns.fetch_add(elapsed, Relaxed);
@@ -93,6 +95,7 @@ impl Profiler {
         self.metrics.drain_max_ns.fetch_max(drain, Relaxed);
         self.metrics.revocations.fetch_add(1, Relaxed);
         self.metrics.with_runner.fetch_add(u64::from(with_runner), Relaxed);
+        self.metrics.causes.record(cause, with_runner, drain);
     }
 
     pub(crate) fn start(tasks: usize) -> Option<std::sync::Arc<Self>> {
@@ -139,6 +142,7 @@ impl Profiler {
                 let _ = writeln!(f, "code_bit_stop_sum\t{:.9}", totals.code_stop_ns.load(Relaxed) as f64 / 1e9);
                 let _ = writeln!(f, "code_bit_stop_max\t{:.9}", totals.code_stop_max_ns.load(Relaxed) as f64 / 1e9);
                 let _ = writeln!(f, "code_bit_drain_sum\t{:.9}", totals.code_drain_ns.load(Relaxed) as f64 / 1e9);
+                let _ = totals.causes.write(&mut f);
                 for (id, seconds) in times.iter().enumerate().filter(|(_, t)| **t > 0.0) {
                     let name = match id {
                         WAIT => "no_active_worker", OTHER => "kernel_other", CODE => "translated_code",

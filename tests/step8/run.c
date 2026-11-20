@@ -33,16 +33,19 @@ int main(int argc, char **argv) {
     double start = now();
     int rc = pl_open(&cfg, &inst);
     if (rc) { fprintf(stderr, "pl_open: %d\n", rc); return 2; }
+    double opened = now();
     rc = pl_spawn(inst, &spawn, &proc);
     if (!rc) {
         rc = pl_wait(proc, strtoll(argv[3], NULL, 10), &status);
         if (rc) pl_kill(proc, 9);
         pl_proc_free(proc);
     }
-    double guest = now() - start;
+    double done = now();
     int closed = pl_close(inst);
+    double end = now();
     fprintf(stderr, "wall %.6f incl_close %.6f api %d close %d status %d\n",
-        guest, now() - start, rc, closed, status);
+        done - start, end - start, rc, closed, status);
+    fprintf(stderr, "open %.6f command %.6f close %.6f\n", opened - start, done - opened, end - done);
     close(log_fd);
     if (rc == -110) return 124;
     if (rc || closed) return 2;

@@ -108,6 +108,30 @@ impl Mm {
     #[cfg(test)]
     pub(crate) fn brk(&mut self, addr: u64) -> (u64, Change) { self.brk_limited(addr, u64::MAX) }
 
+    #[cfg(feature = "xlat")]
+    pub(crate) fn brk_preserves_access(&self, addr: u64) -> bool {
+        self.brk_start == 0 || !(self.brk_start..MMAP_TOP).contains(&addr)
+            || page_down(addr + PAGE - 1) >= page_down(self.brk + PAGE - 1)
+    }
+
+    #[cfg(feature = "xlat")]
+    pub(crate) fn mmap_preserves_access(&self, addr: u64, len: u64, prot: u8, fixed: bool) -> bool {
+        if self.code_shared && prot & EXEC != 0 { return false; }
+        !fixed || page_up(len).and_then(|n| range(addr, n).ok()).is_some_and(|end| self.vmas.free(addr, end))
+    }
+
+    #[cfg(feature = "xlat")]
+    pub(crate) fn mprotect_preserves_access(&self, addr: u64, len: u64, prot: u8) -> bool {
+        let Some(end) = page_up(len).and_then(|n| range(addr, n).ok()) else { return len == 0; };
+        let mut pos = addr;
+        while pos < end {
+            let Some((_, v)) = self.vmas.get(pos) else { return false; };
+            if v.prot & !prot != 0 || self.code_shared && (v.prot ^ prot) & EXEC != 0 { return false; }
+            pos = v.end;
+        }
+        true
+    }
+
     pub(crate) fn brk_limited(&mut self, addr: u64, data_limit: u64) -> (u64, Change) {
         let mut change = Change::default();
         if self.brk_start != 0 && (self.brk_start..MMAP_TOP).contains(&addr) {

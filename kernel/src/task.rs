@@ -198,7 +198,7 @@ impl Instance {
             k.take_process_signals(tgid, pid);
             if k.signal_ready(pid) {
                 let revoked;
-                (k, revoked) = self.revoke(k, space_id, pid);
+                (k, revoked) = self.revoke(k, space_id, pid, profile::stops::Cause::Signal);
                 let Kernel { procs, threads, spaces, .. } = &mut *k;
                 let space = &mut spaces[space_id];
                 let delivery = threads.get_mut(&pid).unwrap().signals.deliver(&mut procs.get_mut(&tgid).unwrap().actions, &mut space.mm, unsafe { &mut *cpu }, blocked);
@@ -254,7 +254,11 @@ impl Instance {
                     let revoked;
                     k = self.await_resume(k, space_id);
                     if let Some(status) = k.exit_status(tgid, pid) { break 'run status; }
-                    (k, revoked) = if process::may_change_mm(nr, args) { self.revoke(k, space_id, pid) } else { (k, None) };
+                    (k, revoked) = if process::may_change_mm(nr, args) {
+                        let cause = self.profiler.as_ref().and_then(|_| process::additive_vm(&k.spaces[space_id].mm, nr, args))
+                            .unwrap_or(profile::stops::Cause::Syscall(nr));
+                        self.revoke(k, space_id, pid, cause)
+                    } else { (k, None) };
                     if let Some(status) = k.exit_status(tgid, pid) {
                         self.resume(&mut k, space_id, pid, revoked);
                         break 'run status;
@@ -348,7 +352,11 @@ impl Instance {
                     _ => false,
                 };
                 let revoked;
-                (k, revoked) = if needs_stop { self.revoke(k, space_id, pid) } else { (k, None) };
+                (k, revoked) = if needs_stop {
+                    use profile::stops::Cause;
+                    let cause = match event { xl::CODE_WRITABLE => Cause::CodePrepare, xl::CACHE_FULL => Cause::CacheFull, _ => Cause::WriteFault };
+                    self.revoke(k, space_id, pid, cause)
+                } else { (k, None) };
                 let _phase = profile::scope(if matches!(event, xl::FAULT | xl::CODE_WRITABLE) { profile::FAULT } else { profile::OTHER });
                 let code_bit = self.profiler.as_ref().and_then(|profiler| {
                     let write = event == xl::FAULT && {
@@ -367,7 +375,7 @@ impl Instance {
             k = self.await_resume(k, space);
             if !k.stopping {
                 let revoked;
-                (k, revoked) = self.revoke(k, space, pid);
+                (k, revoked) = self.revoke(k, space, pid, profile::stops::Cause::ClearTid);
                 self.clear_tid(&mut k, &task);
                 self.resume(&mut k, space, pid, revoked);
             }
