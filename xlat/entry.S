@@ -14,6 +14,7 @@
     .global NAME(xl_leave)
     .global NAME(xl_guard_resume)
     .global NAME(xl_mmu)
+    .global NAME(xl_indirect)
     .global NAME(xl_cas)
 
 NAME(xl_enter):
@@ -84,6 +85,57 @@ NAME(xl_enter):
     gp ldp
     hot ldr
     br x15
+
+// x12 = target. Touch only the four JIT scratch registers; preserve NZCV.
+// Old tables live until the arena is stopped. A collision or an unpublished
+// placeholder falls through to the unchanged full dispatcher/probe.
+NAME(xl_indirect):
+    ldr x14, [x10, #G_CACHE]
+    add x14, x14, #XL_CACHE_TABLE
+    ldar x14, [x14]
+    lsr x15, x12, #2
+    movz x13, #((XL_BLOCK_HASH >> 0) & 0xffff)
+    movk x13, #((XL_BLOCK_HASH >> 16) & 0xffff), lsl #16
+    movk x13, #((XL_BLOCK_HASH >> 32) & 0xffff), lsl #32
+    movk x13, #((XL_BLOCK_HASH >> 48) & 0xffff), lsl #48
+    mul x13, x13, x15
+    ldr w15, [x14, #XL_TABLE_BITS]
+    neg w15, w15  // LSRV masks the shift to six bits: 64 - table bits.
+    lsr x13, x13, x15
+    add x14, x14, #XL_TABLE_SLOTS
+    add x14, x14, x13, lsl #3
+    ldar x14, [x14]
+    cbz x14, 1f
+    ldr x15, [x14, #XL_BLOCK_KEY]
+    eor x15, x15, x12
+    cbnz x15, 1f
+    add x14, x14, #XL_BLOCK_POS
+    ldar w14, [x14]
+    cbz w14, 1f
+    sub w14, w14, #1
+    ldr x15, [x10, #G_CACHE]
+    ldr x15, [x15, #XL_CACHE_EXEC]
+    add x14, x15, x14, lsl #2
+    eor x13, x12, x12, lsr #IC_BITS
+    ubfx x13, x13, #2, #IC_BITS
+    add x15, x10, #4096
+    add x15, x15, #(G_IC - 4096)
+    add x15, x15, x13, lsl #4
+    stp x12, x14, [x15]
+    // Read the epoch after acquiring the published position. Like xl_enter,
+    // synchronize when it changes and never remember an in-progress epoch.
+    ldr x13, [x10, #G_CACHE]
+    add x13, x13, #XL_CACHE_PUBLICATION
+    ldar x13, [x13]
+    ldr x15, [x10, #G_SEEN_PUBLICATION]
+    eor x15, x15, x13
+    cbz x15, 2f
+    isb
+    tbnz x13, #0, 2f
+    str x13, [x10, #G_SEEN_PUBLICATION]
+2:  br x14
+1:  mov w13, #XL_INDIRECT_EXIT
+    b NAME(xl_leave)
 
 // x12 = next guest pc, x13 = exit reason.
 NAME(xl_leave):

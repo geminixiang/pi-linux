@@ -23,8 +23,11 @@ def counted(path):
         kind, pid = fields[:2]
         if kind == 'counts':
             names_counts = ('lookups', 'misses', 'recheck_hits', 'direct_exits',
-                            'indirect_probes', 'indirect_misses')
-            totals.update(dict(zip(names_counts, map(int, fields[2:]), strict=True)))
+                            'indirect_probes', 'indirect_misses', 'indirect_full_exits')
+            values = list(map(int, fields[2:]))
+            if len(values) == 6:  # Before the assembly probe, every tag miss exited.
+                values.append(values[-1])
+            totals.update(dict(zip(names_counts, values, strict=True)))
             continue
         if kind != 'block':
             raise ValueError(f'unexpected trace row: {kind}')
@@ -66,7 +69,7 @@ def counted(path):
         totals['file_blocks' if metric == 'blocks' else metric] = sum(f[metric] for f in files.values())
     if not 0 <= totals['recheck_hits'] <= totals['misses'] <= totals['lookups']:
         raise ValueError('inconsistent dispatcher counts')
-    if not 0 <= totals['indirect_misses'] <= totals['indirect_probes']:
+    if not 0 <= totals['indirect_full_exits'] <= totals['indirect_misses'] <= totals['indirect_probes']:
         raise ValueError('inconsistent indirect counts')
     if not 0 < totals['blocks'] <= totals['misses'] - totals['recheck_hits']:
         raise ValueError('no complete translation counts')

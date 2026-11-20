@@ -21,6 +21,21 @@
 #define G_MON_SIZE (G_MON_VALUE + 8)
 #define G_DESIRED (G_MON_SIZE + 8)
 #define G_IC_PROBES (G_DESIRED + 8)
+#define G_IC_MISSES (G_IC_PROBES + 8)
+#define G_CACHE (G_IC_MISSES + 16)
+#define G_INDIRECT (G_CACHE + 8)
+#define G_SEEN_PUBLICATION (G_INDIRECT + 16)
+
+/* One read-only first-slot probe from the indirect exit. */
+#define XL_CACHE_TABLE 0
+#define XL_CACHE_EXEC 8
+#define XL_CACHE_PUBLICATION 16
+#define XL_TABLE_BITS 8
+#define XL_TABLE_SLOTS 16
+#define XL_BLOCK_KEY 0
+#define XL_BLOCK_POS 8
+#define XL_BLOCK_HASH 0x9e3779b97f4a7c15
+#define XL_INDIRECT_EXIT 9
 
 #ifndef __ASSEMBLER__
 #include "include/xlat.h"
@@ -28,7 +43,7 @@
 #include <stdbool.h>
 
 enum { GUEST_PAGE_BITS = 12, GUEST_PAGE_SIZE = 4096, TLB_BITS = 8,
-       XL_DISPATCH = 8, XL_INDIRECT = 9 };
+       XL_DISPATCH = 8, XL_INDIRECT = XL_INDIRECT_EXIT };
 #define GUEST_PAGE_MASK (~UINT64_C(4095))
 #define VA_LIMIT (UINT64_C(1) << 39)
 typedef struct { uint64_t tag, addend; } TlbEntry;
@@ -46,9 +61,10 @@ typedef struct {
     _Alignas(16) TlbEntry tlb[1 << TLB_BITS];
     IcEntry ic[1 << IC_BITS];
     void (*leave)(void), (*mmu)(void);
-    uint64_t mon_addr, mon_value, mon_size, desired, ic_probes;
+    uint64_t mon_addr, mon_value, mon_size, desired, ic_probes, ic_misses;
     const uint64_t *root;
     XlCache *cache;
+    void (*indirect)(void);
     uint64_t generation, seen_publication;
     uintptr_t pool;
     size_t pool_bytes;
@@ -77,6 +93,10 @@ OFFSET(Cpu, mon_value, G_MON_VALUE);
 OFFSET(Cpu, mon_size, G_MON_SIZE);
 OFFSET(Cpu, desired, G_DESIRED);
 OFFSET(Cpu, ic_probes, G_IC_PROBES);
+OFFSET(Cpu, ic_misses, G_IC_MISSES);
+OFFSET(Cpu, cache, G_CACHE);
+OFFSET(Cpu, indirect, G_INDIRECT);
+OFFSET(Cpu, seen_publication, G_SEEN_PUBLICATION);
 OFFSET(Cpu, poll, G_POLL);
 #undef OFFSET
 
@@ -86,7 +106,7 @@ enum { MM_ALIGNED = 1 << 11, MM_STXR = 1 << 12 };
 uint64_t xl_mmu_access(Cpu *, uint64_t va, uint32_t op, uint64_t desired);
 unsigned xl_enter(Cpu *, const void *code, volatile uintptr_t *frame, bool synchronize);
 int xl_guard_enter(Cpu *, const void *code, const void *arena, size_t len, int *detail, bool synchronize);
-void xl_leave(void), xl_mmu(void);
+void xl_leave(void), xl_mmu(void), xl_indirect(void);
 uint64_t xl_cas(uint8_t *host, uint64_t expected, uint64_t desired, unsigned bytes);
 #endif
 #endif

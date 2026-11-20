@@ -49,7 +49,7 @@ enum XlExit xl_run(XlCpu *);
 enum XlExit xl_run_profile(XlCpu *, void (*phase)(int));
 /* Opt-in probe; enable on the fresh arena before generating any blocks. */
 typedef struct {
-    uint64_t lookups, misses, recheck_hits, direct_exits, indirect_probes, indirect_misses;
+    uint64_t lookups, misses, recheck_hits, direct_exits, indirect_probes, indirect_misses, indirect_full_exits;
 } XlCounts;
 typedef void (*XlPublished)(void *, uint64_t pc, const uint8_t *code, size_t len, uint64_t ns);
 void xl_cache_enable_counts(XlCache *);

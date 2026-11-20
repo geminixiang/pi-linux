@@ -10,6 +10,10 @@ struct BlockTable {
     unsigned bits;
     _Atomic(Block *) slots[];
 };
+_Static_assert(offsetof(XlCache, table) == XL_CACHE_TABLE && offsetof(XlCache, exec) == XL_CACHE_EXEC &&
+               offsetof(XlCache, publication) == XL_CACHE_PUBLICATION, "assembly cache offsets");
+_Static_assert(offsetof(BlockTable, bits) == XL_TABLE_BITS && offsetof(BlockTable, slots) == XL_TABLE_SLOTS, "assembly table offsets");
+_Static_assert(offsetof(Block, pc) == XL_BLOCK_KEY && offsetof(Block, code_plus1) == XL_BLOCK_POS, "assembly block offsets");
 enum { SLAB_BLOCKS = 512 };
 struct BlockSlab {
     BlockSlab *older;
@@ -37,7 +41,7 @@ static void table_free(XlCache *cache, BlockTable *t) {
     free(t);
 }
 static _Atomic(Block *) *probe(BlockTable *t, uint64_t pc) {
-    uint64_t hash = (pc >> 2) * UINT64_C(0x9e3779b97f4a7c15);
+    uint64_t hash = (pc >> 2) * XL_BLOCK_HASH;
     unsigned i = hash >> (64 - t->bits);
     for (;;) {
         Block *b = atomic_load_explicit(&t->slots[i], memory_order_acquire);

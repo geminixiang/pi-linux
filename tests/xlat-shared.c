@@ -59,7 +59,7 @@ void xl_test_hook(XlCache *cache, enum XlTestPoint point) {
     assert(!pthread_mutex_unlock(&gate));
 }
 
-enum { SOURCE = 0x10000, TARGET = SOURCE + 8 };
+enum { SOURCE = 0x10000, TARGET = SOURCE + 8, INDIRECT_SOURCE = SOURCE + 16 };
 static XlCpu *cpu_new(const uint64_t *root, XlCache *cache, uint64_t pc) {
     XlCpu *cpu = xl_cpu_new();
     assert(cpu);
@@ -101,9 +101,15 @@ static void pause_test(FILE *out) {
     guest[1] = 0xd4000001; // svc #0 (untaken path)
     guest[2] = 0xd2800540; // mov x0, #42
     guest[3] = 0xd4000001;
+    guest[4] = 0xd61f0020; // br x1
     XlCpu *runner = cpu_new(root, cache, SOURCE);
     runner->x[0] = 1;
     assert(xl_run(runner) == XL_SYSCALL && runner->pc == TARGET);
+    runner->pc = INDIRECT_SOURCE;
+    runner->x[1] = SOURCE;
+    assert(xl_run(runner) == XL_SYSCALL && runner->pc == TARGET);
+    Pos indirect = xl_lookup(cache, INDIRECT_SOURCE);
+    assert(indirect);
     uint64_t seen = ((Cpu *)runner)->seen_publication;
     assert(!(seen & 1) && seen == atomic_load(&cache->publication));
     Pos source = xl_lookup(cache, SOURCE);
@@ -154,6 +160,15 @@ static void pause_test(FILE *out) {
             assert_target(runner, xl_run(runner));
             assert(((Cpu *)runner)->seen_publication == seen + (p == XL_PUBLISHED ? 0 : 2));
         }
+        // Force an indirect tag miss at every publication pause. No ISB
+        // on entry to this already-known source; the fast hit does its own.
+        ((Cpu *)runner)->ic[xl_ic_index(TARGET)] = (IcEntry){0};
+        *runner = (XlCpu){.pc = INDIRECT_SOURCE, .nzcv = 0xa0000000};
+        runner->x[1] = TARGET;
+        unsigned indirect_event = xl_enter((Cpu *)runner, cache->exec + indirect - 1, NULL, false);
+        if (p < XL_PUBLISHED) {
+            assert(indirect_event == XL_INDIRECT && runner->pc == TARGET && runner->x[0] == 0);
+        } else assert_target(runner, indirect_event);
         for (Pos i = 0; i < old_end; i++) {
             if (i == site && p == XL_PATCHED)
                 assert(cache->code[i] == (0x14000000u | ((pos - 1 - i) & 0x03ffffffu)));
@@ -165,7 +180,7 @@ static void pause_test(FILE *out) {
     assert(!pthread_mutex_unlock(&gate));
     assert(!pthread_join(writer, NULL) && !pthread_join(waiter, NULL));
     hook_cache = NULL;
-    assert(cache->nblocks == 3 && atomic_load(&completed) == 2);
+    assert(cache->nblocks == 4 && atomic_load(&completed) == 2);
     for (int p = XL_TABLE_PREPARED; p < XL_PATCHED; p++) {
         *runner = stubs[p];
         assert_target(runner, xl_run(runner));

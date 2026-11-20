@@ -22,7 +22,7 @@ impl Trace {
         let Some(path) = std::env::var_os("PL_XLAT_PROFILE") else { return Ok(None); };
         let mut out = BufWriter::new(File::create(path)?);
         writeln!(out, "# block\tpid\tfile_id\toffset_or_va\tguest_hash\tns")?;
-        writeln!(out, "# counts\tpid\tlookups\tmisses\trecheck_hits\tdirect_exits\tindirect_probes\tindirect_misses")?;
+        writeln!(out, "# counts\tpid\tlookups\tmisses\trecheck_hits\tdirect_exits\tindirect_probes\tindirect_misses\tindirect_full_exits")?;
         Ok(Some(Self(Mutex::new(Output { writer: out, error: None }))))
     }
 
@@ -77,7 +77,7 @@ impl Worker<'_> {
 
 impl Drop for Worker<'_> {
     fn drop(&mut self) {
-        let xl::Counts { lookups, misses, recheck_hits, direct_exits, indirect_probes, indirect_misses } = self.counts;
-        self.trace.0.lock().unwrap().record(format_args!("counts\t{}\t{lookups}\t{misses}\t{recheck_hits}\t{direct_exits}\t{indirect_probes}\t{indirect_misses}", self.pid));
+        let xl::Counts { lookups, misses, recheck_hits, direct_exits, indirect_probes, indirect_misses, indirect_full_exits } = self.counts;
+        self.trace.0.lock().unwrap().record(format_args!("counts\t{}\t{lookups}\t{misses}\t{recheck_hits}\t{direct_exits}\t{indirect_probes}\t{indirect_misses}\t{indirect_full_exits}", self.pid));
     }
 }

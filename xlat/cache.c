@@ -19,6 +19,7 @@ XlCpu *xl_cpu_new(void) {
     if (!cpu) return NULL;
     cpu->leave = xl_leave;
     cpu->mmu = xl_mmu;
+    cpu->indirect = xl_indirect;
     atomic_init(&cpu->poll, 0);
     return &cpu->guest;
 }
@@ -384,7 +385,7 @@ static enum XlExit run(XlCpu *guest, void (*phase)(int), XlCounts *counts, XlPub
         reason = enter(cpu, code);
         if (counts) {
             counts->direct_exits += reason == XL_DISPATCH;
-            counts->indirect_misses += reason == XL_INDIRECT;
+            counts->indirect_full_exits += reason == XL_INDIRECT;
         }
         if (phase) phase(0);
     } while (reason == XL_DISPATCH || reason == XL_INDIRECT);
@@ -399,9 +400,10 @@ void xl_cache_enable_counts(XlCache *cache) { if (!cache->end) cache->counts = t
 
 enum XlExit xl_run_counted(XlCpu *guest, XlCounts *counts, XlPublished published, void *ctx) {
     Cpu *cpu = (Cpu *)guest;
-    cpu->ic_probes = 0;
+    cpu->ic_probes = cpu->ic_misses = 0;
     enum XlExit result = run(guest, NULL, counts, published, ctx);
     counts->indirect_probes += cpu->ic_probes;
+    counts->indirect_misses += cpu->ic_misses;
     return result;
 }
 

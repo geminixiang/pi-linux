@@ -239,7 +239,7 @@ static void count_blocks(void *data, uint64_t pc, const uint8_t *code, size_t le
     (*(unsigned *)data)++;
 }
 
-static void indirect_aliases(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc) {
+static void indirect_aliases(FILE *out, XlCpu *cpu, XlCache *cache, const uint64_t *root, uint32_t *code, uint64_t pc) {
     xl_cache_flush(cache);
     // The destinations are 512 instruction words apart, aliases even in a
     // larger cache indexed by low bits. Both should stay hot after one run.
@@ -267,10 +267,20 @@ static void indirect_aliases(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *co
         assert(xl_run_counted(cpu, &counts, count_blocks, &blocks) == XL_SYSCALL);
         assert(cpu->pc == pc + SECOND + 4 && cpu->nzcv == 0x90000000);
         assert(counts.indirect_probes == 2 && counts.indirect_misses == (run ? 0 : 2));
+        assert(counts.indirect_full_exits == counts.indirect_misses);
         assert(counts.lookups == (run ? 1 : 3) && counts.misses == (run ? 0 : 3));
         assert(blocks == 3 && counts.direct_exits == 0 && counts.recheck_hits == 0);
     }
-    fputs("xlat indirect cache: low-bit aliases stay hot across BR and RET\n", out);
+    // Rebinding drops only this CPU's indirect cache. On a tag miss both
+    // already-published targets should be reached without a full exit.
+    xl_cpu_bind(cpu, root, cache);
+    XlCounts counts = {0};
+    cpu->pc = pc;
+    assert(xl_run_counted(cpu, &counts, count_blocks, &blocks) == XL_SYSCALL);
+    assert(cpu->pc == pc + SECOND + 4 && cpu->nzcv == 0x90000000);
+    assert(counts.indirect_probes == 2 && counts.indirect_misses == 2);
+    assert(counts.lookups == 1 && counts.misses == 0 && blocks == 3 && counts.indirect_full_exits == 0);
+    fputs("xlat indirect cache: known BR and RET targets avoid a full exit\n", out);
 }
 
 int t1_check(FILE *out) {
@@ -364,7 +374,7 @@ int t1_check(FILE *out) {
     safe_points(out,guest,cache,code,pc,data);
     cache_reuse(out,guest,cache,code,pc);
     distant_link(out,guest,cache,code,pc,data);
-    indirect_aliases(out,guest,cache,code,pc);
+    indirect_aliases(out,guest,cache,(const uint64_t *)pool,code,pc);
     xl_cpu_free(guest);
     xl_cache_free(cache);
     munmap(pool,POOL);

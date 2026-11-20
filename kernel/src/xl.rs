@@ -45,6 +45,7 @@ pub(crate) struct Counts {
     pub direct_exits: u64,
     pub indirect_probes: u64,
     pub indirect_misses: u64,
+    pub indirect_full_exits: u64,
 }
 
 unsafe extern "C" {

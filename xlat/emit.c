@@ -140,7 +140,13 @@ static void indirect(Gen *g, unsigned rn, bool link) {
     br(g, H);
     patch(g->jit, miss, g->jit->end, 5, 19);
     patch(g->jit, empty, g->jit->end, 5, 19);
-    leave(g, XL_INDIRECT);
+    if (g->jit->counts) {
+        ldr(g, T, C, G_IC_MISSES);
+        addi(g, T, T, 1);
+        str(g, T, C, G_IC_MISSES);
+    }
+    ldr(g, H, C, G_INDIRECT);
+    br(g, H);
 }
 static void branch(Gen *g) {
     uint32_t w = g->w;
