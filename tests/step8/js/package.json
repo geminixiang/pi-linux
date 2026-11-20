@@ -1,0 +1,1 @@
+{"name":"pi-linux-step8","version":"1.0.0","private":true,"scripts":{"test":"node --test test.cjs"},"dependencies":{"picocolors":"1.1.1","is-number":"7.0.0","kind-of":"6.0.3"}}
