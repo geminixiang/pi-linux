@@ -5,6 +5,7 @@ use crate::mm::Mm;
 pub(super) enum Call {
     Io(Outcome),
     Gone,
+    Vfork(u32),
     Killed(u8),
 }
 
@@ -24,7 +25,11 @@ impl Instance {
                 ret(n.map_or_else(neg, i64::from))
             }
             SET_TID_ADDRESS => { task.syscalls.clear_child_tid = a[0]; ret(i64::from(pid)) }
-            CLONE => ret(self.fork(k, pid, task, a).map_or_else(neg, i64::from)),
+            CLONE => match self.fork(k, pid, task, a) {
+                Ok((child, true)) => Call::Vfork(child),
+                Ok((child, false)) => ret(i64::from(child)),
+                Err(e) => ret(neg(e)),
+            },
             WAIT4 => k.wait4(pid, &mut task.image.mm, a),
             EXECVE => match self.exec(k, pid, task, a) {
                 Ok(()) => Call::Gone,
@@ -48,24 +53,33 @@ impl Instance {
             }
             _ => {
                 if let Err(e) = k.maintain_store() { return ret(neg(e)); }
-                Call::Io(task.syscalls.call(&mut k.files, &mut task.image.mm, &mut k.fs, nr, a))
+                k.fs.set_pid(pid);
+                let r = task.syscalls.call(&mut k.files, &mut task.image.mm, &mut k.fs, nr, a);
+                k.fs.set_pid(0);
+                Call::Io(r)
             }
         }
     }
 
-    fn fork(self: &Arc<Self>, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<u32, i32> {
-        if a[0] != u64::from(signal::SIGCHLD) || a[1] != 0 { return Err(EINVAL); }
+    fn fork(self: &Arc<Self>, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<(u32, bool), i32> {
+        let flags = a[0] & !0xff;
+        let vfork = flags == 0x4100;
+        if a[0] & 0xff != u64::from(signal::SIGCHLD) || (!vfork && (flags != 0 || a[1] != 0)) { return Err(EINVAL); }
         if k.procs.len() >= self.config.max_tasks as usize { return Err(EAGAIN); }
         let (group, session) = (k.procs[&pid].group, k.procs[&pid].session);
         let child = k.next_pid;
         let next = child.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(EAGAIN)?;
         let state = xl::State::new(self.config.dual, self.config.fault_guard)?;
-        let mm = task.image.mm.fork()?;
-        // The parent lost W even if the host-thread allocation below fails.
-        task.flush(Change { flush_tlb: true, flush_code: false });
+        let mm = if vfork { task.image.mm.empty_peer()? } else {
+            let mm = task.image.mm.fork()?;
+            // The parent lost W even if the host-thread allocation below fails.
+            task.flush(Change { flush_tlb: true, flush_code: false });
+            mm
+        };
         let mut regs = unsafe { *task.state.cpu.as_ptr() };
         regs.x[0] = 0;
-        let image = loader::Image { mm, pc: regs.pc, sp: regs.sp, main: task.image.main.clone(),
+        if vfork && a[1] != 0 { regs.sp = a[1]; }
+        let mut image = loader::Image { mm, pc: regs.pc, sp: regs.sp, main: task.image.main.clone(),
             interpreter: task.image.interpreter.clone(), interpreter_path: task.image.interpreter_path.clone(),
             path: task.image.path.clone() };
         let inst = self.clone();
@@ -74,11 +88,19 @@ impl Instance {
             .spawn(move || inst.run_task(child)).map_err(|_| EAGAIN)?;
         let mut syscalls = task.syscalls.fork(&mut k.files);
         syscalls.pid = child;
+        if vfork {
+            // Transfer the mm rather than creating simultaneous aliases; the parent
+            // cannot return from clone until the child's exec or exit returns it.
+            std::mem::swap(&mut image.mm, &mut task.image.mm);
+            task.flush(Change { flush_tlb: true, flush_code: true });
+        }
         let child_task = Task { image, syscalls, state, execed: false };
         child_task.bind(self.regprof, regs);
-        k.procs.insert(child, Process::new(pid, group, session, child_task, k.procs[&pid].signals.fork(), None));
+        let mut p = Process::new(pid, group, session, child_task, k.procs[&pid].signals.fork(), None);
+        p.vfork_parent = vfork.then_some(pid);
+        k.procs.insert(child, p);
         k.next_pid = next;
-        Ok(child)
+        Ok((child, vfork))
     }
 
     fn exec(&self, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<(), i32> {
@@ -108,7 +130,7 @@ impl Instance {
         task.bind(self.regprof, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
         if reuse { unsafe { xl::xl_cache_reuse(task.state.cpu.as_ptr()); } }
         task.execed = true;
-        drop(prior);
+        k.return_vfork_mm(pid, prior.mm);
         self.wake.notify_all();
         Ok(())
     }
@@ -121,7 +143,9 @@ impl Instance {
         }
         k.account(&task.state.cache, self.regprof);
         task.syscalls.close_all(&mut k.files);
-        if task.execed && !k.stopping && unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) } != 0 {
+        if k.procs[&pid].vfork_parent.is_some() {
+            k.return_vfork_mm(pid, task.image.mm);
+        } else if task.execed && !k.stopping && unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) } != 0 {
             let Task { image, state, .. } = task;
             k.idle_cache = Some((image.path, state.into_cache()));
         } else {
@@ -147,6 +171,12 @@ impl Instance {
 }
 
 impl Kernel {
+    fn return_vfork_mm(&mut self, pid: u32, mm: Mm) {
+        if let Some(parent) = self.procs.get_mut(&pid).unwrap().vfork_parent.take() {
+            if let Some(p) = self.procs.get_mut(&parent) { p.vfork_result = Some(mm); }
+        }
+    }
+
     fn account(&mut self, cache: &xl::CacheOwner, profile: bool) {
         let mut stats = [0; 2];
         unsafe { xl::xl_cache_stats(cache.as_ptr(), stats.as_mut_ptr()); }
@@ -228,9 +258,10 @@ pub(super) fn trace(pid: u32, nr: u64, args: [u64; 6], result: &Call) {
         Call::Io(Outcome::Return(v, _)) => v.to_string(),
         Call::Io(Outcome::Unsupported) => "-1 ENOSYS".into(),
         Call::Io(Outcome::Sigpipe) => "-1 EPIPE".into(),
-        Call::Io(Outcome::Block | Outcome::BlockUnlocked | Outcome::HostWait(_)) => "<blocked>".into(),
+        Call::Io(Outcome::Block | Outcome::BlockUnlocked | Outcome::Until(_) | Outcome::HostWait(_)) => "<blocked>".into(),
         Call::Io(Outcome::Exit(_)) | Call::Killed(_) => "?".into(),
         Call::Gone => "0".into(),
+        Call::Vfork(child) => child.to_string(),
     };
     let [a, b, c, d, e, f] = args;
     eprintln!("[{pid}] {}({a:#x}, {b:#x}, {c:#x}, {d:#x}, {e:#x}, {f:#x}) = {ret}", syscall::name(nr));

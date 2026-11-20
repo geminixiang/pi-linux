@@ -4,6 +4,7 @@ pub(super) enum IoError {
     Errno(i32),
     Block,
     BlockUnlocked,
+    Until(std::time::Instant),
     HostWait(HostWait),
     Sigpipe,
 }
@@ -26,6 +27,7 @@ impl From<IoResult> for Outcome {
             Err(IoError::Errno(e)) => Self::Return(-i64::from(e), Change::default()),
             Err(IoError::Block) => Self::Block,
             Err(IoError::BlockUnlocked) => Self::BlockUnlocked,
+            Err(IoError::Until(at)) => Self::Until(at),
             Err(IoError::HostWait(w)) => Self::HostWait(w),
             Err(IoError::Sigpipe) => Self::Sigpipe,
         }

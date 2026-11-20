@@ -2,7 +2,7 @@ use super::*;
 use crate::abi::*;
 use crate::host::DirStream;
 
-pub(super) enum OpenData { Host(Arc<HostFile>), Virtual }
+pub(super) enum OpenData { Host(Arc<HostFile>, bool), Virtual }
 enum Source { Host(DirStream), Virtual(std::vec::IntoIter<HostDirent>) }
 struct Cursor { pending: VecDeque<HostDirent>, cookie: u64, source: Source }
 
@@ -19,7 +19,6 @@ pub(crate) struct OpenNode {
 impl Vfs {
     pub(crate) fn open(&mut self, base: Option<&DirPath>, path: &[u8], flags: u32, mode: u32) -> Result<OpenNode, i32> {
         let write = flags & O_ACCMODE != O_RDONLY || flags & (O_CREAT | O_TRUNC) != 0;
-        if write && !self.backend.writable() { return Err(EROFS); }
         let known = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_NOCTTY | O_DIRECTORY
             | O_NOFOLLOW | O_LARGEFILE | O_CLOEXEC | O_NONBLOCK;
         if flags & !known != 0 || flags & O_ACCMODE == O_ACCMODE || flags & (O_CREAT | O_DIRECTORY) == (O_CREAT | O_DIRECTORY) {
@@ -30,17 +29,23 @@ impl Vfs {
         let n = match self.walk(base, path, flags & O_NOFOLLOW == 0 && !exclusive, create)? {
             Walk::Found(_) if exclusive => return Err(EEXIST),
             Walk::Found(n) => n,
-            Walk::Missing(p, name) => self.backend.create(&p, &name, S_IFREG | (mode & 0o7777), vec![], 0)?,
+            Walk::Missing(p, name) => {
+                let i = p.mount();
+                let created = self.backend_mut(&p).create(p.local(), &name, S_IFREG | (mode & 0o7777), vec![], 0)?;
+                Node::in_mount(i, created)
+            }
         };
-        let st = self.backend.getattr(&n)?;
+        if write && !self.backend(&n).writable() { return Err(EROFS); }
+        let st = self.getattr(&n)?;
         let ty = st.mode & S_IFMT;
         if ty == S_IFLNK { return Err(ELOOP); }
         if ty != S_IFDIR && flags & O_DIRECTORY != 0 { return Err(ENOTDIR); }
         if ty == S_IFDIR && write { return Err(EISDIR); }
-        if flags & O_TRUNC != 0 && ty == S_IFREG { self.backend.truncate(&n, 0)?; }
-        let (node, data) = self.backend.open(n, ty)?;
+        if flags & O_TRUNC != 0 && ty == S_IFREG { self.backend_mut(&n).truncate(n.local(), 0)?; }
+        let (local, data) = self.backend(&n).open(n.local().clone(), ty)?;
+        let node = Node::in_mount(n.mount(), local);
         let dir = (ty == S_IFDIR).then(|| node.clone());
-        let st = match &data { OpenData::Host(f) => f.stat()?, OpenData::Virtual => st };
+        let st = match &data { OpenData::Host(f, _) => f.stat()?, OpenData::Virtual => st };
         let key = (st.dev, st.ino);
         Ok(OpenNode { node, dir, data, cursor: None, offset: 0, flags, key })
     }
@@ -63,43 +68,43 @@ impl OpenNode {
         if self.flags & O_ACCMODE == O_WRONLY { return Err(EACCES); }
         let st = self.stat(fs)?;
         if st.mode & S_IFMT != S_IFREG { return Err(ENOTSUP); }
-        let reader = match &self.data { OpenData::Host(f) => FileReader::Host(f.clone()), OpenData::Virtual => fs.backend.map_file(&self.node)? };
+        let reader = match &self.data { OpenData::Host(f, _) => FileReader::Host(f.clone()), OpenData::Virtual => fs.backend(&self.node).map_file(self.node.local())? };
         Ok(FileSource::new(reader, st))
     }
 
     pub(crate) fn stat(&self, fs: &Vfs) -> Result<Stat, i32> {
         match &self.data {
-            OpenData::Host(f) => f.stat(),
-            OpenData::Virtual => fs.backend.getattr(&self.node),
+            OpenData::Host(f, nomode) => f.stat().map(|st| hostfs::project(st, *nomode)),
+            OpenData::Virtual => fs.getattr(&self.node),
         }
     }
     pub(crate) fn read_at(&self, fs: &Vfs, out: &mut [u8], off: u64) -> Result<usize, i32> {
         if self.flags & O_ACCMODE == O_WRONLY { return Err(EBADF); }
         if self.dir.is_some() { return Err(EISDIR); }
         match &self.data {
-            OpenData::Host(f) => f.read_at(out, off),
-            OpenData::Virtual => fs.backend.read_at(&self.node, out, off),
+            OpenData::Host(f, _) => f.read_at(out, off),
+            OpenData::Virtual => fs.backend(&self.node).read_at(self.node.local(), out, off),
         }
     }
     pub(crate) fn write_at(&self, fs: &mut Vfs, data: &[u8], off: u64) -> Result<(usize, u64), i32> {
-        if matches!(&self.data, OpenData::Host(_)) { return Err(EROFS); }
+        if matches!(&self.data, OpenData::Host(..)) { return Err(EROFS); }
         if self.flags & O_ACCMODE == O_RDONLY { return Err(EBADF); }
         let start = if self.flags & O_APPEND != 0 { self.stat(fs)?.size as u64 } else { off };
-        fs.backend.write_at(&self.node, data, start).map(|n| (n, start))
+        fs.backend_mut(&self.node).write_at(self.node.local(), data, start).map(|n| (n, start))
     }
     pub(crate) fn truncate(&self, fs: &mut Vfs, len: u64) -> Result<(), i32> {
         if self.flags & O_ACCMODE == O_RDONLY { return Err(EINVAL); }
-        fs.backend.truncate(&self.node, len)
+        fs.backend_mut(&self.node).truncate(self.node.local(), len)
     }
-    pub(crate) fn setattr(&self, fs: &mut Vfs, attrs: SetAttr) -> Result<(), i32> { fs.backend.setattr(&self.node, attrs) }
+    pub(crate) fn setattr(&self, fs: &mut Vfs, attrs: SetAttr) -> Result<(), i32> { fs.backend_mut(&self.node).setattr(self.node.local(), attrs) }
 
     pub(crate) fn rewind_dir(&mut self) { self.cursor = None; }
 
     fn source(&self, fs: &Vfs) -> Result<Source, i32> {
         if self.dir.is_none() { return Err(ENOTDIR); }
         match &self.data {
-            OpenData::Host(f) => Ok(Source::Host(DirStream::new(&crate::host::open_at(f, c".", true)?)?)),
-            OpenData::Virtual => Ok(Source::Virtual(fs.backend.list(&self.node)?.into_iter())),
+            OpenData::Host(f, _) => Ok(Source::Host(DirStream::new(&crate::host::open_at(f, c".", true)?)?)),
+            OpenData::Virtual => Ok(Source::Virtual(fs.backend(&self.node).list(self.node.local())?.into_iter())),
         }
     }
 

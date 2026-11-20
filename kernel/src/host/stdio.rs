@@ -58,6 +58,18 @@ impl Stdio {
         if r < 0 { Err(errno()) } else { Ok(r as usize) }
     }
 
+    pub(crate) fn ready(&self, guest: u16) -> Result<u16, i32> {
+        let mut events = 0;
+        for (bit, host) in [(1, libc::POLLIN), (2, libc::POLLPRI), (4, libc::POLLOUT)] {
+            if guest & bit != 0 { events |= host; }
+        }
+        let mut fd = libc::pollfd { fd: self.0.as_raw_fd(), events, revents: 0 };
+        if unsafe { libc::poll(&mut fd, 1, 0) } < 0 { return Err(errno()); }
+        Ok([(1, libc::POLLIN), (2, libc::POLLPRI), (4, libc::POLLOUT),
+            (8, libc::POLLERR), (16, libc::POLLHUP), (32, libc::POLLNVAL)]
+            .into_iter().fold(0, |n, (bit, flag)| n | if fd.revents & flag != 0 { bit } else { 0 }))
+    }
+
     pub(crate) fn wait_for(self: &Arc<Self>, write: bool) -> HostWait {
         HostWait(self.clone(), if write { libc::POLLOUT } else { libc::POLLIN })
     }

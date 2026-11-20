@@ -1,0 +1,40 @@
+use super::{PAGE, pt::FramePool};
+use std::sync::{Arc, Mutex};
+
+// A pool frame owned by a sparse TmpFs file, never installed in a guest page table.
+pub(crate) struct OwnedPage { pool: Arc<Mutex<FramePool>>, frame: u64 }
+
+impl OwnedPage {
+    fn new(pool: &Arc<Mutex<FramePool>>) -> Result<Self, i32> {
+        let frame = pool.lock().unwrap().alloc()?;
+        Ok(Self { pool: pool.clone(), frame })
+    }
+
+    pub(crate) fn read(&self, offset: usize, out: &mut [u8]) {
+        assert!(offset + out.len() <= PAGE as usize);
+        unsafe { std::ptr::copy_nonoverlapping((self.frame as *const u8).add(offset), out.as_mut_ptr(), out.len()); }
+    }
+
+    pub(crate) fn write(&mut self, offset: usize, bytes: &[u8]) {
+        assert!(offset + bytes.len() <= PAGE as usize);
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), (self.frame as *mut u8).add(offset), bytes.len()); }
+    }
+
+    pub(crate) fn clear_tail(&mut self, offset: usize) {
+        assert!(offset <= PAGE as usize);
+        unsafe { std::ptr::write_bytes((self.frame as *mut u8).add(offset), 0, PAGE as usize - offset); }
+    }
+}
+
+impl Drop for OwnedPage {
+    fn drop(&mut self) { self.pool.lock().unwrap().release(self.frame); }
+}
+
+#[derive(Clone)]
+pub(crate) struct PoolFrames(Arc<Mutex<FramePool>>);
+impl PoolFrames {
+    pub(crate) fn alloc(&self) -> Result<OwnedPage, i32> { OwnedPage::new(&self.0) }
+}
+impl super::Mm {
+    pub(crate) fn pool_frames(&self) -> PoolFrames { PoolFrames(self.pt.pool.clone()) }
+}

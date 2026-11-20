@@ -27,10 +27,11 @@ pub(crate) struct Proc {
 }
 
 impl Instance {
-    pub(crate) fn new(fs: Vfs, interp: Option<&[u8]>, trace: bool, regprof: bool,
+    pub(crate) fn new(mut fs: Vfs, system: bool, interp: Option<&[u8]>, trace: bool, regprof: bool,
         config: Config, log_fd: Option<File>,
     ) -> Result<Arc<Self>, i32> {
         let pool = crate::mm::Mm::new(config.ram_bytes)?;
+        if system { fs.attach_system(&pool, config.ram_bytes)?; }
         Ok(Arc::new(Self {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(),
                 next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], idle_cache: None }),
@@ -45,7 +46,9 @@ impl Instance {
         if k.procs.len() >= self.config.max_tasks as usize { return Err(abi::EAGAIN); }
         let id = k.next_pid;
         let next = id.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(abi::EAGAIN)?;
+        k.fs.set_pid(id);
         let cwd = cwd.map(|p| k.fs.open(None, p, abi::O_DIRECTORY, 0)).transpose()?.and_then(|f| f.dir);
+        k.fs.set_pid(0);
         let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, cwd.as_ref(), path, argv, env, self.interpreter.as_deref())?;
         signal::map_trampoline(&mut image.mm)?;
         let state = xl::State::new(self.config.dual, self.config.fault_guard)?;
@@ -149,6 +152,9 @@ impl Instance {
     pub(super) fn lock(&self) -> MutexGuard<'_, Kernel> { self.recover(self.k.lock(), |g| g) }
     pub(super) fn wait_lock<'a>(&self, k: MutexGuard<'a, Kernel>) -> MutexGuard<'a, Kernel> {
         self.recover(self.wake.wait(k), |g| g)
+    }
+    pub(super) fn wait_until<'a>(&self, k: MutexGuard<'a, Kernel>, at: Instant) -> MutexGuard<'a, Kernel> {
+        self.recover(self.wake.wait_timeout(k, at.saturating_duration_since(Instant::now())), |g| &mut g.0).0
     }
 }
 

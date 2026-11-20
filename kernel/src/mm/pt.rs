@@ -10,7 +10,7 @@ use super::{errno, CODE, LIMIT, PAGE, WRITE, file::{Backing, PageKey}};
 
 pub(super) const FLAGS: u64 = PAGE - 1;
 
-struct FramePool {
+pub(super) struct FramePool {
     mapping: Mapping,
     refs: Vec<u32>,
     free: BinaryHeap<Reverse<usize>>,
@@ -49,7 +49,7 @@ impl FramePool {
         }
     }
 
-    fn alloc(&mut self) -> Result<u64, i32> {
+    pub(super) fn alloc(&mut self) -> Result<u64, i32> {
         self.reclaim(1);
         let index = if let Some(Reverse(index)) = self.free.pop() {
             debug_assert_eq!(self.refs[index], 0);
@@ -75,7 +75,7 @@ impl FramePool {
         self.refs[index] += 1;
     }
 
-    fn release(&mut self, pte: u64) {
+    pub(super) fn release(&mut self, pte: u64) {
         let index = self.index(pte);
         self.refs[index] -= 1;
         if self.refs[index] == 0 { self.free.push(Reverse(index)); }
@@ -92,7 +92,7 @@ impl FramePool {
 }
 
 pub(super) struct PageTable {
-    pool: Arc<Mutex<FramePool>>,
+    pub(super) pool: Arc<Mutex<FramePool>>,
     root: u64,
 }
 
@@ -159,17 +159,25 @@ impl PageTable {
         let old = self.get(va);
         if old != 0 { return Ok(old); }
         let key = backing.page(delta).ok_or(errno::EFAULT)?;
+        // Read outside the allocator lock: a TmpFs source may own pool frames.
         let mut pool = self.pool.lock().unwrap();
-        let l2 = path(self.root, va, &mut pool)?;
         let frame = if let Some(&frame) = pool.file.get(&key) { frame } else {
+            drop(pool);
             let bytes = backing.file.load(key)?;
-            let frame = pool.alloc()?;
-            // The new frame is unobservable until installed in a page table.
-            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), frame as *mut u8, bytes.len()); }
-            pool.file.insert(key, frame);
-            frame
+            pool = self.pool.lock().unwrap();
+            if let Some(&frame) = pool.file.get(&key) { frame } else {
+                let frame = pool.alloc()?;
+                // The new frame is unobservable until installed in a page table.
+                unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), frame as *mut u8, bytes.len()); }
+                pool.file.insert(key, frame);
+                frame
+            }
         };
-        pool.retain(frame);
+        pool.retain(frame); // path allocation may otherwise recycle this frame
+        let l2 = match path(self.root, va, &mut pool) {
+            Ok(l2) => l2,
+            Err(e) => { pool.release(frame); return Err(e); }
+        };
         let pte = frame | u64::from(perms & !WRITE);
         slot(l2, va >> 12).store(pte, Relaxed);
         Ok(pte)

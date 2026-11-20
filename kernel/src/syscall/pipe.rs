@@ -13,6 +13,11 @@ pub(super) struct Pipe {
 impl Pipe {
     pub(super) fn new() -> Self { Self { reader: true, writer: true, data: VecDeque::new() } }
 
+    pub(super) fn poll(&self, write: bool, interest: u16) -> u16 {
+        if write { (if self.data.len() < CAPACITY { interest & 4 } else { 0 }) | if self.reader { 0 } else { 8 } }
+        else { (if !self.data.is_empty() { interest & 1 } else { 0 }) | if self.writer { 0 } else { 16 } }
+    }
+
     pub(super) fn read(&mut self, mm: &mut Mm, addr: u64, count: u64, nonblock: bool) -> IoResult {
         if count == 0 { return Ok((0, Change::default())); }
         if self.data.is_empty() {

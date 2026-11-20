@@ -22,6 +22,7 @@ pub struct Report {
 pub struct Options<'a> {
     pub root: &'a Path,
     pub store: Option<&'a Path>,
+    pub raw_store: bool,
     pub interpreter: Option<&'a [u8]>,
     pub trace: bool,
     pub regprof: bool,
@@ -58,12 +59,14 @@ struct Process {
     starting: Option<Task>,
     running: Option<Lease>,
     host_wait: Option<Arc<WakeFd>>,
+    vfork_parent: Option<u32>,
+    vfork_result: Option<crate::mm::Mm>,
     zombie: Option<i32>,
 }
 
 impl Process {
     fn new(ppid: u32, group: u32, session: u32, task: Task, signals: Signals, completion: Option<Arc<Completion>>) -> Self {
-        Self { ppid, group, session, execed: false, completion, signals, starting: Some(task), running: None, host_wait: None, zombie: None }
+        Self { ppid, group, session, execed: false, completion, signals, starting: Some(task), running: None, host_wait: None, vfork_parent: None, vfork_result: None, zombie: None }
     }
 
     fn kick(&self) {
@@ -121,7 +124,7 @@ impl Task {
 pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i32> {
     let start = Instant::now();
     let fs = match opts.store { Some(path) => Vfs::open_store(path)?.0, None => Vfs::open_root(opts.root)? };
-    let inst = Instance::new(fs, opts.interpreter, opts.trace, opts.regprof, Config::default(), None)?;
+    let inst = Instance::new(fs, opts.store.is_some() && !opts.raw_store, opts.interpreter, opts.trace, opts.regprof, Config::default(), None)?;
     let proc = inst.spawn(argv, env, None, [0, 1, 2], false, false)?;
     let status = proc.wait(None)?;
     let elapsed = start.elapsed();
@@ -181,6 +184,9 @@ impl Instance {
                     let outcome = self.syscall(&mut k, pid, &mut task, nr, args);
                     if self.trace { trace(pid, nr, args, &outcome); }
                     match outcome {
+                        Call::Io(Outcome::Until(at)) => {
+                            if !k.procs[&pid].signals.ready() { k = self.wait_until(k, at); }
+                        }
                         Call::Io(Outcome::Block | Outcome::BlockUnlocked) => {
                             if matches!(outcome, Call::Io(Outcome::BlockUnlocked)) { self.wake.notify_all(); }
                             if !k.procs[&pid].signals.ready() { k = self.wait_lock(k); }
@@ -207,6 +213,14 @@ impl Instance {
                             }
                             break;
                         }
+                        Call::Vfork(child) => {
+                            while !k.stopping && k.procs[&pid].vfork_result.is_none() { k = self.wait_lock(k); }
+                            if k.stopping { break 'run i32::from(signal::SIGKILL); }
+                            task.image.mm = k.procs.get_mut(&pid).unwrap().vfork_result.take().unwrap();
+                            task.bind(self.regprof, unsafe { *cpu });
+                            unsafe { (*cpu).x[0] = u64::from(child); }
+                            break;
+                        }
                         Call::Io(Outcome::Exit(code)) => break 'run i32::from(code) << 8,
                         Call::Io(Outcome::Sigpipe) => {
                             unsafe { (*cpu).x[0] = neg(abi::EPIPE) as u64; }
@@ -225,6 +239,7 @@ impl Instance {
                     }
                     if k.stopping || k.procs[&pid].signals.ready() { blocked = true; break; }
                 }
+                task.syscalls.deadline = None;
             } else {
                 self.translator_exit(&mut k, pid, &mut task, event);
             }

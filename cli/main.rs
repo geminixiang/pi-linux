@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 mod census;
 
-const USAGE: &str = "usage: pilinux run [--root DIR | --store DIR] [--interp PATH] [--strace] [--log FILE] [--stats] [--regprof] [--] /PROGRAM [ARGS...]\n       pilinux census ELF...\n       pilinux fsck STORE";
+const USAGE: &str = "usage: pilinux run [--root DIR | --store DIR [--raw-store]] [--interp PATH] [--strace] [--log FILE] [--stats] [--regprof] [--] /PROGRAM [ARGS...]\n       pilinux census ELF...\n       pilinux fsck STORE";
 
 fn drive(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
     match args.next().as_deref().and_then(|a| a.to_str()) {
@@ -26,12 +26,13 @@ fn drive(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
             let mut interp = None;
             let mut store = None;
             let mut log_path = None;
-            let (mut trace, mut stats, mut regprof) = (false, false, false);
+            let (mut trace, mut stats, mut regprof, mut raw_store) = (false, false, false, false);
             let first = loop {
                 let arg = args.next().ok_or(USAGE)?;
                 match arg.as_bytes() {
                     b"--root" => root = args.next().ok_or(USAGE)?,
                     b"--store" => store = Some(args.next().ok_or(USAGE)?),
+                    b"--raw-store" => raw_store = true,
                     b"--interp" => interp = Some(args.next().ok_or(USAGE)?),
                     b"--strace" => trace = true,
                     b"--log" => log_path = Some(args.next().ok_or(USAGE)?),
@@ -50,7 +51,7 @@ fn drive(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
                 Some(path) => Box::new(std::fs::File::create(&path).map_err(|e| format!("log {path:?}: {e}"))?),
                 None => Box::new(std::io::stderr()),
             };
-            let report = run(Options { root: Path::new(&root), store: store.as_deref().map(Path::new), interpreter: interp.as_ref().map(|a| a.as_bytes()), trace, regprof, log: &mut log }, &argv, env)
+            let report = run(Options { root: Path::new(&root), store: store.as_deref().map(Path::new), raw_store, interpreter: interp.as_ref().map(|a| a.as_bytes()), trace, regprof, log: &mut log }, &argv, env)
                 .map_err(|errno| format!("run {:?}: Linux errno {errno}", args[0]))?;
             if stats {
                 eprint!("blocks={} bytes={}", report.blocks, report.bytes);

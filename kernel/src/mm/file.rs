@@ -12,7 +12,7 @@ pub(super) struct PageKey {
     offset: u64,
 }
 
-pub(crate) enum Reader { Host(Arc<HostFile>), Store(File) }
+pub(crate) enum Reader { Host(Arc<HostFile>), Store(File), Tmp(Arc<super::TmpObject>) }
 
 pub(crate) struct FileSource { reader: Reader, st: abi::Stat }
 
@@ -28,6 +28,7 @@ impl FileSource {
         match &self.reader {
             Reader::Host(f) => f.read_at(data, off),
             Reader::Store(f) => f.read_at(data, off).map_err(map_error),
+            Reader::Tmp(f) => Ok(f.read_at(data, off)),
         }
     }
 

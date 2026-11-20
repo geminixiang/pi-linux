@@ -13,7 +13,7 @@ tar -xOzf "$archive" ./bin/busybox > "$run/busybox"
 tar -xOzf "$archive" ./lib/ld-musl-aarch64.so.1 > "$run/musl"
 build/store-embed --install "$run/store" "$archive" "$run/busybox" "$run/musl"
 build/pilinux-mac fsck "$run/store" > "$run/fsck.txt"
-build/pilinux-mac run --store "$run/store" --log "$run/guest.log" /bin/busybox tar -cf - . > "$run/guest.tar"
+build/pilinux-mac run --store "$run/store" --raw-store --log "$run/guest.log" /bin/busybox tar -cf - . > "$run/guest.tar"
 DOCKER_HOST="unix://$HOME/.colima/pi-sandbox/docker.sock" docker run --pull=never --rm -i alpine:3.24 sh -ec '
     mkdir /native
     tar -xzpf - -C /native

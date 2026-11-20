@@ -4,7 +4,7 @@ use super::{Fs, Node, OpenData, S_IFDIR, S_IFMT, S_IFREG};
 use crate::{abi::{self, Stat}, host::{self, HostFile}};
 use std::{ffi::CString, path::Path, sync::Arc};
 
-pub(super) struct HostFs { root: HostNode }
+pub(super) struct HostFs { root: HostNode, no_mode: bool }
 
 #[derive(Clone)]
 pub(crate) struct HostNode {
@@ -30,9 +30,14 @@ impl HostNode {
 }
 
 impl HostFs {
-    pub fn new(path: &Path) -> Result<Self, i32> {
-        Ok(Self { root: HostNode::at(vec![Arc::new(host::open_root(path)?)], Vec::new()) })
+    pub fn new_mode(path: &Path, no_mode: bool) -> Result<Self, i32> {
+        Ok(Self { root: HostNode::at(vec![Arc::new(host::open_root(path)?)], Vec::new()), no_mode })
     }
+}
+
+pub(super) fn project(mut stat: Stat, no_mode: bool) -> Stat {
+    if no_mode { stat.mode = (stat.mode & S_IFMT) | if stat.mode & S_IFMT == S_IFDIR { 0o755 } else { 0o644 }; }
+    stat
 }
 
 fn host(n: &Node) -> Result<&HostNode, i32> { if let Node::Host(n) = n { Ok(n) } else { Err(abi::EIO) } }
@@ -59,7 +64,8 @@ impl Fs for HostFs {
 
     fn getattr(&self, node: &Node) -> Result<Stat, i32> {
         let n = host(node)?;
-        if n.name.as_c_str() == c"." { n.parent().stat() } else { host::stat_at(n.parent(), &n.name) }
+        let st = if n.name.as_c_str() == c"." { n.parent().stat() } else { host::stat_at(n.parent(), &n.name) }?;
+        Ok(project(st, self.no_mode))
     }
 
     fn readlink(&self, node: &Node) -> Result<Vec<u8>, i32> {
@@ -73,11 +79,11 @@ impl Fs for HostFs {
         let dir = ty == S_IFDIR;
         let file = Arc::new(host::open_at(n.parent(), &n.name, dir)?);
         if file.stat()?.mode & S_IFMT != ty { return Err(abi::EAGAIN); }
-        if !dir { return Ok((node, OpenData::Host(file))); }
+        if !dir { return Ok((node, OpenData::Host(file, self.no_mode))); }
         let mut dirs = n.dirs.clone();
         let mut parents = n.parents.clone();
         if n.name.as_c_str() != c"." { dirs.push(file.clone()); parents.push(n.name.clone()); }
-        Ok((Node::Host(HostNode::at(dirs, parents)), OpenData::Host(file)))
+        Ok((Node::Host(HostNode::at(dirs, parents)), OpenData::Host(file, self.no_mode)))
     }
 
     fn path(&self, n: &Node) -> Result<Vec<u8>, i32> {

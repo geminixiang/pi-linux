@@ -1,11 +1,16 @@
 mod file;
+mod owned;
 mod pt;
 mod remap;
+mod tmp;
 mod vma;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use file::{FileSource, Reader as FileReader};
+pub(crate) use owned::PoolFrames;
+use owned::OwnedPage;
+pub(crate) use tmp::TmpObject;
 use file::Backing;
 use pt::{PageTable, FLAGS};
 use std::sync::Arc;

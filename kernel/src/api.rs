@@ -85,19 +85,29 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         if cfg.is_null() { return Err(ARG); }
         if cfg.cast::<u32>().read() != 1 { return Err(ABI); }
         let cfg = &*cfg;
-        if cfg.nmounts > 1 || cfg.nmounts == 1 && cfg.mounts.is_null() || cfg.ndns != 0 || cfg.flags & !3 != 0 || cfg.log < -1 {
+        if cfg.nmounts > 64 || cfg.nmounts != 0 && cfg.mounts.is_null() || cfg.ndns != 0 || cfg.flags & !7 != 0 || cfg.log < -1 {
             return Err(ARG);
         }
         let store = Path::new(OsStr::from_bytes(bytes(cfg.store)?));
-        let (fs, recovery) = if cfg.nmounts == 0 {
-            let (fs, report) = Vfs::open_store(store)?;
-            (fs, Some(report))
-        } else {
-            let m = &*cfg.mounts;
-            if bytes(m.guest)? != b"/" || m.flags & !3 != 0 { return Err(ARG); }
-            let _ = host::open_root(store)?;
-            (Vfs::open_root(Path::new(OsStr::from_bytes(bytes(m.host)?)))?, None)
+        let mounts = if cfg.nmounts == 0 { &[] } else { std::slice::from_raw_parts(cfg.mounts, cfg.nmounts) };
+        let (mut fs, recovery) = match mounts {
+            [m] if bytes(m.guest)? == b"/" => {
+                if m.flags & !3 != 0 { return Err(ARG); }
+                let _ = host::open_root(store)?;
+                (Vfs::open_root(Path::new(OsStr::from_bytes(bytes(m.host)?)))?, None)
+            }
+            _ => {
+                let (fs, report) = Vfs::open_store(store)?;
+                (fs, Some(report))
+            }
         };
+        if recovery.is_some() {
+            for m in mounts {
+                let guest = bytes(m.guest)?;
+                if !guest.starts_with(b"/") || guest == b"/" || m.flags & !3 != 0 { return Err(ARG); }
+                fs.attach_host(guest, Path::new(OsStr::from_bytes(bytes(m.host)?)), m.flags & 2 != 0)?;
+            }
+        }
         let mut config = Config::default();
         if cfg.ram != 0 { config.ram_bytes = usize::try_from(cfg.ram).map_err(|_| ARG)?; }
         if cfg.max_tasks != 0 { config.max_tasks = cfg.max_tasks; }
@@ -112,7 +122,7 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
             }
         }
         let log = if cfg.log == -1 { None } else { Some(host::dup_file(cfg.log)?) };
-        let inst = Instance::new(fs, None, false, false, config, log)?;
+        let inst = Instance::new(fs, recovery.is_some() && cfg.flags & 4 == 0, None, false, false, config, log)?;
         if let Some(r) = recovery {
             if r.journal_tail != 0 || r.garbage != 0 || !r.torn.is_empty() || !r.missing.is_empty() {
                 inst.write_log(format!("store recovery: {r:?}").as_bytes());

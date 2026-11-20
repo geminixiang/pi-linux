@@ -11,12 +11,14 @@ static void verify(int ok, const char *what) {
 }
 #define OK(expr) verify((expr) == 0, #expr)
 
-static pl_instance *open_store(const char *dir) {
-    struct pl_config cfg = { .abi = PL_ABI_VERSION, .store_dir = dir, .log_fd = 2 };
+static pl_instance *open_store_mode(const char *dir, uint32_t flags) {
+    struct pl_config cfg = { .abi = PL_ABI_VERSION, .store_dir = dir, .log_fd = 2, .flags = flags };
     pl_instance *inst = NULL;
     OK(pl_open(&cfg, &inst));
     return inst;
 }
+
+static pl_instance *open_store(const char *dir) { return open_store_mode(dir, 0); }
 
 static pl_file *create(pl_instance *inst, const char *path, int mode) {
     pl_file *f = NULL;
@@ -88,12 +90,28 @@ static void selftest(const char *dir, const char *elf) {
     verify(pl_file_read(f, contents, sizeof contents, 0) == PL_E_FAILED, "old file fails after close");
     OK(pl_file_close(f));
     verify(guest(inst, "/bin", args) == (99 << 8), "run after snapshot");
+    struct pl_stat st;
+    OK(pl_stat(inst, "/proc/self/stat", &st));
+    OK(pl_stat(inst, "/dev/shm/..", &st));
+    OK(pl_stat(inst, "/dev/null", &st));
+    verify((st.mode & 0170000) == 0020000, "device type");
+    pl_file *zero;
+    OK(pl_file_open(inst, "/dev/zero", PL_O_RDONLY, 0, &zero));
+    verify(pl_file_read(zero, contents, sizeof contents, 0) == 4 && memcmp(contents, "\0\0\0", 4) == 0, "read /dev/zero");
+    OK(pl_file_close(zero));
+    f = create(inst, "/dev/shm/shmem", 0600);
+    verify(pl_file_write(f, "tmp", 3, 0) == 3, "write TmpFs file");
+    OK(pl_file_close(f));
+    verify(pl_rename(inst, "/dev/shm/shmem", "/shmem") == -18, "cross-device rename");
     OK(pl_close(inst));
-    puts("Writable C ABI: bytes, reentrant readdir, script exec, orphan and reopen");
+    inst = open_store(dir);
+    verify(pl_stat(inst, "/dev/shm/shmem", &st) == -2, "TmpFs is not journaled");
+    OK(pl_close(inst));
+    puts("Writable C ABI: bytes, mounts, reentrant readdir, script exec, orphan and reopen");
 }
 
 static void install(const char *dir, const char *tar, const char *box, const char *musl) {
-    pl_instance *inst = open_store(dir);
+    pl_instance *inst = open_store_mode(dir, PL_STORE_BOOTSTRAP);
     OK(pl_mkdir(inst, "/bin", 0755));
     OK(pl_mkdir(inst, "/lib", 0755));
     copy(inst, "/bin/busybox", box, 0755);
@@ -105,11 +123,22 @@ static void install(const char *dir, const char *tar, const char *box, const cha
     OK(pl_close(inst));
 }
 
+static int status_exit(int status) { return status & 0x7f ? 128 + (status & 0x7f) : status >> 8; }
+
 int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "--selftest") == 0) selftest(argv[2], argv[3]);
     else if (argc == 6 && strcmp(argv[1], "--install") == 0) install(argv[2], argv[3], argv[4], argv[5]);
-    else {
-        fprintf(stderr, "usage: %s --selftest STORE ELF | --install STORE ARCHIVE BUSYBOX MUSL\n", argv[0]);
+    else if (argc == 5 && strcmp(argv[1], "--copy") == 0) {
+        pl_instance *inst = open_store(argv[2]);
+        copy(inst, argv[3], argv[4], 0644);
+        OK(pl_close(inst));
+    } else if (argc >= 5 && strcmp(argv[1], "--run") == 0) {
+        pl_instance *inst = open_store(argv[2]);
+        int status = guest(inst, argv[3], (const char *const *)argv + 4);
+        OK(pl_close(inst));
+        return status_exit(status);
+    } else {
+        fprintf(stderr, "usage: %s --selftest STORE ELF | --install STORE ARCHIVE BUSYBOX MUSL | --copy STORE GUEST HOST | --run STORE CWD ARGV...\n", argv[0]);
         return 2;
     }
     return 0;

@@ -9,6 +9,7 @@ mod io;
 mod locks;
 mod pipe;
 mod path;
+mod poll;
 pub(crate) use files::Files;
 use files::{Descriptor, Fd};
 use io::{IoError, IoResult};
@@ -19,6 +20,7 @@ pub(crate) enum Outcome {
     Exit(u8),
     Block,
     BlockUnlocked,
+    Until(std::time::Instant),
     Sigpipe,
     HostWait(HostWait),
     Unsupported,
@@ -28,6 +30,7 @@ pub(crate) struct Syscalls {
     fds: Vec<Option<Descriptor>>,
     pub(crate) cwd: Option<DirPath>,
     pub(crate) pid: u32,
+    pub(crate) deadline: Option<std::time::Instant>,
     umask: u32,
     pub(crate) clear_child_tid: u64,
 }
@@ -52,12 +55,12 @@ impl Syscalls {
         let fds = stdio.into_iter().map(|s| {
             s.map(|s| files.new_open(Fd::Host(Arc::new(s), Vec::new()), false))
         }).collect();
-        Ok(Self { fds, cwd: None, pid: 0, umask: 0o022, clear_child_tid: 0 })
+        Ok(Self { fds, cwd: None, pid: 0, deadline: None, umask: 0o022, clear_child_tid: 0 })
     }
 
     pub(crate) fn fork(&self, files: &mut Files) -> Self {
         for desc in self.fds.iter().flatten() { files.retain(*desc); }
-        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, umask: self.umask, clear_child_tid: 0 }
+        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, deadline: None, umask: self.umask, clear_child_tid: 0 }
     }
 
     pub(crate) fn close_on_exec(&mut self, files: &mut Files) {
@@ -101,6 +104,9 @@ impl Syscalls {
             PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
             SYS_READ | SYS_WRITE | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
             FLOCK => return self.flock(files, args[0], args[1] as u32).into(),
+            PPOLL => return self.ppoll(files, mm, args).into(),
+            NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
+            CLOCK_GETTIME | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),
             FCNTL if matches!(args[1] as u32, F_GETLK | F_SETLK | F_SETLKW) => return self.record_lock(files, mm, fs, args).into(),
             IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | FSTAT | GETDENTS64 | DUP | DUP3 | SENDFILE | LSEEK => self.file_call(files, mm, fs, nr, args),
             GETCWD | CHDIR | FCHDIR | MKNODAT | MKDIRAT | UNLINKAT | SYMLINKAT | LINKAT | RENAMEAT | RENAMEAT2
@@ -209,7 +215,9 @@ pub(crate) fn name(nr: u64) -> &'static str {
         DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", SENDFILE => "sendfile",
         EXIT_GROUP => "exit_group", SET_TID_ADDRESS => "set_tid_address", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
-        MREMAP => "mremap", MADVISE => "madvise",
+        MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", UNAME => "uname",
+        NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
+        GETTIMEOFDAY => "gettimeofday",
         CLONE => "clone", WAIT4 => "wait4", GETPID => "getpid", GETPPID => "getppid",
         KILL => "kill", SETSID => "setsid", GETSID => "getsid", SETPGID => "setpgid", GETPGID => "getpgid",
         RT_SIGACTION => "rt_sigaction", RT_SIGPROCMASK => "rt_sigprocmask", RT_SIGRETURN => "rt_sigreturn",

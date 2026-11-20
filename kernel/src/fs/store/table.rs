@@ -1,16 +1,17 @@
-use crate::abi::{self, Stat};
+use crate::{abi::{self, Stat}, host::HostDirent};
+use super::SetAttr;
 use std::collections::BTreeMap;
 
-pub(super) const ROOT: u64 = 1;
-pub(super) const TYPE: u32 = 0o170000;
-pub(super) const DIR: u32 = 0o040000;
-pub(super) const FILE: u32 = 0o100000;
-pub(super) const LINK: u32 = 0o120000;
-pub(super) type Time = (i64, i64);
-pub(super) type Names = BTreeMap<Vec<u8>, u64>;
+pub(in crate::fs) const ROOT: u64 = 1;
+pub(in crate::fs) const TYPE: u32 = 0o170000;
+pub(in crate::fs) const DIR: u32 = 0o040000;
+pub(in crate::fs) const FILE: u32 = 0o100000;
+pub(in crate::fs) const LINK: u32 = 0o120000;
+pub(in crate::fs) type Time = (i64, i64);
+pub(in crate::fs) type Names = BTreeMap<Vec<u8>, u64>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Attr {
+pub(in crate::fs) struct Attr {
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
@@ -33,6 +34,15 @@ impl Attr {
 
     pub fn kind(&self) -> u32 { self.mode & TYPE }
 
+    pub fn set(&mut self, a: SetAttr, now: Time) {
+        if let Some(mode) = a.mode { self.mode = self.kind() | (mode & 0o7777); }
+        if let Some(uid) = a.uid { self.uid = uid; }
+        if let Some(gid) = a.gid { self.gid = gid; }
+        if let Some(t) = a.atime { self.times[0] = t; }
+        if let Some(t) = a.mtime { self.times[1] = t; }
+        self.times[2] = now;
+    }
+
     pub fn stat(&self, ino: u64, dev: u64) -> Stat {
         let size = if self.kind() == DIR { 4096 } else { self.size };
         Stat {
@@ -44,7 +54,7 @@ impl Attr {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Node {
+pub(in crate::fs) struct Node {
     pub attr: Attr,
     pub names: Names,
 }
@@ -52,18 +62,18 @@ pub(super) struct Node {
 // A journal record is a transaction over a few keys, not a copy of a directory.
 // In particular a rename's source, replacement and link counts commit together.
 #[derive(Debug)]
-pub(super) enum Edit {
+pub(in crate::fs) enum Edit {
     Put(u64, Attr),
     Entry { dir: u64, name: Vec<u8>, ino: u64 }, // ino=0 deletes this name
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Table {
+pub(in crate::fs) struct Table {
     pub next: u64,
     pub nodes: BTreeMap<u64, Node>,
 }
 
-pub(super) fn check_name(name: &[u8]) -> Result<(), i32> {
+pub(in crate::fs) fn check_name(name: &[u8]) -> Result<(), i32> {
     if name.len() > 255 { return Err(abi::ENAMETOOLONG); }
     if matches!(name, b"" | b"." | b"..") || name.contains(&0) || name.contains(&b'/') {
         return Err(abi::EINVAL);
@@ -120,6 +130,32 @@ impl Table {
             b".." => Ok(self.attr(dir)?.parent),
             _ => names.get(name).copied().ok_or(abi::ENOENT),
         }
+    }
+
+    pub fn path(&self, mut dir: u64) -> Result<Vec<u8>, i32> {
+        let mut parts = Vec::new();
+        while dir != ROOT {
+            let a = self.attr(dir)?;
+            if a.kind() != DIR { return Err(abi::ENOTDIR); }
+            if a.links == 0 { return Err(abi::ENOENT); }
+            let parent = a.parent;
+            let (name, _) = self.names(parent)?.iter().find(|(_, i)| **i == dir).ok_or(abi::ENOENT)?;
+            parts.push(name);
+            dir = parent;
+        }
+        let mut full = vec![b'/'];
+        for part in parts.into_iter().rev() {
+            if full.len() > 1 { full.push(b'/'); }
+            full.extend(part);
+        }
+        Ok(full)
+    }
+
+    pub fn dirents(&self, dir: u64) -> Result<Vec<HostDirent>, i32> {
+        let fixed = [(b".".as_slice(), dir), (b"..".as_slice(), self.lookup(dir, b"..")?)];
+        fixed.into_iter().chain(self.names(dir)?.iter().map(|(n, &i)| (n.as_slice(), i)))
+            .map(|(name, ino)| Ok(HostDirent { ino, kind: (self.attr(ino)?.kind() >> 12) as u8, name: name.to_vec() }))
+            .collect()
     }
 
     pub fn live_dir(&self, dir: u64, name: &[u8]) -> Result<&Names, i32> {

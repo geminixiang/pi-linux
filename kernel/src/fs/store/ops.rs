@@ -1,7 +1,7 @@
 use super::table::*;
 use crate::abi;
 
-pub(super) fn entry(dir: u64, name: &[u8], ino: u64) -> Edit {
+pub(in crate::fs) fn entry(dir: u64, name: &[u8], ino: u64) -> Edit {
     Edit::Entry { dir, name: name.to_vec(), ino }
 }
 

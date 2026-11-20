@@ -16,6 +16,8 @@ extern "C" {
 #define PL_MOUNT_NOMODE 2u
 #define PL_FAULT_GUARD 1u
 #define PL_CACHE_DUAL 2u
+/* Lay down the distro's on-disk tree before mounting /tmp, /dev, /proc and /run. */
+#define PL_STORE_BOOTSTRAP 4u
 
 typedef struct pl_instance pl_instance;
 typedef struct pl_proc pl_proc;

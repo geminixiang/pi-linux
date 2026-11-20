@@ -4,8 +4,8 @@ mod check;
 mod codec;
 mod data;
 mod disk;
-mod ops;
-mod table;
+pub(super) mod ops;
+pub(super) mod table;
 mod vfs;
 #[cfg(test)]
 mod tests;
@@ -65,7 +65,8 @@ impl StoreFs {
         if a.kind() != LINK { return Err(abi::EINVAL); }
         Ok(&a.target)
     }
-    pub(crate) fn names(&self, dir: u64) -> Result<impl Iterator<Item = (&[u8], u64)> + '_, i32> {
+    #[cfg(test)]
+    fn names(&self, dir: u64) -> Result<impl Iterator<Item = (&[u8], u64)> + '_, i32> {
         Ok(self.table.names(dir)?.iter().map(|(n, &ino)| (n.as_slice(), ino)))
     }
 
@@ -99,12 +100,7 @@ impl StoreFs {
     }
     pub(crate) fn setattr(&mut self, ino: u64, a: SetAttr) -> Result<(), i32> {
         let mut attr = self.table.attr(ino)?.clone();
-        if let Some(mode) = a.mode { attr.mode = attr.kind() | (mode & 0o7777); }
-        if let Some(uid) = a.uid { attr.uid = uid; }
-        if let Some(gid) = a.gid { attr.gid = gid; }
-        if let Some(t) = a.atime { attr.times[0] = t; }
-        if let Some(t) = a.mtime { attr.times[1] = t; }
-        attr.times[2] = now();
+        attr.set(a, now());
         self.commit(vec![Edit::Put(ino, attr)])
     }
 

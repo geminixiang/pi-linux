@@ -38,7 +38,7 @@ fn directory_syscalls_resolve_guest_symlinks_and_retry_bad_buffers() {
 }
 
 fn pipe_fixture() -> (Syscalls, Files, Vfs, Mm, u64) {
-    let sys = Syscalls { fds: Vec::new(), cwd: None, pid: 0, umask: 0o022, clear_child_tid: 0 };
+    let sys = Syscalls { fds: Vec::new(), cwd: None, pid: 0, deadline: None, umask: 0o022, clear_child_tid: 0 };
     let fs = Vfs::open_root(std::path::Path::new(".")).unwrap();
     let mut mm = Mm::new(32 * PAGE as usize).unwrap();
     let (base, _) = mm.mmap(0, 16 * PAGE, 3, 0x22).unwrap();
