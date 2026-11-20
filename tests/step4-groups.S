@@ -12,6 +12,22 @@ _start:
     cmp x0, x21
     b.ne fail
 
+    sub sp, sp, #16
+    mov w2, #123
+    str w2, [sp]
+    mov x0, #0
+    mov x1, sp
+    mov x8, #121 // sched_getparam(0, &param)
+    svc #0
+    cbnz x0, fail
+    ldr w2, [sp]
+    cbnz w2, fail
+    mov x0, #0
+    mov x8, #120 // sched_getscheduler(0)
+    svc #0
+    cbnz x0, fail
+    add sp, sp, #16
+
     mov x0, #17
     mov x1, #0
     mov x8, #220 // clone(SIGCHLD)

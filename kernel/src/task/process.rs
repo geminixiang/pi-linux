@@ -28,7 +28,7 @@ pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
         PRCTL => args[0] == control::PR_GET_NAME,
         PRLIMIT64 => args[3] != 0,
         GETRLIMIT => true,
-        SCHED_GETAFFINITY | EPOLL_PWAIT | EPOLL_PWAIT2 | TIMERFD_GETTIME | TIMERFD_SETTIME | GETITIMER | SETITIMER => true,
+        SCHED_GETPARAM | SCHED_GETAFFINITY | EPOLL_PWAIT | EPOLL_PWAIT2 | TIMERFD_GETTIME | TIMERFD_SETTIME | GETITIMER | SETITIMER => true,
         MEMBARRIER => control::is_barrier(args),
         _ => false,
     }
@@ -52,6 +52,13 @@ impl Instance {
                 result(target.syscalls.limits.update(&mut k.spaces[task.image.mm].mm, resource, new, old))
             }
             PRCTL => result(Self::prctl(k, pid, task.image.mm, a)),
+            SCHED_GETSCHEDULER | SCHED_GETPARAM => {
+                if (a[0] as i32) < 0 { return ret(neg(EINVAL)); }
+                if a[0] as u32 != 0 && k.lookup_tid(a[0] as u32).is_none() { return ret(neg(ESRCH)); }
+                // Guest tasks use SCHED_OTHER, with no real-time priority.
+                if nr == SCHED_GETSCHEDULER { ret(0) }
+                else { result(k.spaces[task.image.mm].mm.copy_out(a[1], &0i32.to_le_bytes())) }
+            }
             SCHED_GETAFFINITY | SCHED_SETAFFINITY => match self.affinity(k, pid, task.image.mm, nr, a) {
                 Ok((n, change)) => Call::Io(Outcome::Return(n, change)), Err(e) => ret(neg(e)),
             },

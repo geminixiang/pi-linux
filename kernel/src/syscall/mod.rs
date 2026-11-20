@@ -283,6 +283,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         EPOLL_PWAIT => "epoll_pwait", EPOLL_PWAIT2 => "epoll_pwait2",
         TIMERFD_CREATE => "timerfd_create", TIMERFD_SETTIME => "timerfd_settime", TIMERFD_GETTIME => "timerfd_gettime",
         PRCTL => "prctl", SCHED_GETAFFINITY => "sched_getaffinity", MEMBARRIER => "membarrier",
+        SCHED_GETSCHEDULER => "sched_getscheduler", SCHED_GETPARAM => "sched_getparam",
         CLONE => "clone", WAIT4 => "wait4", GETPID => "getpid", GETPPID => "getppid",
         KILL => "kill", SETSID => "setsid", GETSID => "getsid", SETPGID => "setpgid", GETPGID => "getpgid",
         TKILL => "tkill", TGKILL => "tgkill", SIGALTSTACK => "sigaltstack", RT_SIGACTION => "rt_sigaction", RT_SIGPROCMASK => "rt_sigprocmask", RT_SIGRETURN => "rt_sigreturn",
