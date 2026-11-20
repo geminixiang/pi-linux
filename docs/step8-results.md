@@ -1,8 +1,6 @@
 # Step 8 — Mac development-tool probe
 
-**Open question: keep writable file `MAP_SHARED` out of v1 and defer unmodified `go build`/`go test`, or design writable TmpFs mappings for Go’s linker?** The Alpine linker does not just map telemetry writable. On a fresh output, the VM trace shows `fallocate`, `ftruncate`, then `mmap(PROT_READ|PROT_WRITE, MAP_SHARED)` on `/tmp/go-build…/b001/exe/a.out`. At 889 MiB the Mac reaches the linker but returns `ENOSYS` for `fallocate`; [the packaged Go source](https://go.googlesource.com/go/+/refs/tags/go1.26.11/src/cmd/link/internal/ld/outbuf_mmap.go) tolerates an unsupported filesystem but not a failed output `mmap`. Handling `fallocate` alone cannot pass the gate. No writable mapping or toolchain workaround was added.
-
-**Read-only file-backed `MAP_SHARED` is implemented.** StoreFs publishes descriptor writes to mapped frames, TmpFs shares its object frames, and HostFs uses the lazy snapshot cache. The [shared-mapping results](#shared-mapping-results) record what now passes and the remaining npm and Go blockers.
+**`npm install`, `go build` and `go test` now match the VM on the Mac.** Go was verified with an 889 MiB pool; that is not the small-phone result. A vector `SCVTF` decode fixes npm. TmpFs now supports writable `MAP_SHARED` and mode-0 `fallocate`, which the unmodified Go linker needs for its output under `/tmp`. StoreFs adds mode-0 `fallocate` but its shared mappings stay read-only, as do HostFs mappings. See [the decision](page-cache.md) and [the rerun](#writable-tmpfs-and-node-rerun).
 
 **v1 stays on Alpine packages and musl/static releases.** No glibc root for now ([decisions](decisions.md)). The follow-up fixed the separate Go TLS timeout: cold downloads now pass. The original measurements below remain as a baseline. The [copy-out and StoreFs follow-up](step8-copyout-store.md) removes avoidable syscall stops and the clean-reopen object scan without adding shared mappings.
 
@@ -51,7 +49,7 @@ Cold-target profile runs with pool audit enabled succeeded at both caps, includi
 
 ## Timing and profiles
 
-Wall times below are medians of **three paired runs on the quiet Mac**. The driver ran the VM and Mac commands serially, checked `adb devices` before, between, and after them, and resumed after two emulator appearances. In-progress pairs at those interruptions were discarded. Mac wall time includes C ABI open, command and close/checkpoint; VM time includes `chroot` and the command, not Docker RPC. Cache reset and staging are outside the timed commands. Network cases use live endpoints and include download time. No speed ratio is shown for a failing check. The VM has no pi-linux pool, translated code or lease stops.
+These are the original probe measurements, before the live-cache and writable TmpFs work. Wall times below are medians of **three paired runs on the quiet Mac**. The driver ran the VM and Mac commands serially, checked `adb devices` before, between, and after them, and resumed after two emulator appearances. In-progress pairs at those interruptions were discarded. Mac wall time includes C ABI open, command and close/checkpoint; VM time includes `chroot` and the command, not Docker RPC. Cache reset and staging are outside the timed commands. Network cases use live endpoints and include download time. No speed ratio is shown for a failing check. The VM has no pi-linux pool, translated code or lease stops.
 
 | Check | Exit VM / Mac | Wall VM / Mac (s) | Mac ÷ VM | Mac pool / code MiB | Mac mm / CODE stops |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -151,11 +149,13 @@ Evidence: `build/step8/followup/{baseline,additive,quiet}/`, `build/step8/tls/` 
 
 ## Shared mapping results
 
+This section records the first, **read-only** implementation and its remaining blockers. The [writable TmpFs and Node rerun](#writable-tmpfs-and-node-rerun) is current.
+
 The same `tests/step8-shared-map.c` ELF passed on StoreFs, `/tmp`, and native Alpine (the native runs exclude the intentional deviations); `make check` also covers a HostFs alias and a memfd. The guest fixture went red at `mmap` before the syscall gate. Rust tests cover frame sharing and reclaim, the distinct EOF fault, deterministic StoreFs and TmpFs write/truncate models, a real failed journal write, and the StoreFs inode pin across unlink, sync, fork and a first fault. The shared-map guest cases cover permissions, fork, append, sparse writes, shrink/regrow, and 1,000 shrinks while another process and a thread read.
 
 HostFs reuses the lazy snapshot cache (U3). In a two-page Mac probe through the existing HostFs `MAP_PRIVATE` path, the guest touched page 0 (`A`), the host overwrote both pages with `B`, and the same mapping then returned `AB`. An edit can show on a first fault, not on a resident frame. This is not a whole-file snapshot; see [the deviation](page-cache.md#deviations-from-linux-this-design-adds-or-keeps).
 
-The traced cold native build confirms `/tmp/go-build…/bNNN/_pkg_.a` imports are read-only shared. The 312 MiB Mac runs reach compilation and hit `ENOMEM` on write faults; compiler workers are killed. The 889 MiB runs get past that point and fail at the linker. In a separate VM trace with `/step8/go/probe` removed, the linker maps its TmpFs output read-write, then grows and remaps it. Remove the previous output on both arms of future cold build comparisons; clearing `GOCACHE` alone is not proof of a fresh link.
+The traced cold native build confirms `/tmp/go-build…/bNNN/_pkg_.a` imports are read-only shared. The 312 MiB Mac runs reach compilation and hit `ENOMEM` on write faults; compiler workers are killed. The 889 MiB runs got past that point and failed at the linker. In a separate VM trace with `/step8/go/probe` removed, the linker calls `fallocate` (mode 0), `ftruncate` and writable `MAP_SHARED` on `…/exe/a.out`, then grows and remaps it. [Go’s linker source](https://go.googlesource.com/go/+/refs/tags/go1.26.11/src/cmd/link/internal/ld/outbuf_mmap.go) tolerates a filesystem that reports allocation not supported, but not a failed output mapping. The paired driver now removes the previous output on both arms; clearing `GOCACHE` alone is not proof of a fresh link.
 
 These are **single profiled pairs**, not quiet timings. The implementation stopped at the linker decision before the quiet series. The 889 MiB samples may overlap this task’s BusyBox/crash checks; overlap with the parallel translator work was not ruled out. The Mac time includes open and close. All Go live pages at peak were TmpFs frames. The pool totals include the file data and other committed pool frames, not translator arenas or host RSS.
 
@@ -172,6 +172,35 @@ Both Go profiles at both caps counted zero StoreFs fills and bytes published, an
 BusyBox hit the same 13 unique failures and exit 1 on both arms of the unchanged upstream testsuite driver. The shared crash workload passed 300/300 `SIGKILL` trials: the child closed every descriptor and first faulted a durably unlinked inode through its mapping; the host verified that object existed after the kill and was gone after successful `fsck`. Every run reported two reclaimed orphans, no journal tail, no torn or missing live objects. Its unkilled control also reaped the object after the final mapping disappeared. The unchanged APK kill driver passed 1,000/1,000: 761 needed no object cleanup and 239 reclaimed one object; none reported a journal tail, torn files, or missing files. The shared workload adds no recovery class, just a second orphan to reap. Evidence: `build/step8/live-busybox/`, `build/step8/live-kills/{shared,control}/`.
 
 Evidence: `build/step8/live-native/` (including `go.link.strace`), `live-npm-gate/`, `live-go-gate/`, and `live-profile-889/`. Use `PL_MEMORY_PROFILE_SUMMARY=1` with `STEP8_MODE=profile` for just pool and live-frame totals in the `.mem` files.
+
+## Writable TmpFs and Node rerun
+
+The vector `SCVTF` T1 cases failed against the previous decoder and now pass for `.2s`, `.4s`, and `.2d`. npm installed the same three packages. The lockfile, installed regular-file hashes and symlink targets matched between the two roots. Go at 889 MiB produced matching build/program output and passed `TestLoopback` and `TestAsyncPreemption` on both sides. No packages or toolchain flags were changed.
+
+The same freestanding fixture passed for writable TmpFs mappings and `memfd` on both arms, and for mode-0 allocation on both file backends. The pi-linux-only assertions cover U1, no write promotion on regrowth, fresh private snapshots after mapped stores, execution refusal, and the audit that no remaining mappings pin orphan pages. A Rust test exhausts TmpFs during `fallocate` and verifies that the failed reservation leaves size, data and frame ownership unchanged. `make check`: 56 Rust tests, 1,024 native SIMD comparisons, guest fixtures and Android cross-build.
+
+Pool figures are separate profiled samples, not the timing runs. The 312 MiB Go attempts fail in the compiler at the pool limit; their live-page counts are **not** requirements for a successful build. An 889 MiB run is a Mac cap comparison, not a phone measurement.
+
+| Workload | Cap (MiB) | Exit VM / Mac | Mac pool peak (MiB) | Peak distinct mapped file pages |
+| --- | ---: | --- | ---: | ---: |
+| `npm install` | 312 | 0 / 0 | 65.31 | 64 StoreFs |
+| `go build` + run | 312 | 0 / 1 | 312.00 | 62 TmpFs |
+| `go test` | 312 | 0 / 1 | 312.00 | 60 TmpFs |
+| `go build` + run | 889 | 0 / 0 | 330.75 | 18,453 TmpFs (72.08 MiB) |
+| `go test` | 889 | 0 / 0 | 395.34 | 20,191 TmpFs (78.87 MiB) |
+
+The npm run filled 64 StoreFs frames and published zero bytes. Neither Go run filled StoreFs frames or faulted TmpFs holes; the mapped pages already had backing frames. Evidence: `build/step8/writable-profile-312/`, `writable-go-889/`, `writable-npm-content/`, `writable-native-fixture.out`, and `writable-make-check.log`.
+
+Three serial, unprofiled pairs per row in the timing driver’s quiet mode. No Android emulator was detected and no translator benchmark was observed. These are **not isolated timings**: a pre-existing libc-test container in the same VM was active before and after the series (81% and 71% of one CPU at the two checkpoints). All 12 pairs exited 0 on both sides; stdout matched after normalizing reported durations. Go used a cold build cache and a fresh output; Cargo used a cold target. Mac time includes open and close.
+
+| Workload | Mac cap (MiB) | Median VM / Mac (s) | Mac ÷ VM |
+| --- | ---: | ---: | ---: |
+| `npm install` | 312 | 0.370 / 8.621 | 23.31× |
+| `go build` + run | 889 | 4.457 / 39.734 | 8.92× |
+| `go test` | 889 | 5.394 / 48.270 | 8.95× |
+| `cargo build` + run | 312 | 0.176 / 1.553 | 8.80× |
+
+Evidence: `build/step8/writable-quiet-{312,889}/` and `build/step8/writable-timing-host.txt`.
 
 ## How to rerun
 
@@ -197,8 +226,8 @@ For this probe, “works slowly” means a passing check taking more than 1 s **
 | Works / works slowly / fails | Workload | Smallest next step |
 | --- | --- | --- |
 | Works | Alpine Node `-e` and V8 JIT; `apk add go`; VM-built Go HTTP and SIGURG tests; `apk add rust cargo`, `cargo new`; static `gh`, musl `rg`/`uv`, static `jq`; in-guest download/hash/execute of `jq` | No compatibility changes for these samples. This says nothing about untested CLI subcommands. |
-| Works slowly | `apk add nodejs npm` (2.18 s); staged `npm test` (16.28 s); Rust build/test (2.87/4.24 s) and cold crate build (4.62 s) | Measure general lease drain and translation before designing an optimization. CODE-bit stops account for very little of the npm sample. |
-| Fails | `npm install` in the guest | The first failure is now a missing vector `SCVTF` decode, not the mmap refusal. Stage dependencies until the translator supports it. |
-| Fails | `go build`, `go test` in the guest | 312 MiB exhausts the pool; 889 MiB reaches the linker. Decide whether Go’s writable TmpFs output mapping is in scope. |
+| Works slowly | `apk add nodejs npm` (2.18 s); staged `npm test` (4.715 s); Rust build/test (1.553/2.188 s) and cold crate build (4.62 s) | `npm test` and `cargo test` use the [post-copy-out quiet medians](step8-copyout-store.md#quiet-timing); `cargo build` is from the current rerun. The cold crate result was not rerun. |
+| Works slowly | `npm install` (8.621 s); `go build` and `go test` at 889 MiB (39.734/48.270 s) | See the [latest timings and the VM overlap](#writable-tmpfs-and-node-rerun). |
+| Fails at the 312 MiB cap | `go build`, `go test` | Compiler workers hit the pool limit. Both pass at 889 MiB; no default pool or eviction change was made. |
 | Works after follow-up | Cold `go mod download` | INET watches now use the existing bounded host-readiness retry. Three cold downloads on each side matched. |
 | Fails on both sides | GNU `uv`, official Node tarball (bare and with `gcompat`) | Use musl uv and Alpine Node. No glibc root in v1. |
