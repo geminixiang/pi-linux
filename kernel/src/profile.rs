@@ -59,9 +59,27 @@ struct Metrics {
     revocation_max_ns: AtomicU64,
     revocations: AtomicU64,
     with_runner: AtomicU64,
+    code_prepare: AtomicU64,
+    code_write: AtomicU64,
+    code_stop_count: AtomicU64,
+    code_stop_ns: AtomicU64,
+    code_stop_max_ns: AtomicU64,
+    code_drain_ns: AtomicU64,
 }
 
 impl Profiler {
+    pub(crate) fn code_bit(&self, write: bool, stop: Option<(Duration, Duration)>) {
+        let events = if write { &self.metrics.code_write } else { &self.metrics.code_prepare };
+        events.fetch_add(1, Relaxed);
+        if let Some((elapsed, drain)) = stop {
+            let ns = elapsed.as_nanos() as u64;
+            self.metrics.code_stop_count.fetch_add(1, Relaxed);
+            self.metrics.code_stop_ns.fetch_add(ns, Relaxed);
+            self.metrics.code_stop_max_ns.fetch_max(ns, Relaxed);
+            self.metrics.code_drain_ns.fetch_add(drain.as_nanos() as u64, Relaxed);
+        }
+    }
+
     pub(crate) fn lock_wait(&self, elapsed: Duration) {
         self.metrics.lock_wait_ns.fetch_add(elapsed.as_nanos() as u64, Relaxed);
     }
@@ -115,6 +133,12 @@ impl Profiler {
                 let _ = writeln!(f, "mm_drain_max\t{:.9}", totals.drain_max_ns.load(Relaxed) as f64 / 1e9);
                 let _ = writeln!(f, "mm_revocation_count\t{}", totals.revocations.load(Relaxed));
                 let _ = writeln!(f, "mm_revocation_with_runner_count\t{}", totals.with_runner.load(Relaxed));
+                let _ = writeln!(f, "code_bit_prepare_count\t{}", totals.code_prepare.load(Relaxed));
+                let _ = writeln!(f, "code_bit_write_count\t{}", totals.code_write.load(Relaxed));
+                let _ = writeln!(f, "code_bit_stop_count\t{}", totals.code_stop_count.load(Relaxed));
+                let _ = writeln!(f, "code_bit_stop_sum\t{:.9}", totals.code_stop_ns.load(Relaxed) as f64 / 1e9);
+                let _ = writeln!(f, "code_bit_stop_max\t{:.9}", totals.code_stop_max_ns.load(Relaxed) as f64 / 1e9);
+                let _ = writeln!(f, "code_bit_drain_sum\t{:.9}", totals.code_drain_ns.load(Relaxed) as f64 / 1e9);
                 for (id, seconds) in times.iter().enumerate().filter(|(_, t)| **t > 0.0) {
                     let name = match id {
                         WAIT => "no_active_worker", OTHER => "kernel_other", CODE => "translated_code",

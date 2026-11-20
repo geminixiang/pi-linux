@@ -244,6 +244,11 @@ impl Mm {
 
 impl Mm {
     #[cfg(feature = "xlat")]
+    pub(crate) fn code_write_fault(&self, addr: u64, access: u8) -> bool {
+        access == WRITE && self.pt.get(addr) & CODE != 0 && self.check(addr, WRITE).is_ok()
+    }
+
+    #[cfg(feature = "xlat")]
     pub(crate) fn fault_needs_stop(&self, addr: u64, access: u8) -> bool {
         if access != WRITE { return false; }
         let Some(prot) = self.vmas.prot(addr) else { return false; };

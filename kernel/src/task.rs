@@ -350,7 +350,15 @@ impl Instance {
                 let revoked;
                 (k, revoked) = if needs_stop { self.revoke(k, space_id, pid) } else { (k, None) };
                 let _phase = profile::scope(if matches!(event, xl::FAULT | xl::CODE_WRITABLE) { profile::FAULT } else { profile::OTHER });
+                let code_bit = self.profiler.as_ref().and_then(|profiler| {
+                    let write = event == xl::FAULT && {
+                        let regs = unsafe { &*cpu };
+                        k.spaces[space_id].mm.code_write_fault(regs.fault_addr, regs.fault_access as u8)
+                    };
+                    (write || event == xl::CODE_WRITABLE).then_some((profiler, write))
+                });
                 self.translator_exit(&mut k, pid, &mut task, event);
+                if let Some((profiler, write)) = code_bit { profiler.code_bit(write, revoked.as_ref().map(space::Stop::times)); }
                 self.resume(&mut k, space_id, pid, revoked);
             }
         };

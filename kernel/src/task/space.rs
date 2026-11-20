@@ -96,6 +96,12 @@ pub(super) struct Stop {
     with_runner: bool,
 }
 
+impl Stop {
+    pub(super) fn times(&self) -> (Duration, Duration) {
+        (self.started.elapsed(), self.drained.duration_since(self.started))
+    }
+}
+
 impl Instance {
     pub(super) fn await_resume<'a>(&self, mut k: MutexGuard<'a, Kernel>, id: SpaceId) -> MutexGuard<'a, Kernel> {
         while !k.stopping && k.spaces[id].leases.stopped() { k = self.wait_lock(k); }
