@@ -64,12 +64,12 @@ All of this is metadata of the arena, written under the translator mutex or unde
 
 | | Today | Variant A | Variant B (§7) |
 | --- | ---: | ---: | ---: |
-| Block record, per slot | 96 B | 112 B | 104 B |
-| Block records per block | 123 B | 143 B | 133 B |
+| Block record, per slot | 96 B | 112 B | 112 B (built: `page_next`, `words`, the two link indices of U1a, the list of old first words) |
+| Block records per block | 123 B | 143 B | 143 B |
 | Links per block | 9.7 B (8 B × 1.21 edges that have a stub) | 22.4 B (16 B × 1.40) | 9.7 B, plus 8 B per retirement |
 | Page map | — | 16 B per code page; under 2 B per block if a page has eight blocks (estimate) | same |
 | Stubs added to emitted code | — | 4.6 B (+1.56%); `node -e` 6.9 B (+2.33%) | none |
-| **Added per block** | | **about 40 B (14% of its host code)** | **about 12 B** |
+| **Added per block** | | **about 40 B (14% of its host code)** | **about 22 B** |
 
 For an arena filled to its 32 MiB reservation (about 112,000 blocks) variant A adds about 4.3 MiB, on top of roughly 18 MiB of records, links and hash tables that such an arena has today (estimate from the same ratios). 72 of the 96 bytes of a block record are the counters of `--regprof`; keeping them in a side array that exists only when profiling is on would save 92 bytes per block. That is a separate, optional commit.
 
@@ -247,7 +247,7 @@ The smallest path to the gain is 0, 2, 3 with variant B and 0, 1, 2, 3 with vari
 | | A: remove every reference | B: stub at the entry |
 | --- | --- | --- |
 | Emitted code | +1.6–2.3% (*measured today*) | unchanged |
-| Metadata per block | about 35 B | about 20 B, plus 8 B per retirement |
+| Metadata per block | about 35 B | about 22 B, plus 8 B per retirement |
 | Work under the stop, per retired block | its incoming and outgoing edges, one synchronised word each | five to seven words, and two link marks |
 | After the page is translated again | edges and cache entries point at the new block | old edges and cache entries take one more unconditional branch |
 | Reusable at the end of the stop (§3) | the whole block | all but its first word and an in-place stub; the block's own waiting edges are already dead (U1a) |

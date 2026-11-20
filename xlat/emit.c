@@ -104,6 +104,8 @@ void direct(Gen *g, uint64_t target) {
     patch(j, site, site + 1, 0, 26);
     j->links[j->nlinks++] = (Link){site, b->pending};
     b->pending = j->nlinks;
+    // The site is a word of this block: retiring the block cancels the link.
+    g->block->out[g->nout++] = j->nlinks;
     imm(g, A, target);
     leave(g, XL_DISPATCH);
 }

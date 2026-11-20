@@ -42,6 +42,13 @@ int xl_guard_init(void);
 void xl_cpu_set_guard(XlCpu *, int enabled);
 int xl_test_wild(XlCpu *, int *detail);
 void xl_cache_flush(XlCache *);
+/* Retire the blocks translated from the guest pages that overlap
+ * [start, start + len); every other block stays published. Same contract as
+ * xl_cache_flush: no CPU bound to the cache is inside xl_run. A nonzero
+ * result means the whole cache was flushed instead and says why. */
+enum XlInvalidation { XL_RETIRED, XL_FLUSHED_BOUND, XL_FLUSHED_ERROR };
+typedef struct { uint64_t pages, blocks, bytes; } XlRetired;
+enum XlInvalidation xl_cache_invalidate(XlCache *, uint64_t start, uint64_t len, XlRetired *retired);
 void xl_cache_free(XlCache *);
 void xl_cpu_bind(XlCpu *, const uint64_t *pt_root, XlCache *);
 enum XlExit xl_run(XlCpu *);

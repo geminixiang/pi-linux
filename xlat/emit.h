@@ -7,14 +7,22 @@
 enum { A = 12, T = 13, H = 14, S = 15, C = 10, SP = 11, Z = 31 };
 enum { MAX_INSNS = 64, INITIAL_BLOCK_BITS = 15, MAX_BLOCK_WORDS = 4096 };
 typedef uint32_t Pos;
-typedef struct {
+typedef struct Block Block;
+struct Block {
     uint64_t pc;
     _Atomic Pos code_plus1;
+    unsigned pending;  // links to patch when this pc is published
+    Block *page_next;  // published blocks translated from the same guest page
+    unsigned out[2];   // this block's own links that may still wait on a target
+    unsigned forward;  // first words of retired code for this pc
+    Pos words;         // host words of the published code
     uint64_t count;
-    unsigned pending;
     uint16_t regs[32];
-} Block;
+};
+// A link whose site was retired with its block: publication must not patch it.
+#define XL_DEAD_SITE UINT32_MAX
 typedef struct { Pos site; unsigned next; } Link;
+typedef struct { uint64_t key; Block *first; } PageSlot; // key is the page address | 1
 typedef struct BlockTable BlockTable;
 typedef struct BlockSlab BlockSlab;
 enum { REUSE_PAGE_BITS = 10, REUSE_PAGES = 1 << REUSE_PAGE_BITS };
@@ -37,6 +45,9 @@ struct XlCache {
     bool profile, poll, counts;
     BlockSlab *blocks;
     Link *links;
+    PageSlot *pages;
+    unsigned page_bits, npages;
+    uint64_t retired; // bytes of retired host code not reused since the last flush
 };
 typedef struct {
     uint32_t host_op;
@@ -57,7 +68,7 @@ typedef struct {
     uint32_t w;
     uint32_t regs;
     Cold cold[MAX_INSNS];
-    unsigned ncold;
+    unsigned ncold, nout;
     Pos poll_site, start;
 } Gen;
 
@@ -88,6 +99,12 @@ bool xl_table_init(XlCache *);
 void xl_table_clear(XlCache *); // no runners
 void xl_table_drop(XlCache *); // no runners
 bool xl_table_reserve(XlCache *); // translator lock held; reserves one block and two targets
+bool xl_links_reserve(XlCache *, unsigned n); // translator lock held
+bool xl_pages_reserve(XlCache *); // translator lock held; room for one more guest page
+void xl_pages_add(XlCache *, Block *); // translator lock held, after reserve
+void xl_pages_clear(XlCache *); // no runners
+void xl_pages_drop(XlCache *); // no runners
+void xl_cache_usage(const XlCache *); // reports to the observer
 Block *xl_table_next(const XlCache *, unsigned *cursor); // no writers
 Block *block_slot(XlCache *, uint64_t pc); // translator lock held, after reserve
 Pos xl_lookup(const XlCache *, uint64_t pc); // returns code_plus1, or zero

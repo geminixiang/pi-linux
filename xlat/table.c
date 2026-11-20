@@ -110,14 +110,17 @@ bool xl_table_reserve(XlCache *cache) {
         cache->blocks = s;
         cache->metadata_bytes += sizeof(*s);
     }
-    if (cache->nlinks + 2 > cache->link_cap) {
-        unsigned cap = cache->link_cap ? cache->link_cap * 2 : 1024;
-        Link *p = realloc(cache->links, cap * sizeof(*p));
-        if (!p) return false;
-        cache->links = p;
-        cache->metadata_bytes += (cap - cache->link_cap) * sizeof(*p);
-        cache->link_cap = cap;
-    }
+    return xl_links_reserve(cache, 2);
+}
+
+bool xl_links_reserve(XlCache *cache, unsigned n) {
+    if (cache->nlinks + n <= cache->link_cap) return true;
+    unsigned cap = cache->link_cap ? cache->link_cap * 2 : 1024;
+    Link *p = realloc(cache->links, cap * sizeof(*p));
+    if (!p) return false;
+    cache->links = p;
+    cache->metadata_bytes += (cap - cache->link_cap) * sizeof(*p);
+    cache->link_cap = cap;
     return true;
 }
 

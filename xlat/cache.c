@@ -167,15 +167,18 @@ size_t xl_cache_observe(XlCache *cache, void (*observe)(const void *, const XlCa
     cache->observer_ctx = ctx;
     return cache->metadata_bytes;
 }
-static void usage(const XlCache *cache) {
+void xl_cache_usage(const XlCache *cache) {
     if (cache->observer) cache->observer(cache->observer_ctx, cache, 4u * cache->end, cache->nslots, cache->metadata_bytes);
 }
+static void usage(const XlCache *cache) { xl_cache_usage(cache); }
 void xl_cache_flush(XlCache *cache) {
     collect(cache, cache->regs);
     cache->generation++;
     cache->nsaved = 0;
     cache->end = 0;
+    cache->retired = 0;
     xl_table_clear(cache);
+    xl_pages_clear(cache);
     usage(cache);
 }
 void xl_cache_free(XlCache *cache) {
@@ -183,6 +186,7 @@ void xl_cache_free(XlCache *cache) {
     munmap(cache->exec, cache->map_bytes);
     pthread_mutex_destroy(&cache->translator);
     free(cache->snapshot);
+    xl_pages_drop(cache);
     xl_table_drop(cache);
     munmap(cache->code, cache->map_bytes);
     free(cache);
@@ -260,7 +264,7 @@ static enum XlExit translate(Cpu *cpu, Pos *pos, GuestBlock *sample) {
     enum XlExit reason;
     const uint8_t *code = xl_code_page(cpu, pc, &reason);
     if (!code) return reason;
-    if (!xl_table_reserve(cache)) { cpu->error = ENOMEM; return XL_HOST_ERROR; }
+    if (!xl_table_reserve(cache) || !xl_pages_reserve(cache)) { cpu->error = ENOMEM; return XL_HOST_ERROR; }
     Block *block = block_slot(cache, pc);
     Pos start = cache->end;
     Gen g = {.jit = cache, .block = block, .pc = pc, .start = start};
@@ -284,8 +288,11 @@ static enum XlExit translate(Cpu *cpu, Pos *pos, GuestBlock *sample) {
         if (terminal) break;
     }
     if (!terminal) direct(&g, g.pc);
+    // Invalidation by guest page relies on this: a block reads one page.
+    assert(!((pc ^ last_pc) & GUEST_PAGE_MASK));
     cold_paths(&g);
     poll_exit(&g, last_pc);
+    block->words = cache->end - start;
     xl_test_hook(cache, XL_LAST_WORD);
     xl_sync_code(cache, start, cache->end);
     xl_test_hook(cache, XL_SYNCED);
@@ -299,9 +306,13 @@ static enum XlExit translate(Cpu *cpu, Pos *pos, GuestBlock *sample) {
     atomic_store_explicit(&cache->publication, generation + 2, memory_order_release);
     xl_test_hook(cache, XL_EPOCH_COMMITTED);
     for (unsigned link = block->pending; link; link = cache->links[link - 1].next)
-        xl_patch_branch(cache, cache->links[link - 1].site, start);
+        if (cache->links[link - 1].site != XL_DEAD_SITE) xl_patch_branch(cache, cache->links[link - 1].site, start);
     xl_test_hook(cache, XL_PATCHED);
     block->pending = 0;
+    // First words of this pc's retired code: kept, so no chain of branches forms.
+    for (unsigned link = block->forward; link; link = cache->links[link - 1].next)
+        xl_patch_branch(cache, cache->links[link - 1].site, start);
+    xl_pages_add(cache, block);
     cache->nblocks++;
     cache->nbytes += 4 * (cache->end - start);
     usage(cache);

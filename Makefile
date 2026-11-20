@@ -31,11 +31,13 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 
 .PHONY: check check-local
 check: build/step8-shared-map build/vdso-counter build/vdso-clock
-check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout
+check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
 	./build/t1-mac
 	./build/xlat-shared-mac
+	./build/xlat-inval-mac
+	./build/xlat-inval-tsan
 	./build/pilinux-mac run --root . /build/vdso-counter
 	./build/pilinux-mac run --root . /build/vdso-clock
 	@status=0; ./build/pilinux-mac run --root . /build/write-stderr >build/write.stdout 2>build/write.stderr || status=$$?; \
@@ -126,7 +128,7 @@ build/decode-check: tests/decode.c xlat/decode.c xlat/decode.h xlat/fp-leaves.in
 check-local: build/probe-mac $(EDGES)
 	bash tests/check.sh ./build/probe-mac
 
-XLAT_SRC := cache table decode emit mem mmu entry guard caps
+XLAT_SRC := cache table page decode emit mem mmu entry guard caps
 XLAT_DEPS := $(wildcard xlat/*.h xlat/include/*.h xlat/*.inc)
 XLAT_FLAGS := -O2 -std=c11 $(WARN) -Ixlat/include
 MAC_CC := $(CC) -arch arm64 -D_DARWIN_C_SOURCE
@@ -148,8 +150,13 @@ build/t1-mac: tests/t1.c tests/t1-native.S tests/t1-cases.inc build/mac/libxlat.
 	$(MAC_CC) $(XLAT_FLAGS) $(filter-out %.inc,$^) -o $@
 build/t1-android: tests/t1.c tests/t1-native.S tests/t1-cases.inc build/android/libxlat.a
 	$(ANDROID_CC) $(XLAT_FLAGS) $(filter-out %.inc,$^) -o $@
-build/xlat-shared-mac: tests/xlat-shared.c xlat/cache.c xlat/table.c xlat/emit.c build/mac/libxlat.a
+build/xlat-shared-mac: tests/xlat-shared.c xlat/cache.c xlat/table.c xlat/page.c xlat/emit.c build/mac/libxlat.a
 	$(MAC_CC) $(XLAT_FLAGS) -DXL_TEST_HOOKS $^ -o $@
+build/xlat-inval-mac: tests/xlat-inval.c xlat/cache.c xlat/table.c xlat/page.c xlat/emit.c build/mac/libxlat.a
+	$(MAC_CC) $(XLAT_FLAGS) -DXL_TEST_HOOKS $^ -o $@
+# The translator's C and the harness are instrumented; generated code is not.
+build/xlat-inval-tsan: tests/xlat-inval.c xlat/cache.c xlat/table.c xlat/page.c xlat/emit.c build/mac/libxlat.a
+	$(MAC_CC) $(XLAT_FLAGS) -g -fsanitize=thread -DXL_TEST_HOOKS $^ -o $@
 
 build/vdso-counter: tests/vdso-counter.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
