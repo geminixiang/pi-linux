@@ -1,8 +1,10 @@
 # Step 7 results — Mac / aarch64 Alpine VM
 
-**Decision needed before closing Step 7: pull forward more Linux behavior for the fixed Python subset, or explicitly scope the parity gate?** The stock suite exercises guest credentials and supplementary groups, affinity and priority, `O_PATH`, descriptor enumeration and pipe sizing, and file-to-socket `sendfile`. The smoke workload does not. No subtests were excluded, and no policy for guest credentials or scheduling was added.
+**Python parity design blocker: extended attributes.** The [follow-up decision](decisions.md) pulls the listed Linux behavior forward and allows only PTY exclusions. The stock VM passes `test.test_os.ExtendedAttributeTests.test_fds`, `.test_lpath`, and `.test_simple`; pi-linux skips all three. `Fs` exposes no xattr operations, and StoreFs has no xattr state in its inode, journal or snapshot formats. A transient or host-backed stub would not implement writable guest filesystem semantics. Decide the scope and persistence of guest xattrs (including which namespaces and backends to support) before landing that design. No additional exclusions were made. `copy_file_range`, `splice`, and `/proc/self/status` also cause native-pass/guest-skip differences and are not exclusions.
 
-**Separate cache question: should Step 7 change the image-cache limits for Python?** Two consecutive `python3 -c pass` commands in a single instance both translated from scratch. Both exit snapshots rejected the arena after collecting 64 pages; there was no reuse validation. The arena also reached the 24,576-slot flush threshold at about 4.2 MiB of a 32 MiB reservation (four resets across the pair). Snapshot capacity and block-table capacity are separate limits. Neither was changed.
+The only planned parity exclusions are `test.test_os.PseudoterminalTests.test_open_via_ptsname`, `.test_openpty`, and `.test_posix_pty_functions` (no terminal by design). `test_pipe_spawnl` stays in scope: it uses a pipe, not a PTY.
+
+**Python image-cache design blocker: the saved code includes DSOs that are not mapped at `pl_spawn`.** The table now grows and the raised limit saves 325 executable pages. On the second `python3 -c pass`, 280 of them fault with `EFAULT` before the guest loader runs; the original byte validation correctly rejects reuse. The first missing page (`0x6fffbe9000`) is in a later executable `mmap` from the guest dynamic loader. A larger limit alone cannot give a safe hit. Decide whether to defer arena activation until the guest mappings exist, or keep only a separately validated loader-prefix cache. Do not accept unresolved pages in a reusable arena: direct branches can enter their translated blocks without a dispatcher lookup.
 
 ## Scope
 
@@ -30,7 +32,9 @@ The Python runs use the same signed Alpine test APK, seed `20261120`, and seven 
 
 ## Startup and lease revocation
 
-Nine uninstrumented C ABI pairs time `pl_spawn` through successful `pl_wait`, with a fresh instance for each pair and a 256 MiB guest pool. Median `pl_open` was **35.8 ms**; first `python3 -c pass` **86.9 ms**; immediate second start **84.7 ms**. Median open plus the first command was **122.1 ms**. The second start has warmed host/store state, not a warm image cache (zero hits in a separate profiled pair). This is a Mac proxy only; no S24 latency claim.
+Follow-up (after table growth): the first instrumented pair took **82.3 ms** cold and **63.1 ms** on the next start. The second start was a validation **miss**, not a warm-cache sample. Python used **37,015 slots** and **6.05 MiB of emitted code** instead of resetting on the old table limit. The 32 MiB arena reservation is unchanged. The Mac concurrency fixture grows the table with a live source block and a waiting edge, checks old and new dispatch tables, then checks the usual publication and branch-patch interleavings. Evidence: `build/step7/followup/python-cache-timing.tsv`, `python-validation.tsv`, `python-maps.strace`, and `growth-final-check.log` in the same directory.
+
+Before table growth, nine uninstrumented C ABI pairs time `pl_spawn` through successful `pl_wait`, with a fresh instance for each pair and a 256 MiB guest pool. Median `pl_open` was **35.8 ms**; first `python3 -c pass` **86.9 ms**; immediate second start **84.7 ms**. Median open plus the first command was **122.1 ms**. The second start has warmed host/store state, not a warm image cache (zero hits in a separate profiled pair). This is a Mac proxy only; no S24 latency claim.
 
 | Workload | Stops (with a runner) | Drain sum / max | Stop-to-resume sum / max |
 | --- | ---: | ---: | ---: |
@@ -43,6 +47,8 @@ Nine uninstrumented C ABI pairs time `pl_spawn` through successful `pl_wait`, wi
 Drain measures from the stop request (including kicks and lock reacquisition) until outstanding runner leases are gone. Stop-to-resume also includes handling the operation that needed the stop. Sums cover all events and can overlap across address spaces; they are not exclusive wall-clock time. The Python suite's drain sum was under 0.7% of its 178.16 s profiled wall time, even before accounting for overlap. The goal programs do not justify the grace-period upgrade on the Mac.
 
 ## Code and guest memory
+
+These are the original measurements used for the three [decisions](decisions.md), before the follow-up table growth. The follow-up startup sample is above; the full suite measurements have not been repeated with the larger table.
 
 Per-process columns are the largest PID high-water marks, deduplicating arenas shared by threads in one process. Instance peaks count each allocated arena once, including fork-shared and idle arenas. Bytes and slots are separate event-based high-water marks; a PID can temporarily bind both old and new arenas during exec. Slots include placeholders. Full per-PID figures are in the memory JSON, with the exec image names.
 
