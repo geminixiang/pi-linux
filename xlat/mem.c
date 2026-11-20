@@ -99,7 +99,7 @@ void memory_insn(Gen *g) {
         c->split = emit(g, 0xb5000000 | T);
     }
     eor_lsr(g, T, A, A, TLB_BITS);
-    ubfx(g, T, T, PAGE_BITS, TLB_BITS);
+    ubfx(g, T, T, GUEST_PAGE_BITS, TLB_BITS);
     addi(g, H, C, G_TLB);
     addr(g, H, H, T, 4);
     ldp_entry(g);

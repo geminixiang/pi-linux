@@ -25,9 +25,9 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 
-enum { PAGE_BITS = 12, PAGE_SIZE = 4096, TLB_BITS = 8, IC_BITS = 6,
+enum { GUEST_PAGE_BITS = 12, GUEST_PAGE_SIZE = 4096, TLB_BITS = 8, IC_BITS = 6,
        XL_DISPATCH = 8, XL_INDIRECT = 9 };
-#define PAGE_MASK (~UINT64_C(4095))
+#define GUEST_PAGE_MASK (~UINT64_C(4095))
 #define VA_LIMIT (UINT64_C(1) << 39)
 typedef struct { uint64_t tag, addend; } TlbEntry;
 typedef struct { uint64_t tag; const void *code; } IcEntry;
@@ -46,6 +46,7 @@ typedef struct {
     uint8_t *split_lo, *split_hi;
     unsigned split_first, split_bytes;
     bool guard;
+    int error;
     _Alignas(16) uint8_t bounce[64];
 } Cpu;
 

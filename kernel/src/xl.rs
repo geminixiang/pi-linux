@@ -40,7 +40,7 @@ unsafe extern "C" {
     pub fn xl_guard_init() -> c_int;
     fn xl_cpu_set_guard(cpu: *mut Cpu, enabled: c_int);
     pub fn xl_test_wild(cpu: *mut Cpu, detail: *mut c_int) -> c_int;
-    pub fn xl_cache_error(cache: *const Cache) -> c_int;
+    pub fn xl_cpu_error(cpu: *const Cpu) -> c_int;
     fn xl_cache_free(cache: *mut Cache);
     pub fn xl_cpu_set_pool(cpu: *mut Cpu, base: *const c_void, bytes: usize);
     pub fn xl_cpu_bind(cpu: *mut Cpu, root: *const u64, cache: *mut Cache);

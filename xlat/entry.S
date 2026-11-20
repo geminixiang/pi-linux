@@ -80,6 +80,7 @@ NAME(xl_enter):
     vector_lanes ldp
     gp ldp
     hot ldr
+    isb // synchronise this core before entering published code
     br x15
 
 // x12 = next guest pc, x13 = exit reason.

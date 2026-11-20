@@ -2,30 +2,33 @@
 #define XL_EMIT_H
 #include "cpu.h"
 #include "decode.h"
+#include <pthread.h>
 
 enum { A = 12, T = 13, H = 14, S = 15, C = 10, SP = 11, Z = 31 };
-enum { MAX_INSNS = 64, BLOCKS = 16384, LINKS = 32768, MAX_BLOCK_WORDS = 4096 };
+enum { MAX_INSNS = 64, BLOCK_BITS = 15, BLOCKS = 1 << BLOCK_BITS,
+       LINKS = 2 * BLOCKS, MAX_BLOCK_WORDS = 4096 };
 typedef uint32_t Pos;
 typedef struct {
-    uint64_t pc, count;
-    Pos code_plus1;
+    // Encode the key as pc+1 so a slot can represent guest PC zero.
+    _Atomic uint64_t key;
+    _Atomic Pos code_plus1;
+    uint64_t count;
     unsigned pending;
     uint16_t regs[32];
-    bool used;
 } Block;
 typedef struct { Pos site; unsigned next; } Link;
 enum { REUSE_PAGES = 64 };
-typedef struct { uint64_t va; uint8_t bytes[PAGE_SIZE]; } SavedPage;
+typedef struct { uint64_t va; uint8_t bytes[GUEST_PAGE_SIZE]; } SavedPage;
 struct XlCache {
     SavedPage *snapshot;
     unsigned nsaved;
     uint32_t *code, *exec;
-    int error;
-    size_t map_bytes, host_page;
+    pthread_mutex_t translator;
+    size_t map_bytes;
     uint64_t generation, nblocks, nbytes, regs[32];
     Pos end;
     unsigned nslots, nlinks;
-    bool profile, failed, poll;
+    bool profile, poll;
     Block blocks[BLOCKS];
     Link links[LINKS];
 };
@@ -48,7 +51,7 @@ typedef struct {
     uint32_t regs;
     Cold cold[MAX_INSNS];
     unsigned ncold;
-    Pos poll_site;
+    Pos poll_site, start;
 } Gen;
 
 Pos emit(Gen *, uint32_t w);
@@ -73,5 +76,15 @@ void poll_exit(Gen *, uint64_t pc);
 void memory_insn(Gen *);
 void atomic_insn(Gen *, enum XlClass);
 bool instruction(Gen *, Decode);
-Block *block_slot(XlCache *, uint64_t pc);
+Block *block_slot(XlCache *, uint64_t pc); // translator lock held
+Pos xl_lookup(const XlCache *, uint64_t pc); // returns code_plus1, or zero
+void xl_sync_code(XlCache *, Pos first, Pos end);
+void xl_patch_branch(XlCache *, Pos site, Pos target);
+
+enum XlTestPoint { XL_FIRST_WORD, XL_LAST_WORD, XL_SYNCED, XL_PUBLISHED, XL_PATCHED, XL_LOCK_MISS };
+#ifdef XL_TEST_HOOKS
+void xl_test_hook(XlCache *, enum XlTestPoint);
+#else
+#define xl_test_hook(cache, point) ((void)0)
+#endif
 #endif

@@ -10,7 +10,7 @@
 
 static RUN bool in_pool(const Cpu *cpu, uintptr_t frame) {
     return frame && !(frame & 4095) && frame >= cpu->pool &&
-           cpu->pool_bytes >= PAGE_SIZE && frame - cpu->pool <= cpu->pool_bytes - PAGE_SIZE;
+           cpu->pool_bytes >= GUEST_PAGE_SIZE && frame - cpu->pool <= cpu->pool_bytes - GUEST_PAGE_SIZE;
 }
 
 static RUN uint64_t *pte(const Cpu *cpu, uint64_t va) {
@@ -31,10 +31,10 @@ static RUN uint8_t *fault(Cpu *cpu, uint64_t va, unsigned perm) {
 static RUN uint8_t *resolve(Cpu *cpu, uint64_t va, unsigned perm) {
     uint64_t *slot = pte(cpu, va);
     uint64_t entry = slot ? __atomic_load_n(slot, __ATOMIC_ACQUIRE) : 0;
-    uintptr_t frame = entry & PAGE_MASK;
+    uintptr_t frame = entry & GUEST_PAGE_MASK;
     if (!(entry & perm) || !in_pool(cpu, frame)) return fault(cpu, va, perm);
-    uint64_t page = va & PAGE_MASK;
-    unsigned i = ((va ^ (va >> TLB_BITS)) >> PAGE_BITS) & ((1u << TLB_BITS) - 1);
+    uint64_t page = va & GUEST_PAGE_MASK;
+    unsigned i = ((va ^ (va >> TLB_BITS)) >> GUEST_PAGE_BITS) & ((1u << TLB_BITS) - 1);
     cpu->tlb[i] = (TlbEntry){page | (entry & 7), frame - page};
     return (uint8_t *)(frame + (va & 4095));
 }
@@ -44,15 +44,18 @@ uint8_t *xl_code_page(Cpu *cpu, uint64_t va, enum XlExit *reason) {
     if (va & 3) return fault(cpu, va, XL_EXEC | XL_ALIGN);
     uint64_t *slot = pte(cpu, va);
     uint64_t entry = slot ? __atomic_load_n(slot, __ATOMIC_ACQUIRE) : 0;
-    uintptr_t frame = entry & PAGE_MASK;
-    if (!(entry & XL_EXEC) || !in_pool(cpu, frame)) return fault(cpu, va, XL_EXEC);
-    if (entry & XL_WRITE) {
-        *reason = XL_CODE_WRITABLE;
-        return fault(cpu, va, XL_EXEC);
+    for (;;) {
+        uintptr_t frame = entry & GUEST_PAGE_MASK;
+        if (!(entry & XL_EXEC) || !in_pool(cpu, frame)) return fault(cpu, va, XL_EXEC);
+        if (entry & XL_WRITE) {
+            *reason = XL_CODE_WRITABLE;
+            return fault(cpu, va, XL_EXEC);
+        }
+        // A write fault can add W after our read. Re-evaluate permissions
+        // rather than publishing CODE for a page we no longer own as RX.
+        if ((entry & 8) || __atomic_compare_exchange_n(slot, &entry, entry | 8, false,
+                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return (uint8_t *)(frame + (va & 4095));
     }
-    /* 2a has one task per address space, with no concurrent PTE updates. */
-    if (!(entry & 8)) __atomic_store_n(slot, entry | 8, __ATOMIC_RELEASE);
-    return (uint8_t *)(frame + (va & 4095));
 }
 
 static RUN void copy(uint8_t *dst, const uint8_t *src, unsigned len) {
@@ -80,7 +83,7 @@ RUN uint64_t xl_mmu_access(Cpu *cpu, uint64_t va, uint32_t op, uint64_t desired)
         cpu->mon_size = 0;
         return matches ? 1 + xl_cas(lo, cpu->mon_value, desired, bytes) : 2;
     }
-    unsigned first = PAGE_SIZE - (va & 4095);
+    unsigned first = GUEST_PAGE_SIZE - (va & 4095);
     if (bytes <= first) return (uintptr_t)lo;
     uint8_t *hi = resolve(cpu, va + first, perm);
     if (!hi) return 0;

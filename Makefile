@@ -30,10 +30,11 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
-check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code
+check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code
 	CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib
 	./build/decode-check
 	./build/t1-mac
+	./build/xlat-shared-mac
 	@status=0; ./build/pilinux-mac run --root . /build/write-stderr >build/write.stdout 2>build/write.stderr || status=$$?; \
 		test $$status = 1 && test ! -s build/write.stdout && \
 		printf 'ls: /unreadable: Permission denied\n' | diff -u - build/write.stderr
@@ -96,6 +97,8 @@ build/t1-mac: tests/t1.c tests/t1-native.S tests/t1-cases.inc build/mac/libxlat.
 	$(MAC_CC) $(XLAT_FLAGS) $(filter-out %.inc,$^) -o $@
 build/t1-android: tests/t1.c tests/t1-native.S tests/t1-cases.inc build/android/libxlat.a
 	$(ANDROID_CC) $(XLAT_FLAGS) $(filter-out %.inc,$^) -o $@
+build/xlat-shared-mac: tests/xlat-shared.c xlat/cache.c xlat/emit.c build/mac/libxlat.a
+	$(MAC_CC) $(XLAT_FLAGS) -DXL_TEST_HOOKS $^ -o $@
 
 RUST_FILES := $(shell find kernel/src cli -name '*.rs') kernel/build.rs kernel/Cargo.toml kernel/Cargo.lock
 CARGO_BUILD = CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo build --locked --manifest-path kernel/Cargo.toml --release --features xlat

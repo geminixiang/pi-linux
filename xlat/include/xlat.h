@@ -28,7 +28,7 @@ void xl_cpu_free(XlCpu *);
 void xl_cpu_set_pool(XlCpu *, const void *base, size_t bytes);
 XlCache *xl_cache_new(size_t max_bytes);
 XlCache *xl_cache_new_mode(size_t max_bytes, int dual, int *error);
-int xl_cache_error(const XlCache *);
+int xl_cpu_error(const XlCpu *);
 int xl_guard_init(void);
 void xl_cpu_set_guard(XlCpu *, int enabled);
 int xl_test_wild(XlCpu *, int *detail);

@@ -335,12 +335,12 @@ impl Instance {
             }
             xl::POLL => return,
             xl::GUARD_FAULT => {
-                let signal = unsafe { xl::xl_cache_error(task.state.cache.as_ptr()) };
+                let signal = unsafe { xl::xl_cpu_error(task.state.cpu.as_ptr()) };
                 self.fail_locked(k, format!("fault guard caught host signal {signal} in translator"));
                 return;
             }
             xl::HOST_ERROR => {
-                let errno = unsafe { xl::xl_cache_error(task.state.cache.as_ptr()) };
+                let errno = unsafe { xl::xl_cpu_error(task.state.cpu.as_ptr()) };
                 self.fail_locked(k, format!("executable memory transition failed: host errno {errno}"));
                 return;
             }

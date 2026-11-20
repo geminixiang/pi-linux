@@ -4,7 +4,11 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#if defined(__ANDROID__)
+#include <assert.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#elif defined(__ANDROID__)
 #include <sys/syscall.h>
 #include <linux/memfd.h>
 #endif
@@ -36,9 +40,9 @@ void xl_tlb_flush_range(XlCpu *guest, uint64_t start, uint64_t len) {
     Cpu *cpu = (Cpu *)guest;
     if (!len) return;
     for (unsigned i = 0; i < 1u << TLB_BITS; i++) {
-        uint64_t page = cpu->tlb[i].tag & PAGE_MASK;
-        if (page >= (start & PAGE_MASK) && page - start < len) cpu->tlb[i].tag = 0;
-        else if (page == (start & PAGE_MASK)) cpu->tlb[i].tag = 0;
+        uint64_t page = cpu->tlb[i].tag & GUEST_PAGE_MASK;
+        if (page >= (start & GUEST_PAGE_MASK) && page - start < len) cpu->tlb[i].tag = 0;
+        else if (page == (start & GUEST_PAGE_MASK)) cpu->tlb[i].tag = 0;
     }
 }
 void xl_cpu_bind(XlCpu *guest, const uint64_t *pt_root, XlCache *cache) {
@@ -70,6 +74,24 @@ static int map_dual(XlCache *cache, size_t len) {
     }
     close(fd);
     return error;
+#elif defined(__APPLE__)
+    void *rw = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (rw == MAP_FAILED) return errno;
+    mach_port_t task = mach_task_self();
+    mach_vm_address_t rx = 0;
+    vm_prot_t cur, max;
+    kern_return_t kr = mach_vm_remap(task, &rx, len, 0, VM_FLAGS_ANYWHERE, task,
+                                    (mach_vm_address_t)rw, FALSE, &cur, &max, VM_INHERIT_NONE);
+    int error = 0;
+    if (kr != KERN_SUCCESS) {
+        error = kr == KERN_NO_SPACE ? ENOMEM : kr == KERN_PROTECTION_FAILURE ? EACCES : EIO;
+    } else if (mprotect((void *)rx, len, PROT_READ | PROT_EXEC)) {
+        error = errno;
+        mach_vm_deallocate(task, rx, len);
+    }
+    if (error) munmap(rw, len);
+    else { cache->code = rw; cache->exec = (uint32_t *)rx; }
+    return error;
 #else
     (void)cache;
     (void)len;
@@ -84,19 +106,12 @@ XlCache *xl_cache_new_mode(size_t max_bytes, int dual, int *error) {
     size_t len = (max_bytes + page - 1) & ~(size_t)(page - 1);
     XlCache *cache = calloc(1, sizeof(*cache));
     if (!cache) { *error = ENOMEM; return NULL; }
-    if (dual) *error = map_dual(cache, len);
-    else {
-        void *code = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        *error = 0;
-        if (code == MAP_FAILED) *error = errno;
-        else if (mprotect(code, len, PROT_READ | PROT_EXEC)) {
-            *error = errno;
-            munmap(code, len);
-        } else cache->exec = cache->code = code;
-    }
+    (void)dual; // compatibility until PL_CACHE_DUAL is removed from callers
+    *error = pthread_mutex_init(&cache->translator, NULL);
     if (*error) { free(cache); return NULL; }
+    *error = map_dual(cache, len);
+    if (*error) { pthread_mutex_destroy(&cache->translator); free(cache); return NULL; }
     cache->map_bytes = len;
-    cache->host_page = (size_t)page;
     cache->poll = true;
     return cache;
 }
@@ -104,17 +119,17 @@ XlCache *xl_cache_new(size_t max_bytes) {
     int error;
     return xl_cache_new_mode(max_bytes, 0, &error);
 }
-static int protect(XlCache *cache, Pos first, Pos end, int mode) {
-    if (cache->exec != cache->code) return 0;
-    size_t mask = cache->host_page - 1;
-    size_t from = (first * sizeof(*cache->code)) & ~mask;
-    size_t to = (end * sizeof(*cache->code) + mask) & ~mask;
-    return mprotect((char *)cache->code + from, to - from, PROT_READ | mode);
-}
-static void sync_code(XlCache *cache, Pos first, Pos end) {
+void xl_sync_code(XlCache *cache, Pos first, Pos end) {
     __builtin___clear_cache((char *)&cache->code[first], (char *)&cache->code[end]);
-    if (cache->exec != cache->code)
-        __builtin___clear_cache((char *)&cache->exec[first], (char *)&cache->exec[end]);
+    __builtin___clear_cache((char *)&cache->exec[first], (char *)&cache->exec[end]);
+}
+
+void xl_patch_branch(XlCache *cache, Pos site, Pos target) {
+    // This is the only store to published code. Both words must be B.
+    assert((cache->code[site] & 0xfc000000u) == 0x14000000u);
+    uint32_t word = 0x14000000u | ((target - site) & 0x03ffffffu);
+    __atomic_store_n(&cache->code[site], word, __ATOMIC_RELAXED);
+    xl_sync_code(cache, site, site + 1);
 }
 void xl_cache_set_poll(XlCache *cache, int enable) {
     if (!cache->end) cache->poll = enable != 0;
@@ -148,7 +163,8 @@ void xl_cache_flush(XlCache *cache) {
 }
 void xl_cache_free(XlCache *cache) {
     if (!cache) return;
-    if (cache->exec != cache->code) munmap(cache->exec, cache->map_bytes);
+    munmap(cache->exec, cache->map_bytes);
+    pthread_mutex_destroy(&cache->translator);
     free(cache->snapshot);
     munmap(cache->code, cache->map_bytes);
     free(cache);
@@ -157,7 +173,7 @@ void xl_cache_free(XlCache *cache) {
 int xl_cache_snapshot(XlCpu *guest) {
     Cpu *cpu = (Cpu *)guest;
     XlCache *cache = cpu->cache;
-    if (cache->profile || cache->failed || !cache->end) return 0;
+    if (cache->profile || !cache->end) return 0;
     if (!cache->snapshot) {
         cache->snapshot = malloc(REUSE_PAGES * sizeof(*cache->snapshot));
         if (!cache->snapshot) return 0;
@@ -166,7 +182,7 @@ int xl_cache_snapshot(XlCpu *guest) {
     for (unsigned i = 0; i < BLOCKS; i++) {
         const Block *block = &cache->blocks[i];
         if (!block->code_plus1) continue;
-        uint64_t va = block->pc & PAGE_MASK;
+        uint64_t va = (block->key - 1) & GUEST_PAGE_MASK;
         unsigned j = 0;
         while (j < cache->nsaved && cache->snapshot[j].va != va) j++;
         if (j < cache->nsaved) continue;
@@ -174,7 +190,7 @@ int xl_cache_snapshot(XlCpu *guest) {
         const uint8_t *page = xl_code_page(cpu, va, &reason);
         if (!page || j == REUSE_PAGES) return 0;
         cache->snapshot[j].va = va;
-        memcpy(cache->snapshot[j].bytes, page, PAGE_SIZE);
+        memcpy(cache->snapshot[j].bytes, page, GUEST_PAGE_SIZE);
         cache->nsaved++;
     }
     return cache->nsaved != 0;
@@ -198,7 +214,7 @@ int xl_cache_reuse(XlCpu *guest) {
         const SavedPage *saved = &cache->snapshot[i];
         enum XlExit reason;
         const uint8_t *page = xl_code_page(cpu, saved->va, &reason);
-        reuse = page && !memcmp(page, saved->bytes, PAGE_SIZE);
+        reuse = page && !memcmp(page, saved->bytes, GUEST_PAGE_SIZE);
     }
     if (!reuse) xl_cache_flush(cache);
     cache->nsaved = 0;
@@ -206,44 +222,51 @@ int xl_cache_reuse(XlCpu *guest) {
     return reuse;
 }
 
-Block *block_slot(XlCache *cache, uint64_t pc) {
+static unsigned probe(const XlCache *cache, uint64_t pc) {
     uint64_t hash = (pc >> 2) * UINT64_C(0x9e3779b97f4a7c15);
-    unsigned i = (hash >> (64 - 14)) & (BLOCKS - 1);
-    while (cache->blocks[i].used && cache->blocks[i].pc != pc) i = (i + 1) & (BLOCKS - 1);
-    Block *b = &cache->blocks[i];
-    if (!b->used) { *b = (Block){.pc = pc, .used = true}; cache->nslots++; }
+    unsigned i = hash >> (64 - BLOCK_BITS);
+    for (;;) {
+        uint64_t key = atomic_load_explicit(&cache->blocks[i].key, memory_order_relaxed);
+        if (!key || key == pc + 1) return i;
+        i = (i + 1) & (BLOCKS - 1);
+    }
+}
+Pos xl_lookup(const XlCache *cache, uint64_t pc) {
+    const Block *b = &cache->blocks[probe(cache, pc)];
+    // A translator may have inserted a different key into the empty slot
+    // since probe() saw it. In that case retry under the translator lock.
+    // Read position first: its acquire also orders the following key check.
+    Pos pos = atomic_load_explicit(&b->code_plus1, memory_order_acquire);
+    return pos && atomic_load_explicit(&b->key, memory_order_relaxed) == pc + 1 ? pos : 0;
+}
+Block *block_slot(XlCache *cache, uint64_t pc) {
+    Block *b = &cache->blocks[probe(cache, pc)];
+    if (!atomic_load_explicit(&b->key, memory_order_relaxed)) {
+        atomic_store_explicit(&b->key, pc + 1, memory_order_relaxed);
+        cache->nslots++;
+    }
     return b;
 }
-static enum XlExit translate(Cpu *cpu, Block *block, void (*phase)(int)) {
+static enum XlExit translate(Cpu *cpu, Pos *pos) {
     XlCache *cache = cpu->cache;
+    uint64_t pc = cpu->guest.pc;
+    // Don't insert on a fault or full arena; repeated bad guest PCs could
+    // otherwise fill all remaining slots and make probing loop forever.
     if (cache->map_bytes / 4 - cache->end < MAX_BLOCK_WORDS || cache->nslots >= BLOCKS * 3 / 4 ||
         cache->nlinks + 2 > LINKS) return XL_CACHE_FULL;
     enum XlExit reason;
-    const uint8_t *code = xl_code_page(cpu, block->pc, &reason);
+    const uint8_t *code = xl_code_page(cpu, pc, &reason);
     if (!code) return reason;
+    Block *block = block_slot(cache, pc);
     Pos start = cache->end;
-    Pos first = start;
-    // Pending incoming edges may be on an earlier host page than the block.
-    // Cover them and the worst-case emission, not the untouched reservation.
-    for (unsigned link = block->pending; link; link = cache->links[link - 1].next) {
-        Pos site = cache->links[link - 1].site;
-        if (site < first) first = site;
-    }
-    Pos end = start + MAX_BLOCK_WORDS;
-    if (phase) phase(2);
-    int rw_error = protect(cache, first, end, PROT_WRITE);
-    if (rw_error) cache->error = errno;
-    if (phase) phase(1);
-    if (rw_error) return XL_HOST_ERROR;
-    Gen g = {.jit = cache, .block = block, .pc = block->pc};
-    block->code_plus1 = start + 1;
+    Gen g = {.jit = cache, .block = block, .pc = pc, .start = start};
     if (cache->profile) {
         imm(&g, A, (uintptr_t)&block->count);
         ldr(&g, T, A, 0);
         addi(&g, T, T, 1);
         str(&g, T, A, 0);
     }
-    unsigned n = (PAGE_SIZE - (block->pc & (PAGE_SIZE - 1))) / 4;
+    unsigned n = (GUEST_PAGE_SIZE - (pc & (GUEST_PAGE_SIZE - 1))) / 4;
     if (n > MAX_INSNS) n = MAX_INSNS;
     bool terminal = false;
     uint64_t last_pc = g.pc;
@@ -259,18 +282,16 @@ static enum XlExit translate(Cpu *cpu, Block *block, void (*phase)(int)) {
     if (!terminal) direct(&g, g.pc);
     cold_paths(&g);
     poll_exit(&g, last_pc);
-    for (unsigned link = block->pending; link; link = cache->links[link - 1].next) {
-        Pos site = cache->links[link - 1].site;
-        patch(cache, site, start, 0, 26);
-        sync_code(cache, site, site + 1);
-    }
+    xl_test_hook(cache, XL_LAST_WORD);
+    xl_sync_code(cache, start, cache->end);
+    xl_test_hook(cache, XL_SYNCED);
+    *pos = start + 1;
+    atomic_store_explicit(&block->code_plus1, *pos, memory_order_release);
+    xl_test_hook(cache, XL_PUBLISHED);
+    for (unsigned link = block->pending; link; link = cache->links[link - 1].next)
+        xl_patch_branch(cache, cache->links[link - 1].site, start);
+    xl_test_hook(cache, XL_PATCHED);
     block->pending = 0;
-    sync_code(cache, start, cache->end);
-    if (phase) phase(2);
-    int rx_error = protect(cache, first, end, PROT_EXEC);
-    if (rx_error) cache->error = errno;
-    if (phase) phase(1);
-    if (rx_error) return XL_HOST_ERROR;
     cache->nblocks++;
     cache->nbytes += 4 * (cache->end - start);
     return XL_DISPATCH;
@@ -280,29 +301,27 @@ void xl_cpu_set_guard(XlCpu *guest, int enabled) { ((Cpu *)guest)->guard = enabl
 static unsigned enter(Cpu *cpu, const void *code) {
     if (!cpu->guard) return xl_enter(cpu, code, NULL);
     XlCache *cache = cpu->cache;
-    return xl_guard_enter(cpu, code, cache->exec, cache->end * sizeof(*cache->exec), &cache->error);
+    return xl_guard_enter(cpu, code, cache->exec, cache->map_bytes, &cpu->error);
 }
 
 int xl_test_wild(XlCpu *guest, int *detail) {
     Cpu *cpu = (Cpu *)guest;
     XlCache *cache = cpu->cache;
     // Only the test hook calls this, using a fresh arena (never guest input).
-    if (protect(cache, 0, 3, PROT_WRITE)) { *detail = errno; return XL_HOST_ERROR; }
     cache->code[0] = 0xaa1f03e0; // mov x0, xzr
     cache->code[1] = 0xf900001f; // str xzr, [x0]
     cache->code[2] = 0xd4200000; // brk if zero was unexpectedly mapped
     cache->end = 3;
-    sync_code(cache, 0, cache->end);
-    if (protect(cache, 0, 3, PROT_EXEC)) { *detail = errno; return XL_HOST_ERROR; }
+    xl_sync_code(cache, 0, cache->end);
     int result = enter(cpu, cache->exec);
-    *detail = cache->error;
+    *detail = cpu->error;
     return result;
 }
 
 enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
     Cpu *cpu = (Cpu *)guest;
     XlCache *cache = cpu->cache;
-    if (!cache || cache->failed) return XL_HOST_ERROR;
+    if (!cache) { cpu->error = EINVAL; return XL_HOST_ERROR; }
     if (cpu->generation != cache->generation) {
         memset(cpu->ic, 0, sizeof(cpu->ic));
         cpu->generation = cache->generation;
@@ -311,17 +330,24 @@ enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
     unsigned reason = XL_DISPATCH;
     do {
         if (atomic_exchange_explicit(&cpu->poll, 0, memory_order_relaxed)) return XL_POLL;
-        Block *block = block_slot(cache, guest->pc);
-        if (!block->code_plus1) {
-            if (phase) phase(1);
-            enum XlExit translated = translate(cpu, block, phase);
-            if (phase) phase(0);
-            if ((unsigned)translated != XL_DISPATCH) {
-                if (translated == XL_HOST_ERROR) cache->failed = true;
-                return translated;
-            }
+        if ((guest->pc & 3) || guest->pc >= VA_LIMIT) {
+            enum XlExit why;
+            xl_code_page(cpu, guest->pc, &why);
+            return why;
         }
-        const void *code = &cache->exec[block->code_plus1 - 1];
+        Pos pos = xl_lookup(cache, guest->pc);
+        if (!pos) {
+            if (phase) phase(1);
+            xl_test_hook(cache, XL_LOCK_MISS);
+            int error = pthread_mutex_lock(&cache->translator);
+            if (error) { cpu->error = error; return XL_HOST_ERROR; }
+            pos = xl_lookup(cache, guest->pc);
+            enum XlExit translated = pos ? XL_DISPATCH : translate(cpu, &pos);
+            pthread_mutex_unlock(&cache->translator);
+            if (phase) phase(0);
+            if ((unsigned)translated != XL_DISPATCH) return translated;
+        }
+        const void *code = &cache->exec[pos - 1];
         if (reason == XL_INDIRECT) cpu->ic[(guest->pc >> 2) & ((1 << IC_BITS) - 1)] = (IcEntry){guest->pc, code};
         if (phase) phase(3);
         reason = enter(cpu, code);
@@ -333,4 +359,4 @@ enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
 
 enum XlExit xl_run(XlCpu *guest) { return xl_run_profile(guest, NULL); }
 
-int xl_cache_error(const XlCache *cache) { return cache->error; }
+int xl_cpu_error(const XlCpu *guest) { return ((const Cpu *)guest)->error; }

@@ -3,6 +3,7 @@
 Pos emit(Gen *g, uint32_t w) {
     Pos p = g->jit->end++;
     g->jit->code[p] = w;
+    if (p == g->start) xl_test_hook(g->jit, XL_FIRST_WORD);
     return p;
 }
 void patch(XlCache *j, Pos from, Pos to, unsigned lsb, unsigned width) {
@@ -87,12 +88,17 @@ void leave(Gen *g, unsigned reason) {
     ldr(g, H, C, G_LEAVE);
     br(g, H);
 }
+static Pos target_pos(const Gen *g, const Block *b) {
+    // Edges in this unpublished block can already use its own start.
+    return b == g->block ? g->start + 1 : atomic_load_explicit(&b->code_plus1, memory_order_relaxed);
+}
 void direct(Gen *g, uint64_t target) {
     XlCache *j = g->jit;
     Block *b = block_slot(j, target);
+    Pos pos = target_pos(g, b);
     Pos site = emit(g, 0x14000000);
-    if (b->code_plus1) {
-        patch(j, site, b->code_plus1 - 1, 0, 26);
+    if (pos) {
+        patch(j, site, pos - 1, 0, 26);
         return;
     }
     patch(j, site, site + 1, 0, 26);
@@ -150,14 +156,14 @@ static void branch(Gen *g) {
     uint32_t bw = w;
     if (w >> 24 != 0x54) bw = (w & ~31u) | read_gpr(g, w & 31, T, false);
     uint64_t target = pc + (int64_t)delta * 4;
-    const Block *b = block_slot(g->jit, target);
+    Pos pos = target_pos(g, block_slot(g->jit, target));
     Pos taken = emit(g, bw);
     // Backward hot edges (including self-loops) usually already have code.
     // Link the condition itself if its signed immediate reaches that block.
-    int32_t distance = (int32_t)b->code_plus1 - 1 - (int32_t)taken;
+    int32_t distance = (int32_t)pos - 1 - (int32_t)taken;
     int32_t reach = 1 << (width - 1);
-    if (b->code_plus1 && distance >= -reach && distance < reach) {
-        patch(g->jit, taken, b->code_plus1 - 1, 5, width);
+    if (pos && distance >= -reach && distance < reach) {
+        patch(g->jit, taken, pos - 1, 5, width);
         direct(g, pc + 4);
     } else {
         direct(g, pc + 4);
@@ -194,7 +200,7 @@ bool instruction(Gen *g, Decode d) {
     case XL_PC_REL: {
         int delta = sext((bits(w, 5, 19) << 2) | bits(w, 29, 2), 21);
         unsigned r = w & 31, out = gpr_dest(g, r, A, false);
-        uint64_t value = w >> 31 ? (pc & PAGE_MASK) + (int64_t)delta * PAGE_SIZE : pc + delta;
+        uint64_t value = w >> 31 ? (pc & GUEST_PAGE_MASK) + (int64_t)delta * GUEST_PAGE_SIZE : pc + delta;
         imm(g, out, value);
         save_gpr(g, r, out);
         break;
