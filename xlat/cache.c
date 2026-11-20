@@ -172,7 +172,6 @@ size_t xl_cache_observe(XlCache *cache, void (*observe)(const void *, const XlCa
 void xl_cache_usage(const XlCache *cache) {
     if (cache->observer) cache->observer(cache->observer_ctx, cache, 4u * cache->end, cache->nslots, cache->metadata_bytes);
 }
-static void usage(const XlCache *cache) { xl_cache_usage(cache); }
 void xl_cache_flush(XlCache *cache) {
     collect(cache, cache->regs);
     cache->generation++;
@@ -181,7 +180,7 @@ void xl_cache_flush(XlCache *cache) {
     cache->retired = 0;
     xl_table_clear(cache);
     xl_pages_clear(cache);
-    usage(cache);
+    xl_cache_usage(cache);
 }
 void xl_cache_free(XlCache *cache) {
     if (!cache) return;
@@ -225,7 +224,7 @@ int xl_cache_snapshot(XlCpu *guest) {
         saved->va = va;
         memcpy(saved->bytes, page, GUEST_PAGE_SIZE);
     }
-    usage(cache);
+    xl_cache_usage(cache);
     return cache->nsaved != 0;
 }
 
@@ -317,7 +316,7 @@ static enum XlExit translate(Cpu *cpu, Pos *pos, GuestBlock *sample) {
     xl_pages_add(cache, block);
     cache->nblocks++;
     cache->nbytes += 4 * (cache->end - start);
-    usage(cache);
+    xl_cache_usage(cache);
     if (sample) *sample = (GuestBlock){code, last_pc - pc + 4};
     return XL_DISPATCH;
 }
@@ -343,7 +342,7 @@ static enum XlExit translate_step(Cpu *cpu, Pos *pos) {
     // New words: this task synchronises before it enters them.
     atomic_fetch_add_explicit(&cache->publication, 2, memory_order_release);
     cache->retired += 4 * (uint64_t)(cache->end - start);
-    usage(cache);
+    xl_cache_usage(cache);
     *pos = start + 1;
     return XL_DISPATCH;
 }
