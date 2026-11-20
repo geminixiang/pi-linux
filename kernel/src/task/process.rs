@@ -30,24 +30,24 @@ impl Instance {
                 Ok((child, false)) => ret(i64::from(child)),
                 Err(e) => ret(neg(e)),
             },
-            WAIT4 => k.wait4(pid, &mut task.image.mm, a),
+            WAIT4 => k.wait4(pid, task.image.mm, a),
             EXECVE => match self.exec(k, pid, task, a) {
                 Ok(()) => Call::Gone,
                 Err(e) => ret(neg(e)),
             },
             RT_SIGACTION => {
                 let p = k.procs.get_mut(&pid).unwrap();
-                let r = p.signals.action(&mut task.image.mm, a);
+                let r = p.signals.action(&mut k.spaces[task.image.mm].mm, a);
                 if r.is_ok() && p.signals.auto_reap() {
                     k.procs.retain(|_, child| child.ppid != pid || child.zombie.is_none());
                     k.reap_proc_view();
                 }
                 result(r)
             }
-            RT_SIGPROCMASK => result(k.procs.get_mut(&pid).unwrap().signals.procmask(&mut task.image.mm, a)),
+            RT_SIGPROCMASK => result(k.procs.get_mut(&pid).unwrap().signals.procmask(&mut k.spaces[task.image.mm].mm, a)),
             RT_SIGRETURN => {
                 let cpu = task.state.cpu.as_ptr();
-                match k.procs.get_mut(&pid).unwrap().signals.sigreturn(&mut task.image.mm, unsafe { &mut *cpu }) {
+                match k.procs.get_mut(&pid).unwrap().signals.sigreturn(&mut k.spaces[task.image.mm].mm, unsafe { &mut *cpu }) {
                     Ok(()) => { unsafe { xl::xl_clear_exclusive(cpu); } Call::Gone }
                     Err(_) => Call::Killed(signal::SIGSEGV),
                 }
@@ -55,7 +55,7 @@ impl Instance {
             _ => {
                 if let Err(e) = k.maintain_store() { return ret(neg(e)); }
                 k.fs.set_pid(pid);
-                let r = task.syscalls.call(&mut k.files, &mut task.image.mm, &mut k.fs, nr, a);
+                let r = task.syscalls.call(&mut k.files, &mut k.spaces[task.image.mm].mm, &mut k.fs, nr, a);
                 k.fs.set_pid(0);
                 Call::Io(r)
             }
@@ -70,43 +70,31 @@ impl Instance {
         let (group, session) = (k.procs[&pid].group, k.procs[&pid].session);
         let child = k.next_pid;
         let next = child.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(EAGAIN)?;
-        let share = !vfork && !self.regprof;
-        let arena = if share { task.state.cache.clone() } else { cache::fresh(self.config.dual, self.regprof)? };
-        let state = xl::State::with_cache(arena, self.config.fault_guard)?;
-        let mut mm = if vfork {
-            let empty = task.image.mm.empty_peer()?;
-            // The child's writes may change code before returning the parent's mm.
-            task.flush(Change { flush_tlb: true, flush_code: true }, self.config.dual, self.regprof)?;
-            empty
-        } else {
-            let mm = task.image.mm.fork()?;
+        let state = Arc::new(xl::State::new(self.config.fault_guard)?);
+        let parent_space = task.image.mm;
+        let fork_mm = if vfork { None } else {
+            let space = &mut k.spaces[parent_space];
+            let share = !self.regprof;
+            let arena = if share { space.arena.clone() } else { cache::fresh(self.config.dual, self.regprof)? };
+            let mut mm = space.mm.fork()?;
             // The parent lost W even if the host-thread allocation below fails.
-            task.flush(Change { flush_tlb: true, flush_code: false }, self.config.dual, self.regprof)?;
-            mm
+            space.flush(Change { flush_tlb: true, flush_code: false }, self.config.dual, self.regprof)?;
+            if share { space.mm.share_code(true); mm.share_code(true); }
+            Some((mm, arena))
         };
-        if share {
-            mm.share_code(true);
-            task.image.mm.share_code(true);
-        }
         let mut regs = unsafe { *task.state.cpu.as_ptr() };
         regs.x[0] = 0;
         if vfork && a[1] != 0 { regs.sp = a[1]; }
-        let mut image = loader::Image { mm, pc: regs.pc, sp: regs.sp, main: task.image.main.clone(),
-            interpreter: task.image.interpreter.clone(), interpreter_path: task.image.interpreter_path.clone(),
-            path: task.image.path.clone(), key: task.image.key, interp_key: task.image.interp_key, cmdline: task.image.cmdline.clone() };
         let inst = self.clone();
         // The worker cannot take its initial Task until we release the lock.
         Self::worker(child)
             .spawn(move || inst.run_task(child)).map_err(|_| EAGAIN)?;
         let mut syscalls = task.syscalls.fork(&mut k.files);
         syscalls.pid = child;
-        if vfork {
-            // Transfer the mm rather than creating simultaneous aliases; the parent
-            // cannot return from clone until the child's exec or exit returns it.
-            std::mem::swap(&mut image.mm, &mut task.image.mm);
-        }
+        let mut image = task.image.clone();
+        image.mm = fork_mm.map_or(parent_space, |(mm, arena)| k.spaces.insert(mm, arena));
         let child_task = Task { image, syscalls, state };
-        child_task.bind(regs);
+        k.spaces[child_task.image.mm].attach(child, &child_task, regs);
         let parent = &k.procs[&pid];
         let mut p = Process::new(pid, group, session, child_task, parent.comm.clone(), parent.signals.fork(), None);
         p.vfork_parent = vfork.then_some(pid);
@@ -117,35 +105,35 @@ impl Instance {
     }
 
     fn exec(&self, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<(), i32> {
-        let path = syscall::user_path(&mut task.image.mm, a[0])?;
+        let prior = task.image.mm;
+        let mm = &mut k.spaces[prior].mm;
+        let path = syscall::user_path(mm, a[0])?;
         let comm = procview::command_name(&path);
         let mut left = (2 << 20) - (path.len() + 1);
-        let argv = read_strings(&mut task.image.mm, a[1], &mut left)?;
-        let env = read_strings(&mut task.image.mm, a[2], &mut left)?;
+        let argv = read_strings(mm, a[1], &mut left)?;
+        let env = read_strings(mm, a[2], &mut left)?;
         let argv: Vec<_> = argv.iter().map(Vec::as_slice).collect();
         let env: Vec<_> = env.iter().map(Vec::as_slice).collect();
         let source = task.syscalls.exec_source(&k.files, &k.fs, &path)?;
         let path = if task.syscalls.proc_exe(&path) { &task.syscalls.exe } else { &path };
-        let mm = task.image.mm.empty_peer()?;
+        let mm = mm.empty_peer()?;
         let mut image = loader::load_in(mm, &k.fs, task.syscalls.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source)?;
         signal::map_trampoline(&mut image.mm)?;
         let saved = k.caches.take(&image);
-        let same = saved.is_none() && cache::matches(&task.image, &image) && Arc::strong_count(&task.state.cache) == 1
+        let space = &k.spaces[prior];
+        let alone = space.exclusive_arena();
+        let same = saved.is_none() && alone && cache::matches(&task.image, &image)
             && unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) } != 0;
         let reuse = saved.is_some() || same;
-        if same { k.account(&task.state.cache, self.regprof); }
         let arena = match saved {
             Some(arena) => arena,
-            None if same => task.state.cache.clone(),
+            None if same => space.arena.clone(),
             None => cache::fresh(self.config.dual, self.regprof)?,
         };
-        if !same {
-            k.account(&task.state.cache, self.regprof);
-            k.caches.save(task);
-        }
+        if alone { account(&mut k.stats, &mut k.regprof, &k.spaces[prior].arena, self.regprof); }
+        if !same { k.caches.save(task, &k.spaces[prior]); }
         // No guest-visible changes until the complete new image is viable.
-        let prior = std::mem::replace(&mut task.image, image);
-        task.state.cache = arena;
+        task.image = image.map_mm(|mm| k.spaces.insert(mm, arena));
         task.syscalls.close_on_exec(&mut k.files);
         task.syscalls.clear_child_tid = 0;
         task.syscalls.exe = absolute_exe(&k.fs, task.syscalls.cwd.as_ref(), &task.image.path);
@@ -156,24 +144,31 @@ impl Instance {
         proc.cmdline = task.image.cmdline.clone();
         proc.signals.exec();
         k.update_proc(pid);
-        task.bind(xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
-        if reuse { task.reuse(); }
-        k.return_vfork_mm(pid, prior.mm);
+        let space = &mut k.spaces[task.image.mm];
+        space.attach(pid, task, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        if reuse { space.reuse(task); }
+        k.spaces.remove_task(prior, pid);
+        k.procs.get_mut(&pid).unwrap().vfork_parent = None;
         self.wake.notify_all();
         Ok(())
     }
 
     pub(super) fn finish(&self, k: &mut Kernel, pid: u32, mut task: Task, status: i32) {
+        let space = &k.spaces[task.image.mm];
         if k.failure.is_some() {
+            k.spaces.remove_task(task.image.mm, pid);
             k.procs.remove(&pid);
             k.update_proc(pid);
             self.wake.notify_all();
             return;
         }
-        k.account(&task.state.cache, self.regprof);
+        if space.exclusive_arena() {
+            account(&mut k.stats, &mut k.regprof, &space.arena, self.regprof);
+            if !k.stopping { k.caches.save(&task, space); }
+        }
         task.syscalls.close_all(&mut k.files);
-        if k.procs[&pid].vfork_parent.is_some() { k.return_vfork_mm(pid, task.image.mm); }
-        else if !k.stopping { k.caches.save(&task); }
+        k.spaces.remove_task(task.image.mm, pid);
+        k.procs.get_mut(&pid).unwrap().vfork_parent = None;
         k.procs.retain(|_, p| {
             if p.ppid != pid { return true; }
             p.ppid = 0;
@@ -195,26 +190,19 @@ impl Instance {
     }
 }
 
+fn account(totals: &mut [u64; 2], reg_totals: &mut [u64; 32], cache: &cache::Arena, profile: bool) {
+    let mut stats = [0; 2];
+    unsafe { xl::xl_cache_stats(cache.as_ptr(), stats.as_mut_ptr()); }
+    for (total, n) in totals.iter_mut().zip(stats) { *total += n; }
+    if profile {
+        let mut regs = [0; 32];
+        unsafe { xl::xl_regprof(cache.as_ptr(), regs.as_mut_ptr()); }
+        for (total, n) in reg_totals.iter_mut().zip(regs) { *total += n; }
+    }
+}
+
 impl Kernel {
-    fn return_vfork_mm(&mut self, pid: u32, mm: Mm) {
-        if let Some(parent) = self.procs.get_mut(&pid).unwrap().vfork_parent.take() {
-            if let Some(p) = self.procs.get_mut(&parent) { p.vfork_result = Some(mm); }
-        }
-    }
-
-    fn account(&mut self, cache: &cache::Arena, profile: bool) {
-        if Arc::strong_count(cache) != 1 { return; }
-        let mut stats = [0; 2];
-        unsafe { xl::xl_cache_stats(cache.as_ptr(), stats.as_mut_ptr()); }
-        for (total, n) in self.stats.iter_mut().zip(stats) { *total += n; }
-        if profile {
-            let mut regs = [0; 32];
-            unsafe { xl::xl_regprof(cache.as_ptr(), regs.as_mut_ptr()); }
-            for (total, n) in self.regprof.iter_mut().zip(regs) { *total += n; }
-        }
-    }
-
-    fn wait4(&mut self, pid: u32, mm: &mut Mm, [selector, status, flags, usage, ..]: [u64; 6]) -> Call {
+    fn wait4(&mut self, pid: u32, space: space::SpaceId, [selector, status, flags, usage, ..]: [u64; 6]) -> Call {
         let selector = selector as i32;
         const WNOHANG: u32 = 1;
         if (flags as u32) & !(WNOHANG | 2 | 8) != 0 { return ret(neg(EINVAL)); }
@@ -240,7 +228,7 @@ impl Kernel {
         let mut change = Change::default();
         for (addr, data) in [(status, code.to_le_bytes().as_slice()), (usage, &[0u8; 144])] {
             if addr == 0 { continue; }
-            match mm.copy_out(addr, data) {
+            match self.spaces[space].mm.copy_out(addr, data) {
                 Ok(next) => { change.flush_tlb |= next.flush_tlb; change.flush_code |= next.flush_code; }
                 Err(e) => return Call::Io(Outcome::Return(neg(e), change)),
             }
@@ -303,11 +291,12 @@ impl Instance {
                     let _ = writeln!(k.log, "SIGBUS pc={:#x} addr={:#x} alignment", regs.pc, regs.fault_addr);
                     Event::fault(signal::SIGBUS, 1, regs.fault_addr)
                 } else {
-                    let fix = if event == xl::FAULT { task.image.mm.fault(regs.fault_addr, regs.fault_access as u8) }
-                        else { task.image.mm.protect_code(regs.fault_addr) };
+                    let space = &mut k.spaces[task.image.mm];
+                    let fix = if event == xl::FAULT { space.mm.fault(regs.fault_addr, regs.fault_access as u8) }
+                        else { space.mm.protect_code(regs.fault_addr) };
                     match fix {
                         Ok(change) => {
-                            if task.flush(change, self.config.dual, self.regprof).is_ok() { return; }
+                            if space.flush(change, self.config.dual, self.regprof).is_ok() { return; }
                             Event::simple(signal::SIGKILL)
                         }
                         Err(e) => {
@@ -330,7 +319,7 @@ impl Instance {
                 Event::fault(if event == xl::UNDEF { signal::SIGILL } else { signal::SIGTRAP }, 1, regs.pc)
             }
             xl::CACHE_FULL => {
-                if task.flush(Change { flush_code: true, flush_tlb: false }, self.config.dual, self.regprof).is_ok() { return; }
+                if k.spaces[task.image.mm].flush(Change { flush_code: true, flush_tlb: false }, self.config.dual, self.regprof).is_ok() { return; }
                 Event::simple(signal::SIGKILL)
             }
             xl::POLL => return,

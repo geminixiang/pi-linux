@@ -12,8 +12,9 @@ const PT_INTERP: u32 = 3;
 const ET_EXEC: u16 = 2;
 const ET_DYN: u16 = 3;
 
-pub(crate) struct Image {
-    pub mm: Mm,
+#[derive(Clone)]
+pub(crate) struct Image<M = Mm> {
+    pub mm: M,
     pub pc: u64,
     pub sp: u64,
     pub main: Mapped,
@@ -27,6 +28,15 @@ pub(crate) struct Image {
     pub interp_key: Option<crate::mm::FileId>,
     #[cfg(feature = "xlat")]
     pub cmdline: Arc<[u8]>,
+}
+
+#[cfg(feature = "xlat")]
+impl<M> Image<M> {
+    pub(crate) fn map_mm<N>(self, f: impl FnOnce(M) -> N) -> Image<N> {
+        Image { mm: f(self.mm), pc: self.pc, sp: self.sp, main: self.main,
+            interpreter: self.interpreter, interpreter_path: self.interpreter_path,
+            path: self.path, key: self.key, interp_key: self.interp_key, cmdline: self.cmdline }
+    }
 }
 
 struct Elf<'a> {

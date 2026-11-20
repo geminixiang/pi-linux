@@ -1,7 +1,6 @@
 use std::ffi::{c_int, c_void};
 use std::mem::{align_of, offset_of, size_of};
 use std::ptr::NonNull;
-use std::sync::Arc;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
@@ -62,7 +61,6 @@ unsafe extern "C" {
 
 pub(crate) struct State {
     pub cpu: NonNull<Cpu>,
-    pub cache: Arc<CacheOwner>,
 }
 
 pub(crate) struct CacheOwner(NonNull<Cache>);
@@ -88,28 +86,25 @@ impl CacheOwner {
 impl Drop for CacheOwner {
     fn drop(&mut self) { unsafe { xl_cache_free(self.as_ptr()); } }
 }
-// The allocations have a single owner and no C thread affinity. A Task
-// transfers ownership once to its worker; concurrent kicks are atomic in C.
+// The worker owns execution. The kernel shares ownership of the allocation
+// so it can kick a running CPU, or bind/flush it only when it isn't running.
 unsafe impl Send for State {}
+unsafe impl Sync for State {}
 
 impl State {
-    pub fn new(dual: bool, guard: bool) -> Result<Self, i32> {
-        Self::with_cache(Arc::new(CacheOwner::new(dual)?), guard)
-    }
-
-    pub fn with_cache(cache: Arc<CacheOwner>, guard: bool) -> Result<Self, i32> {
+    pub fn new(guard: bool) -> Result<Self, i32> {
         use crate::abi::{EINVAL, ENOMEM};
         let offsets = [size_of::<Cpu>(), align_of::<Cpu>(), offset_of!(Cpu, x),
             offset_of!(Cpu, sp), offset_of!(Cpu, pc), offset_of!(Cpu, nzcv),
             offset_of!(Cpu, tpidr), offset_of!(Cpu, fpcr), offset_of!(Cpu, fpsr),
             offset_of!(Cpu, v), offset_of!(Cpu, fault_addr), offset_of!(Cpu, fault_access),
             offset_of!(Cpu, insn)].map(|v| v as u32);
-        // Both pointers are freed here or by the owner below, never by the C run loop.
+        // State owns the C allocation; the run loop borrows it.
         unsafe {
             if xl_abi_check(offsets.as_ptr(), offsets.len()) == 0 { return Err(EINVAL); }
             let cpu = NonNull::new(xl_cpu_new()).ok_or(ENOMEM)?;
             xl_cpu_set_guard(cpu.as_ptr(), guard.into());
-            Ok(Self { cpu, cache })
+            Ok(Self { cpu })
         }
     }
 }

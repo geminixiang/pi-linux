@@ -35,7 +35,7 @@ impl Instance {
         let profiler = profile::Profiler::start(config.max_tasks as usize);
         Ok(Arc::new(Self {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(),
-                next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default() }),
+                next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default() }),
             wake: Condvar::new(), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, log_fd: Mutex::new(log_fd),
         }))
     }
@@ -57,7 +57,7 @@ impl Instance {
         let cached = k.caches.take(&image);
         let reuse = cached.is_some();
         let arena = match cached { Some(arena) => arena, None => cache::fresh(self.config.dual, self.regprof)? };
-        let state = xl::State::with_cache(arena, self.config.fault_guard)?;
+        let state = Arc::new(xl::State::new(self.config.fault_guard)?);
         let mut syscalls = Syscalls::with_stdio(&mut k.files, fds, strict)?;
         syscalls.cwd = cwd;
         syscalls.pid = id;
@@ -68,9 +68,11 @@ impl Instance {
             syscalls.close_all(&mut k.files);
             return Err(abi::EAGAIN);
         }
-        let mut task = Task { image, syscalls, state };
-        task.bind(xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
-        if reuse { task.reuse(); }
+        let image = image.map_mm(|mm| k.spaces.insert(mm, arena));
+        let task = Task { image, syscalls, state };
+        let space = &mut k.spaces[task.image.mm];
+        space.attach(id, &task, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        if reuse { space.reuse(&task); }
         let done = Arc::new(Completion {
             status: AtomicI32::new(RUNNING),
             cpu_ns: measure_cpu.then(|| AtomicU64::new(u64::MAX)),
@@ -234,8 +236,9 @@ impl Instance {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
                 1 => panic!("injected Linux-layer panic"),
                 2 => {
-                    let state = xl::State::new(inst.config.dual, inst.config.fault_guard)?;
-                    unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), std::ptr::null(), state.cache.as_ptr()); }
+                    let arena = cache::fresh(inst.config.dual, false)?;
+                    let state = xl::State::new(inst.config.fault_guard)?;
+                    unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), std::ptr::null(), arena.as_ptr()); }
                     let mut detail = 0;
                     match unsafe { xl::xl_test_wild(state.cpu.as_ptr(), &mut detail) } {
                         xl::GUARD_FAULT => {

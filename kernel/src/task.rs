@@ -12,6 +12,7 @@ mod procview;
 mod group;
 mod cache;
 mod instance;
+mod space;
 pub(crate) use instance::{Config, FAILED, Proc, panic_message};
 
 pub struct Report {
@@ -36,9 +37,9 @@ pub const XL_ILLEGAL: i32 = 15; // enum XlClass in xlat.h
 pub fn classify(word: u32) -> i32 { unsafe { xl::xl_classify(word) } }
 
 struct Task {
-    image: loader::Image,
+    image: loader::Image<space::SpaceId>,
     syscalls: Syscalls,
-    state: xl::State,
+    state: Arc<xl::State>,
 }
 
 // Only used by Process::running while the kernel lock is held. The Task
@@ -65,7 +66,6 @@ struct Process {
     running: Option<Lease>,
     host_wait: Option<Arc<WakeFd>>,
     vfork_parent: Option<u32>,
-    vfork_result: Option<crate::mm::Mm>,
     zombie: Option<i32>,
 }
 
@@ -73,7 +73,7 @@ impl Process {
     fn new(ppid: u32, group: u32, session: u32, task: Task, comm: Vec<u8>, signals: Signals, completion: Option<Arc<Completion>>) -> Self {
         let exe = task.syscalls.exe.clone();
         let cmdline = task.image.cmdline.clone();
-        Self { ppid, group, session, execed: false, comm, exe, cmdline, completion, signals, starting: Some(task), running: None, host_wait: None, vfork_parent: None, vfork_result: None, zombie: None }
+        Self { ppid, group, session, execed: false, comm, exe, cmdline, completion, signals, starting: Some(task), running: None, host_wait: None, vfork_parent: None, zombie: None }
     }
 
     fn kick(&self) {
@@ -95,6 +95,7 @@ struct Kernel {
     stats: [u64; 2],
     regprof: [u64; 32],
     caches: cache::Caches,
+    spaces: space::Spaces,
 }
 
 pub(crate) struct Instance {
@@ -106,19 +107,6 @@ pub(crate) struct Instance {
     config: Config,
     profiler: Option<Arc<profile::Profiler>>,
     log_fd: Mutex<Option<std::fs::File>>,
-}
-
-impl Task {
-    fn bind(&self, regs: xl::Cpu) {
-        let cpu = self.state.cpu.as_ptr();
-        let cache = self.state.cache.as_ptr();
-        let (base, len) = self.image.mm.pool_bounds();
-        unsafe {
-            *cpu = regs;
-            xl::xl_cpu_set_pool(cpu, base.cast(), len);
-            xl::xl_cpu_bind(cpu, self.image.mm.root(), cache);
-        }
-    }
 }
 
 pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i32> {
@@ -143,6 +131,7 @@ impl Instance {
             let mut k = self.k.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             self.k.clear_poison();
             self.fail_locked(&mut k, instance::panic_message(&panic));
+            k.spaces.remove_failed_task(pid);
             k.procs.remove(&pid);
             k.update_proc(pid);
             self.discard_failed_files(&mut k);
@@ -160,11 +149,13 @@ impl Instance {
         let mut blocked = false;
     let status = 'run: loop {
             if k.stopping { break i32::from(signal::SIGKILL); }
-            let signals = &mut k.procs.get_mut(&pid).unwrap().signals;
-            match signals.deliver(&mut task.image.mm, unsafe { &mut *cpu }, blocked) {
+            let Kernel { procs, spaces, .. } = &mut *k;
+            let signals = &mut procs.get_mut(&pid).unwrap().signals;
+            let space = &mut spaces[task.image.mm];
+            match signals.deliver(&mut space.mm, unsafe { &mut *cpu }, blocked) {
                 Delivery::Handler(change) => {
                     unsafe { xl::xl_clear_exclusive(cpu); }
-                    if task.flush(change, self.config.dual, self.regprof).is_err() { break i32::from(signal::SIGKILL); }
+                    if space.flush(change, self.config.dual, self.regprof).is_err() { break i32::from(signal::SIGKILL); }
                 }
                 Delivery::Terminate(sig) => break i32::from(sig),
                 Delivery::Stop => if blocked { unsafe { (*cpu).pc -= 4; } },
@@ -218,17 +209,19 @@ impl Instance {
                         }
                         Call::Io(Outcome::Return(v, change)) => {
                             unsafe { (*cpu).x[0] = v as u64; }
-                            if task.flush(change, self.config.dual, self.regprof).is_err() { break 'run i32::from(signal::SIGKILL); }
+                            if k.spaces[task.image.mm].flush(change, self.config.dual, self.regprof).is_err() {
+                                break 'run i32::from(signal::SIGKILL);
+                            }
                             if k.files.pipe_wake() || nr == abi::FLOCK || v >= 0 && matches!(nr, abi::CLOSE | abi::DUP3 | abi::FCNTL) {
                                 self.wake.notify_all();
                             }
                             break;
                         }
                         Call::Vfork(child) => {
-                            while !k.stopping && k.procs[&pid].vfork_result.is_none() { k = self.wait_lock(k); }
+                            while !k.stopping && k.procs.get(&child).is_some_and(|p| p.vfork_parent.is_some()) {
+                                k = self.wait_lock(k);
+                            }
                             if k.stopping { break 'run i32::from(signal::SIGKILL); }
-                            task.image.mm = k.procs.get_mut(&pid).unwrap().vfork_result.take().unwrap();
-                            task.bind(unsafe { *cpu });
                             unsafe { (*cpu).x[0] = u64::from(child); }
                             break;
                         }
