@@ -83,7 +83,7 @@ impl Instance {
             cpu_ns: measure_cpu.then(|| AtomicU64::new(u64::MAX)),
         });
         k.procs.insert(id, Process::new(id, 0, id, id, &task, procview::command_name(path), syscalls, Some(done.clone())));
-        k.threads.insert(id, Thread::new(id, task, Signals::default(), control::name_bytes(&procview::command_name(path))));
+        k.threads.insert(id, Thread::new(id, id, task, Signals::default(), control::name_bytes(&procview::command_name(path))));
         k.update_proc(id);
         k.next_pid = next;
         if self.trace { eprintln!("[{id}] execve({:?}, ...) = 0", String::from_utf8_lossy(path)); }

@@ -37,7 +37,7 @@ impl Instance {
         let tgid = k.threads[&pid].pid;
         match nr {
             GETPID => ret(i64::from(tgid)),
-            GETTID => ret(i64::from(pid)),
+            GETTID => ret(i64::from(k.threads[&pid].visible_tid)),
             PRCTL => result(Self::prctl(k, pid, task.image.mm, a)),
             SCHED_GETAFFINITY => match self.affinity(k, task.image.mm, a) {
                 Ok((n, change)) => Call::Io(Outcome::Return(n, change)), Err(e) => ret(neg(e)),
@@ -55,7 +55,7 @@ impl Instance {
                 if nr == KILL && n.is_ok() { self.wake.notify_all(); }
                 ret(n.map_or_else(neg, i64::from))
             }
-            SET_TID_ADDRESS => { task.clear_child_tid = a[0]; ret(i64::from(pid)) }
+            SET_TID_ADDRESS => { task.clear_child_tid = a[0]; ret(i64::from(k.threads[&pid].visible_tid)) }
             CLONE if a[0] & clone::CLONE_THREAD != 0 => ret(self.clone_thread(k, pid, task, a).map_or_else(neg, i64::from)),
             CLONE => match self.fork(k, pid, task, a) {
                 Ok((child, true)) => Call::Vfork(child),
@@ -86,8 +86,8 @@ impl Instance {
             TGKILL | TKILL => {
                 let (target, sig) = if nr == TGKILL { (a[1] as i32, a[2] as i32) } else { (a[0] as i32, a[1] as i32) };
                 if target <= 0 || !(0..=64).contains(&sig) || nr == TGKILL && a[0] as i32 <= 0 { return ret(neg(EINVAL)); }
-                let target = target as u32;
-                if k.threads.get(&target).is_none_or(|t| nr == TGKILL && t.pid != a[0] as u32) { return ret(neg(ESRCH)); }
+                let Some(target) = k.lookup_tid(target as u32) else { return ret(neg(ESRCH)); };
+                if nr == TGKILL && k.threads[&target].pid != a[0] as u32 { return ret(neg(ESRCH)); }
                 if sig != 0 { k.post_thread(target, Event::thread(sig as u8, tgid)); self.wake.notify_all(); }
                 ret(0)
             }
@@ -162,7 +162,7 @@ impl Instance {
         p.actions = parent.actions.clone();
         p.vfork_parent = vfork.then_some(pid);
         k.procs.insert(child, p);
-        k.threads.insert(child, Thread::new(child, child_task, k.threads[&pid].signals.fork(false), k.threads[&pid].comm));
+        k.threads.insert(child, Thread::new(child, child, child_task, k.threads[&pid].signals.fork(false), k.threads[&pid].comm));
         k.update_proc(child);
         k.next_pid = next;
         Ok((child, vfork))
@@ -199,18 +199,25 @@ impl Instance {
         if alone { account(&mut k.stats, &mut k.regprof, &k.spaces[prior].arena, self.regprof); }
         if !same { k.caches.save(task, &k.spaces[prior]); }
         // No guest-visible changes until the complete new image is viable.
+        // The old mm is stopped. Retire the other tasks before publishing the
+        // replacement image; their workers may still need to discard state.
+        for &tid in &k.procs[&tgid].tids {
+            if tid != pid { k.threads.get_mut(&tid).unwrap().dying = true; k.threads[&tid].kick(); }
+        }
         task.image = image.map_mm(|mm| k.spaces.insert(mm, arena));
         let proc = k.procs.get_mut(&tgid).unwrap();
         proc.syscalls.close_on_exec(&mut k.files);
         task.clear_child_tid = 0;
         proc.syscalls.exe = absolute_exe(&k.fs, proc.syscalls.cwd.as_ref(), &task.image.path);
         proc.execed = true;
+        proc.leader_exit = None;
         proc.comm = comm;
         proc.exe = proc.syscalls.exe.clone();
         proc.cmdline = task.image.cmdline.clone();
         proc.actions.exec();
         let thread = k.threads.get_mut(&pid).unwrap();
         thread.signals.exec();
+        thread.visible_tid = tgid;
         thread.comm = control::name_bytes(&proc.comm);
         k.update_proc(tgid);
         let space = &mut k.spaces[task.image.mm];
@@ -236,10 +243,10 @@ impl Instance {
             self.wake.notify_all();
             return;
         }
-        k.threads.remove(&tid);
+        let thread = k.threads.remove(&tid).unwrap();
         let process = k.procs.get_mut(&pid).unwrap();
         process.tids.remove(&tid);
-        if tid == pid { process.leader_exit = Some(status); }
+        if thread.visible_tid == pid && !thread.dying { process.leader_exit = Some(status); }
         if !process.tids.is_empty() {
             self.wake.notify_all();
             return;
@@ -292,6 +299,14 @@ impl Kernel {
         }
     }
 
+    pub(super) fn lookup_tid(&self, visible: u32) -> Option<u32> {
+        if self.threads.get(&visible).is_some_and(|t| t.visible_tid == visible && !t.dying) { return Some(visible); }
+        self.procs.get(&visible)?.tids.iter().copied().find(|tid| {
+            let thread = &self.threads[tid];
+            thread.visible_tid == visible && !thread.dying
+        })
+    }
+
     pub(super) fn signal_ready(&self, tid: u32) -> bool {
         let t = &self.threads[&tid];
         t.signals.ready(&self.procs[&t.pid].actions)
@@ -315,7 +330,7 @@ impl Kernel {
             }
         }
         if p.tids.is_empty() { return; }
-        if let Some(&tid) = p.tids.iter().find(|tid| !self.threads[tid].signals.blocks(event)) {
+        if let Some(&tid) = p.tids.iter().find(|tid| !self.threads[tid].dying && !self.threads[tid].signals.blocks(event)) {
             self.post_thread(tid, event);
         } else if event.signo >= 32 || !p.pending.iter().any(|e| e.signo == event.signo) {
             p.pending.push_back(event);

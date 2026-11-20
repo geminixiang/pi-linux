@@ -28,7 +28,7 @@ impl Instance {
 
     pub(super) fn affinity(&self, k: &mut Kernel, id: space::SpaceId, [tid, size, addr, ..]: [u64; 6]) -> Result<(i64, Change), i32> {
         let tid = tid as u32;
-        if tid != 0 && !k.threads.contains_key(&tid) { return Err(ESRCH); }
+        if tid != 0 && k.lookup_tid(tid).is_none() { return Err(ESRCH); }
         if size < 8 || size % 8 != 0 { return Err(EINVAL); }
         let mask = u64::MAX >> (64 - self.config.cpus);
         Ok((8, k.spaces[id].mm.copy_out(addr, &mask.to_le_bytes())?))
@@ -46,10 +46,11 @@ impl Instance {
                     if *b == 0 { break; }
                 }
                 t.comm = comm;
-                if t.pid == tid {
+                if t.pid == t.visible_tid {
                     let len = comm.iter().position(|&b| b == 0).unwrap_or(comm.len());
-                    k.procs.get_mut(&tid).unwrap().comm = comm[..len].to_vec();
-                    k.update_proc(tid);
+                    let pid = t.pid;
+                    k.procs.get_mut(&pid).unwrap().comm = comm[..len].to_vec();
+                    k.update_proc(pid);
                 }
                 Ok(Change::default())
             }

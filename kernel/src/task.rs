@@ -89,6 +89,8 @@ impl Process {
 
 struct Thread {
     pid: u32,
+    visible_tid: u32,
+    dying: bool,
     comm: [u8; 16],
     signals: Signals,
     starting: Option<Task>,
@@ -97,8 +99,8 @@ struct Thread {
 }
 
 impl Thread {
-    fn new(pid: u32, task: Task, signals: Signals, comm: [u8; 16]) -> Self {
-        Self { pid, signals, comm, starting: Some(task), running: None, host_wait: None }
+    fn new(pid: u32, tid: u32, task: Task, signals: Signals, comm: [u8; 16]) -> Self {
+        Self { pid, visible_tid: tid, dying: false, signals, comm, starting: Some(task), running: None, host_wait: None }
     }
 
     fn kick(&self) {
@@ -181,7 +183,7 @@ impl Instance {
         let status = 'run: loop {
             let space_id = task.image.mm;
             k = self.await_resume(k, space_id);
-            if let Some(status) = k.exit_status(tgid) { break status; }
+            if let Some(status) = k.exit_status(tgid, pid) { break status; }
             k.take_process_signals(tgid, pid);
             if k.signal_ready(pid) {
                 let revoked;
@@ -203,7 +205,7 @@ impl Instance {
                 }
             }
             blocked = false;
-            if let Some(status) = k.exit_status(tgid) { break status; }
+            if let Some(status) = k.exit_status(tgid, pid) { break status; }
             if k.threads[&pid].signals.stopped() { k = self.wait_lock(k); continue; }
 
             assert!(k.spaces[space_id].leases.take(pid));
@@ -223,16 +225,16 @@ impl Instance {
             if let Some(ns) = elapsed_cpu { k.charge_timers(tgid, ns); }
             if k.spaces[space_id].leases.leave(pid) { self.wake.notify_all(); }
             k = self.await_resume(k, space_id);
-            if let Some(status) = k.exit_status(tgid) { break status; }
+            if let Some(status) = k.exit_status(tgid, pid) { break status; }
             if event == xl::SYSCALL {
                 let nr = unsafe { (*cpu).x[8] };
                 let args: [u64; 6] = unsafe { (&(*cpu).x)[..6].try_into().unwrap() };
                 loop {
                     let revoked;
                     k = self.await_resume(k, space_id);
-                    if let Some(status) = k.exit_status(tgid) { break 'run status; }
+                    if let Some(status) = k.exit_status(tgid, pid) { break 'run status; }
                     (k, revoked) = if process::may_change_mm(nr, args) { self.revoke(k, space_id, pid) } else { (k, None) };
-                    if let Some(status) = k.exit_status(tgid) {
+                    if let Some(status) = k.exit_status(tgid, pid) {
                         self.resume(&mut k, space_id, pid, revoked);
                         break 'run status;
                     }
@@ -246,7 +248,7 @@ impl Instance {
                         }
                     }
                     self.resume(&mut k, space_id, pid, revoked);
-                    if let Some(status) = k.exit_status(tgid) { break 'run status; }
+                    if let Some(status) = k.exit_status(tgid, pid) { break 'run status; }
                     if self.trace { trace(pid, nr, args, &outcome); }
                     match outcome {
                         Call::Io(Outcome::Until(at)) => {
@@ -278,10 +280,10 @@ impl Instance {
                             break;
                         }
                         Call::Vfork(child) => {
-                            while k.exit_status(tgid).is_none() && k.procs.get(&child).is_some_and(|p| p.vfork_parent.is_some()) {
+                            while k.exit_status(tgid, pid).is_none() && k.procs.get(&child).is_some_and(|p| p.vfork_parent.is_some()) {
                                 k = self.wait_lock(k);
                             }
-                            if let Some(status) = k.exit_status(tgid) { break 'run status; }
+                            if let Some(status) = k.exit_status(tgid, pid) { break 'run status; }
                             unsafe { (*cpu).x[0] = u64::from(child); }
                             break;
                         }
@@ -302,7 +304,7 @@ impl Instance {
                         Call::Gone => break,
                         Call::Killed(sig) => break 'run self.exit_group(&mut k, tgid, i32::from(sig)),
                     }
-                    if k.exit_status(tgid).is_some() || k.signal_ready(pid) { blocked = true; break; }
+                    if k.exit_status(tgid, pid).is_some() || k.signal_ready(pid) { blocked = true; break; }
                 }
                 if nr == abi::FUTEX { k.futexes.remove(pid); }
                 task.deadline = None;
@@ -322,7 +324,7 @@ impl Instance {
                 self.resume(&mut k, space_id, pid, revoked);
             }
         };
-        if task.clear_child_tid != 0 && !k.stopping {
+        if task.clear_child_tid != 0 && !k.stopping && !k.threads[&pid].dying {
             let space = task.image.mm;
             k = self.await_resume(k, space);
             if !k.stopping {

@@ -17,8 +17,8 @@ const ALLOWED: u64 = REQUIRED | CLONE_FS | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_
     | CLONE_CHILD_CLEARTID | CLONE_DETACHED | CLONE_CHILD_SETTID;
 
 impl Kernel {
-    pub(super) fn exit_status(&self, pid: u32) -> Option<i32> {
-        if self.stopping { Some(i32::from(signal::SIGKILL)) } else { self.procs[&pid].group_exit }
+    pub(super) fn exit_status(&self, pid: u32, tid: u32) -> Option<i32> {
+        if self.stopping || self.threads[&tid].dying { Some(i32::from(signal::SIGKILL)) } else { self.procs[&pid].group_exit }
     }
 }
 
@@ -56,7 +56,7 @@ impl Instance {
         }
         space.attach(child, &task.state, regs);
         let signals = k.threads[&tid].signals.fork(true);
-        k.threads.insert(child, Thread::new(pid, task, signals, k.threads[&tid].comm));
+        k.threads.insert(child, Thread::new(pid, child, task, signals, k.threads[&tid].comm));
         k.procs.get_mut(&pid).unwrap().tids.insert(child);
         k.next_pid = next;
         if invalidation_failed { self.fail_locked(k, "failed to invalidate code after storing a clone TID".into()); }
