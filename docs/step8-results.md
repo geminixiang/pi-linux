@@ -1,8 +1,8 @@
 # Step 8 — Mac development-tool probe
 
-**Decision needed: should we design read-only file-backed `MAP_SHARED` for v1?** Go imports compiler archives through it, and Alpine Node's ICU uses it for its locale data; without ICU collation `npm install` cannot start Arborist. Go telemetry also asks for writable shared mappings, but falls back. The alternative is external Go builds and preinstalled JS dependencies. Coherent shared file mappings are outside this probe; do not silently treat `MAP_SHARED` as `MAP_PRIVATE`.
+**v1 includes read-only file-backed `MAP_SHARED`, but it needs a coherent StoreFs page cache.** Descriptor I/O and faults do not use the same frames today. No shared file mappings were added in this follow-up. `npm install` and guest Go builds still fail; the [follow-up](#follow-up) records why and what it would take.
 
-**Decision needed only if official GNU binaries are required:** should we add a glibc guest root, or stick to Alpine packages and musl/static releases? The two tested GNU releases do not start on native Alpine even with `gcompat`. Adding emulated syscalls cannot supply their missing user-space symbols.
+**v1 stays on Alpine packages and musl/static releases.** No glibc root for now ([decisions](decisions.md)). The follow-up fixed the separate Go TLS timeout: cold downloads now pass. The original measurements below remain as a baseline.
 
 ## Reference and inputs
 
@@ -94,6 +94,59 @@ Profile from one matched run per command: pool peak is committed guest frames (i
 
 V8's code-writing stops are not the main cost in these samples. In `npm test`, all stops together numbered 1,025,108, with 77,794 kicking a runner. Aggregate drain was 6.50 s in a 19.10 s **profiled** run (sums may overlap across address spaces); CODE-write/prepare drain was 7.44 ms of that sum. The sampler also attributed 2.98 s to translation. This points to broader stop/translation costs, not a case for per-page JIT invalidation based on this test alone. The workload reached 11 live tasks in one Node process; the standalone JIT reached 7. The prebuilt Go test reached 6 live tasks in one process, and build/test failure samples reached 10. Evidence: `build/step8/profile-312/`, `profile-summary.tsv`, `v8-opt.*.out`, `go.prebuilt.*.strace` and `rust-cold/`.
 
+## Follow-up
+
+### Read-only shared file mappings: stopped at the cache boundary
+
+`OpenNode::{read_at,write_at}` dispatch StoreFs descriptor I/O to [`fs/store/data.rs`](../kernel/src/fs/store/data.rs): `FileExt::read_at` and `write_at` on the backing object, plus journal updates on writes. `StoreFs::map_file` instead gives the fault path a file handle; [`PageTable::ensure_file`](../kernel/src/mm/pt.rs) copies file bytes into independent guest pool frames keyed by device, inode, revision/size and page offset. A completed descriptor write does not update existing frames. Removing the mmap flag check would therefore expose stale bytes. See [gVisor's mapping and backing split](references.md#step-8-follow-up-shared-file-mappings).
+
+The minimum design work is stable shared backing keyed by file identity and offset, used by mapping faults and descriptor I/O. Define how write-through publishes the exact bytes written to resident frames without changing StoreFs journal ordering, including short writes, append, sparse extension and shrink/EOF. Retain inode/frame references across fork and unlink and define when mappings must be invalidated; do not evict a live mapping's frame. The existing revision-keyed private/ELF cache can remain separate so descriptor writes do not change bytes under translated private code. Keep writable file mappings and adding write with `mprotect` rejected, as well as exec on all shared mappings. A first gate should compare an already-faulted mapping with `read()` after `pwrite()` through another fd, across a page boundary and across fork.
+
+No cache work was started. The repeated `npm install` still fails at ICU collation, and `go build`/`go test` still fail importing archives; `npm test` with staged dependencies still passes.
+
+### Stop causes and additive VM changes
+
+These are matched **profiled** reruns, not quiet speed measurements. Each `wait4` or `epoll_pwait` retry is a separate potential stop, not a separate application call. Aggregated drain can overlap across address spaces. The largest causes in the pre-change run:
+
+| Cause | `npm test`: stops / drain | `go build`: stops / drain |
+| --- | ---: | ---: |
+| `epoll_pwait` | 1,054,339 / 6.741 s | 90,905 / 0.647 s |
+| `wait4` | 2 / <0.001 s | 266,392 / 1.370 s |
+| `clock_gettime` | 6,182 / 0.029 s | 112,848 / 7.935 s |
+| `munmap`, `mremap` | 7,416 + 6,144 | 4 + 0 |
+| Write faults, CODE prepare | 1,845 + 340 | 160 + 0 |
+| Additive `brk`, `mprotect`, `mmap` | 7 + 36 + 0 / 0.209 ms | 0 |
+
+`brk` growth, queries and same-page changes no longer stop sibling leases; shrinking across a page still does. Non-fixed non-executable `mmap` already skipped the stop; a fixed mapping in a hole and a new executable mapping in an unshared arena can now skip it too. A validity check and the syscall's VMA edits are under the same kernel lock. Widening `mprotect` leaves the PTEs alone (including a concurrent CODE mark); downgrades, replacement mappings and changes requiring shared-arena detach still stop. Unchanged PTEs demand-upgrade on the next access. This does not change the conservative rule for syscall outputs that can break COW or write to code.
+
+| Profiled check | All stops before → after additive change | Stops with a runner | Drain sum | Result |
+| --- | ---: | ---: | ---: | --- |
+| `npm test` (staged deps) | 1,077,835 → 925,013 | 80,511 → 76,204 | 6.820 → 5.839 s | pass both |
+| `go build` | 490,123 → 465,066 | 110,045 → 96,245 | 10.632 → 9.499 s | fail both at shared map |
+
+Only 43 baseline npm stops (under 0.005%) were on the newly skippable paths, and none of the Go build stops were. The much larger total-count deltas are retry/scheduling variation, not a speedup attributable to this patch. The main opportunity is avoiding the stop before a wait that does not copy anything out, or before a copy-out that provably needs neither COW nor code invalidation. Not changed here.
+
+### Go startup breakdown
+
+Guest version is `go1.26.11 linux/arm64`; `go1.27.0 darwin/arm64` is the Mac's own toolchain, not the timed binary. The ~0.13 s row is the VM-built Linux test ELF running both the HTTP and preemption tests. The breakdown below is five profiled Mac samples after the additive change. `open` / `command` (spawn through wait) / `close` are direct wall measurements. Translation is sampled inside the command; “other command” is the remainder, including stop-related time. Stop elapsed and drain are separate sums, not additional wall buckets. Phase medians are taken independently.
+
+| Check | Open | Command: translation / other | Close | Total | Stops: count / elapsed / drain |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `go version` | 156.9 ms | 16.8 / 14.0 ms | 232.4 ms | 474.9 ms | 235 / 1.8 ms / 1.5 ms |
+| VM-built Go tests | 8.1 ms | 16.3 / 74.9 ms | 22.9 ms | 120.4 ms | 600 / 7.4 ms / 5.2 ms |
+
+The toolchain store dominates `go version` end-to-end. [`StoreFs::open`](../kernel/src/fs/store/mod.rs) walks objects on recovery and [`recover_objects`](../kernel/src/fs/store/data.rs) marks them all dirty; close syncs those objects before its checkpoint. The prebuilt tests use a smaller store and the command does actual work, including the deliberate 20 ms sleep in the preemption fixture. No per-file translation-cache design follows from this measurement.
+
+Three quiet, unprofiled pairs after both changes give **3.2 / 482.5 ms** (VM / Mac) for `go version` and **51.6 / 123.3 ms** for the VM-built tests. Mac open / command / close medians were **163.2 / 29.9 / 225.1 ms** and **9.9 / 89.8 / 22.3 ms**, respectively. Two quiet `npm test` pairs passed at **0.194 / 16.939 s**; the emulator interrupted the third pair, which was discarded. This is consistent with the old npm result, not evidence of a speedup.
+
+### Go module download: a missed INET wakeup
+
+The same Alpine [`tls.go`](../tests/step8/tls.go) ELF opened a new connection to the exact public `.info` URL from the failing cold download. Before the fix native completed all three TLS handshakes; the guest connected by TCP on all three, then timed out in TLS. The local control used a verified temporary CA on each host, TCP loopback and TLS 1.3/h2. Native answered; pi-linux only finished about 10 seconds after TLS started. That reproduced the stall without public DNS or routing.
+
+`epoll_pwait` requested a periodic rescan for inherited host descriptors but not for `Fd::Inet`. Once Go parked waiting for an incoming TLS record, receipt by the host socket could not wake the guest kernel; another guest event such as a deadline had to drive the next poll. Epoll now uses the same host-descriptor classification and bounded recheck as `ppoll`/`pselect`. The focused regression went red on an idle INET watch, then green; a virtual pipe still uses event-driven blocking. The local guest completed TLS within 15 ms from request start, and three public requests passed. Three cold `go mod download` runs on each side (empty module and checksum caches, checksum verification on) succeeded with matching module/`go.mod` sums. A separate quiet trio passed at a median **0.203 / 1.002 s** (VM / Mac, including open/close on Mac). The earlier timeout row remains historical.
+
+Evidence: `build/step8/followup/{baseline,additive,quiet}/`, `build/step8/tls/` and `build/step8/followup-tls-check.log`. To reprofile staged roots, run `bash scripts/step8-followup.sh build/step8 NEW_LABEL`.
+
 ## How to rerun
 
 `make check` passed on the final implementation (36 Rust tests, native instruction oracle, guest/C ABI fixtures, and Android cross-build). No Step 8 workload ran on the S24 or in the Android emulator.
@@ -120,5 +173,5 @@ For this probe, “works slowly” means a passing check taking more than 1 s **
 | Works | Alpine Node `-e` and V8 JIT; `apk add go`; VM-built Go HTTP and SIGURG tests; `apk add rust cargo`, `cargo new`; static `gh`, musl `rg`/`uv`, static `jq`; in-guest download/hash/execute of `jq` | No compatibility changes for these samples. This says nothing about untested CLI subcommands. |
 | Works slowly | `apk add nodejs npm` (2.18 s); staged `npm test` (16.28 s); Rust build/test (2.87/4.24 s) and cold crate build (4.62 s) | Measure general lease drain and translation before designing an optimization. CODE-bit stops account for very little of the npm sample. |
 | Fails | `npm install`, `go build`, `go test` in the guest | Design read-only file-backed `MAP_SHARED` for ICU data and compiler input archives; rerun before deciding whether more shared-mapping semantics are needed. Until then, stage npm dependencies and build Go elsewhere. |
-| Fails | Cold `go mod download` | Isolate the TLS handshake timeout with one matched cold request and a local TLS control before choosing a socket, runtime, or scheduler change. |
-| Fails on both sides | GNU `uv`, official Node tarball (bare and with `gcompat`) | Use musl uv and Alpine Node, or test the official GNU builds in a separate glibc root if they are required. |
+| Works after follow-up | Cold `go mod download` | INET watches now use the existing bounded host-readiness retry. Three cold downloads on each side matched. |
+| Fails on both sides | GNU `uv`, official Node tarball (bare and with `gcompat`) | Use musl uv and Alpine Node. No glibc root in v1. |
