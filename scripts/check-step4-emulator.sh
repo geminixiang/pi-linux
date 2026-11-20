@@ -126,86 +126,11 @@ case ${EMU_PHASE:-} in
     step7) source scripts/check-emulator-step7.sh; exit 0 ;;
     kill) source scripts/check-emulator-kill.sh; exit 0 ;;
     cycles) source scripts/check-emulator-cycles.sh; exit 0 ;;
+    startup) source scripts/check-emulator-startup.sh; exit 0 ;;
 esac
 if [[ ${EMU_NETWORK_ONLY:-0} == 1 ]]; then
     source scripts/check-emulator-network.sh
     exit 0
 fi
 
-startup=$(<scripts/step2b-startup.sh)
-"${adb[@]}" shell -T 'mkdir -p /data/local/tmp/pi-step4-emulator'
-for entry in bin/busybox lib/ld-musl-aarch64.so.1; do
-    tar -xOzf "$archive" "./$entry" > "$OUT/${entry##*/}"
-    "${adb[@]}" push "$OUT/${entry##*/}" /data/local/tmp/pi-step4-emulator/ > /dev/null
-done
-"${adb[@]}" shell -T 'chmod 755 /data/local/tmp/pi-step4-emulator/*'
-for i in 1 2 3 4 5; do
-    native=/data/local/tmp/pi-step4-emulator
-    command="cd $native; time ./ld-musl-aarch64.so.1 ./busybox sh -c $(shell_quote "$startup") sh $native/busybox $native/ld-musl-aarch64.so.1"
-    "${adb[@]}" shell -T "$command" > "$OUT/native-true-$i.stdout" 2> "$OUT/native-true-$i.time"
-    test ! -s "$OUT/native-true-$i.stdout"
-    APP_TIMEOUT=90 run_guest "service-true-$i" service normal /bin/busybox sh -c "$startup" sh /bin/busybox
-    check_result "service-true-$i" service 0
-    test ! -s "$OUT/service-true-$i.stdout" && test ! -s "$OUT/service-true-$i.stderr"
-done
-
-if [[ ${STEP4_FOCUS:-0} == 1 ]]; then
-    # Isolate the first unreported test from the unmodified suite.
-    { printf '\n'; awk 'NR>=284 && NR<=295 { if (NR==295) sub(/.$/, ""); print }' "$reference/testsuite/bc.tests"; } > "$OUT/bc.in"
-    awk '{gsub(/65536/,"64");print}' "$OUT/bc.in" > "$OUT/bc-small.in"
-    pipeline='data=$(bb cat "$1"); bb echo -ne "$data" | eval "bc 2>&1 | bc 2>&1 | md5sum 2>&1" > "$2"; bb cat "$2"'
-    for variant in small full; do
-        input=bc.in
-        [[ $variant != small ]] || input=bc-small.in
-        stage_guest "stage-bc-$variant" service "$OUT/$input" /bc.in 420
-        "${adb[@]}" push "$OUT/$input" "$native/bc.in" > /dev/null
-        native_pipeline="bb() { $native/ld-musl-aarch64.so.1 $native/busybox \"\$@\"; }; bc() { bb bc; }; md5sum() { bb md5sum; }; $pipeline"
-        "${adb[@]}" shell -T "time $native/ld-musl-aarch64.so.1 $native/busybox sh -c $(shell_quote "$native_pipeline") sh $native/bc.in $native/bc.out" \
-            > "$OUT/bc-$variant.native.stdout" 2> "$OUT/bc-$variant.native.time"
-        if [[ $variant == full ]]; then grep -qx '465d8c01308d0863b6f5669e8a1c69fb  -' "$OUT/bc-full.native.stdout"; fi
-        id=bc-$variant
-        argv=$(jq -cn --args '$ARGS.positional' -- /bin/busybox sh -c "bb() { /bin/busybox \"\$@\"; }; $pipeline" sh /bc.in /bc.out)
-        app_launch ui "$id" service "${options[@]}" --ez spool true --es argv "$argv"
-        if ! app_wait "$id" 90; then
-            pid=$("${adb[@]}" shell -T "pidof $pkg:linux")
-            "${adb[@]}" shell -T "ps -T -p $pid -o PID,TID,NAME,S,WCHAN,TIME" > "$OUT/$id.threads-before" || true
-            "${adb[@]}" shell -T "debuggerd -b $pid" > "$OUT/$id.stack" 2>&1 || true
-            if ! app_wait "$id" 15; then
-                "${adb[@]}" shell -T "ps -T -p $pid -o PID,TID,NAME,S,WCHAN,TIME" > "$OUT/$id.threads-after" || true
-                "${adb[@]}" exec-out run-as "$pkg" cat "files/results/$id.stdout" > "$OUT/$id.stdout" || true
-                exit 1
-            fi
-        fi
-        fetch_spool "$id"
-        check_result "$id" service 0
-        cmp "$OUT/$id.stdout" "$OUT/$id.native.stdout"
-    done
-    exit 0
-fi
-stage_guest stage-suite service "$reference/testsuite.tar" /testsuite.tar 420
-stage_guest stage-config service "$reference/busyboxconfig" /bin/.config 420
-run_guest service-unpack-suite service normal /bin/busybox tar -xf /testsuite.tar
-check_result service-unpack-suite service 0
-suite='export ECHO=/bin/echo LC_ALL=C TZ=UTC SKIP_INTERNET_TESTS=1 bindir=/bin tsdir=/testsuite
-cd /testsuite
-exec /bin/busybox sh ./runtest'
-argv=$(jq -cn --args '$ARGS.positional' -- /bin/busybox sh -c "$suite")
-APP_TIMEOUT=900
-# Keep an activity visible for this workload; the separate screen-off FGS
-# case is not exercised here. A cached app cannot always promote a bound FGS.
-app_launch ui service-suite service "${options[@]}" --ez spool true --es argv "$argv"
-if ! app_wait service-suite "$APP_TIMEOUT"; then
-    for stream in stdout stderr; do
-        "${adb[@]}" exec-out run-as "$pkg" cat "files/results/service-suite.$stream" > "$OUT/service-suite.$stream" || true
-    done
-    app_pids > "$OUT/service-suite.pids"
-    "${adb[@]}" shell -T "dumpsys activity exit-info $pkg" > "$OUT/service-suite.exits" || true
-    exit 1
-fi
-fetch_spool service-suite
-check_result service-suite service 256
-awk '/^FAIL: /' "$OUT/service-suite.stdout" | LC_ALL=C sort -u > "$OUT/service-suite.fail"
-grep -q '^PASS:' "$OUT/service-suite.stdout"
-diff -u "$reference/native.fail" "$OUT/service-suite.fail" > "$OUT/service-suite.diff" || {
-    diff -u "$reference/native.fail" "$OUT/service-suite.fail"; exit 1;
-}
+source scripts/check-emulator-busybox.sh

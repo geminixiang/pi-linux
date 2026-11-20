@@ -34,7 +34,7 @@ final class Guest {
         static native int bootstrap(long instance, android.content.res.AssetManager assets, int out, int err);
         static native int stage(long instance, String input, String guest, int mode);
         static native int close(long instance);
-        static native int run(long instance, String[] argv, int in, int out, int err, int[] status, long[] cpu);
+        static native int run(long instance, String[] argv, int in, int out, int err, int[] status, long[] cpu, long[] phases);
         static native int inject(long instance, boolean wild);
         static native String error(long instance, int rc);
     }
@@ -140,11 +140,14 @@ final class Guest {
                     for (int i = 0; i < argv.length; i++) argv[i] = args.getString(i);
                     int[] status = new int[1];
                     long[] cpu = request.getBoolean("measure_cpu") ? new long[1] : null;
+                    long[] phases = new long[2];
                     long start = android.os.SystemClock.elapsedRealtimeNanos();
-                    rc = Native.run(instance, argv, fd(in), fd(out), fd(err), status, cpu);
+                    rc = Native.run(instance, argv, fd(in), fd(out), fd(err), status, cpu, phases);
                     reply.putLong("run_ns", android.os.SystemClock.elapsedRealtimeNanos() - start);
                     if (rc == 0) {
                         reply.putInt("status", status[0]);
+                        reply.putLong("spawn_ns", phases[0]);
+                        reply.putLong("wait_ns", phases[1]);
                         if (cpu != null) reply.putLong("cpu_ns", cpu[0]);
                     }
                 } else if (rc == 0 && (op.equals("panic") || op.equals("wild"))) {

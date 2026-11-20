@@ -45,7 +45,7 @@ app_wait() {
             mv "$OUT/$id.partial" "$OUT/$id.json"
             return 0
         fi
-        sleep 0.2
+        sleep "${APP_WAIT_INTERVAL:-0.2}"
     done
     printf 'No result for %s after %s s\n' "$id" "$seconds" >&2
     return 1

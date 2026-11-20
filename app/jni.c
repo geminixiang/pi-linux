@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #define JNI_METHOD(name) Java_dev_geminixiang_pilinux_test_Guest_00024Native_##name
 #define TAG "pi-linux-test"
@@ -68,8 +69,15 @@ JNIEXPORT jint JNICALL JNI_METHOD(close)(JNIEnv *env, jclass cls, jlong handle) 
     return pl_close(instance(handle));
 }
 
+static jlong monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    return (jlong)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
 JNIEXPORT jint JNICALL JNI_METHOD(run)(JNIEnv *env, jclass cls, jlong handle, jobjectArray args,
-                                       jint in, jint out, jint err, jintArray status, jlongArray cpu) {
+                                       jint in, jint out, jint err, jintArray status, jlongArray cpu,
+                                       jlongArray phases) {
     (void)cls;
     enum { MAX_ARGS = 128 };
     jstring values[MAX_ARGS] = {0};
@@ -90,11 +98,15 @@ JNIEXPORT jint JNICALL JNI_METHOD(run)(JNIEnv *env, jclass cls, jlong handle, jo
             .argv = argv, .envp = envp, .cwd = "/", .stdin_fd = in, .stdout_fd = out, .stderr_fd = err,
         };
         pl_proc *proc = NULL;
+        jlong start = monotonic_ns();
         rc = cpu ? pl_test_spawn_timed(instance(handle), &spawn, &proc) : pl_spawn(instance(handle), &spawn, &proc);
         if (rc == 0) {
+            jlong spawned = monotonic_ns();
             int raw = 0;
             rc = pl_wait(proc, -1, &raw);
             if (rc == 0) {
+                jlong times[] = {spawned - start, monotonic_ns() - spawned};
+                (*env)->SetLongArrayRegion(env, phases, 0, 2, times);
                 jint value = raw;
                 (*env)->SetIntArrayRegion(env, status, 0, 1, &value);
                 if (cpu) {
