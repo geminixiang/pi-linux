@@ -20,7 +20,8 @@ pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
         CLONE => args[0] & !0xff != 0x4100, // vfork only attaches another CPU
         // Guest-buffer writes can break COW or invalidate translated code,
         // regardless of whether the syscall itself is a VM operation.
-        BRK | MMAP | MUNMAP | MPROTECT | MADVISE | MREMAP | EXECVE | WAIT4 | RT_SIGACTION | RT_SIGPROCMASK
+        MMAP => args[3] & u64::from(MAP_FIXED) != 0 || args[2] & 4 != 0,
+        BRK | MUNMAP | MPROTECT | MADVISE | MREMAP | EXECVE | WAIT4 | RT_SIGACTION | RT_SIGPROCMASK
         | SIGALTSTACK | PIPE2 | SYS_READ | READV | PREAD64 | PPOLL | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT
         | STATFS | FSTATFS | CLOCK_GETTIME | GETTIMEOFDAY | UNAME => true,
         FCNTL => args[1] as u32 == F_GETLK,

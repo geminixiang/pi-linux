@@ -107,8 +107,7 @@ impl Instance {
     pub(super) fn resume(&self, k: &mut Kernel, id: SpaceId, tid: u32, start: Option<Instant>) {
         if let Some(start) = start {
             k.spaces[id].leases.resume(tid);
-            k.revocations += 1;
-            k.revocation_elapsed += start.elapsed();
+            if let Some(profiler) = &self.profiler { profiler.revocation(start.elapsed()); }
             self.wake.notify_all();
         }
     }

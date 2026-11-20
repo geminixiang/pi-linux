@@ -38,8 +38,8 @@ impl Instance {
         let inst = Arc::new(Self {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
                 next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
-                revocations: 0, revocation_elapsed: Duration::ZERO, futexes: futex::Futexes::default() }),
-            wake: Condvar::new(), timer_wake: Condvar::new(), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, log_fd: Mutex::new(log_fd),
+                futexes: futex::Futexes::default() }),
+            wake: Condvar::new(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, log_fd: Mutex::new(log_fd),
         });
         inst.init_timer_worker()?;
         Ok(inst)
@@ -105,7 +105,16 @@ impl Instance {
         while !k.procs.is_empty() { k = self.wait_lock(k); }
         k.caches.clear_idle();
         let reliable = k.failure.is_none();
-        k.fs.close(reliable)
+        let result = k.fs.close(reliable).and_then(|()| {
+            if reliable && std::env::var_os("PL_CHECK_POOL").is_some() {
+                let pages = k.pool.audit_idle_pool()?;
+                eprintln!("pool references consistent: {pages} retained frames");
+            }
+            Ok(())
+        });
+        drop(k);
+        if let Some(worker) = self.timer_worker.lock().unwrap().take() { let _ = worker.join(); }
+        result
     }
 
     fn kick_all(&self, k: &Kernel) {
@@ -173,6 +182,18 @@ impl Instance {
     }
     pub(super) fn lock(&self) -> MutexGuard<'_, Kernel> {
         let _phase = profile::scope(profile::LOCK);
+        if let Some(p) = &self.profiler {
+            match self.k.try_lock() {
+                Ok(k) => return k,
+                Err(std::sync::TryLockError::Poisoned(e)) => return self.recover(Err(e), |g| g),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    let start = Instant::now();
+                    let k = self.recover(self.k.lock(), |g| g);
+                    p.lock_wait(start.elapsed());
+                    return k;
+                }
+            }
+        }
         self.recover(self.k.lock(), |g| g)
     }
     pub(super) fn wait_lock<'a>(&self, k: MutexGuard<'a, Kernel>) -> MutexGuard<'a, Kernel> {

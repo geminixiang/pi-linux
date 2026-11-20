@@ -1,6 +1,6 @@
 //! Opt-in wall sampler. Each live worker publishes its innermost activity.
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const WAIT: usize = 1;
@@ -45,9 +45,26 @@ pub(crate) struct Profiler {
     slots: std::sync::Arc<[AtomicUsize]>,
     thread: Option<std::thread::JoinHandle<()>>,
     stop: std::sync::Arc<AtomicUsize>,
+    metrics: std::sync::Arc<Metrics>,
+}
+
+#[derive(Default)]
+struct Metrics {
+    lock_wait_ns: AtomicU64,
+    revocation_ns: AtomicU64,
+    revocations: AtomicU64,
 }
 
 impl Profiler {
+    pub(crate) fn lock_wait(&self, elapsed: Duration) {
+        self.metrics.lock_wait_ns.fetch_add(elapsed.as_nanos() as u64, Relaxed);
+    }
+
+    pub(crate) fn revocation(&self, elapsed: Duration) {
+        self.metrics.revocation_ns.fetch_add(elapsed.as_nanos() as u64, Relaxed);
+        self.metrics.revocations.fetch_add(1, Relaxed);
+    }
+
     pub(crate) fn start(tasks: usize) -> Option<std::sync::Arc<Self>> {
         let path = std::env::var_os("PL_WALL_PROFILE")?;
         let stop = std::sync::Arc::new(AtomicUsize::new(0));
@@ -55,6 +72,8 @@ impl Profiler {
         let slots: std::sync::Arc<[_]> = (0..tasks.min(4096).saturating_add(2)).map(|_| AtomicUsize::new(0)).collect();
         let registry = slots.clone();
         let done = stop.clone();
+        let metrics = std::sync::Arc::new(Metrics::default());
+        let totals = metrics.clone();
         let thread = std::thread::Builder::new().name("pl-wall-sampler".into()).spawn(move || {
             let mut times = [0.0; MAX];
             let mut last = start;
@@ -77,6 +96,9 @@ impl Profiler {
             if let Ok(mut f) = std::fs::File::create(path) {
                 use std::io::Write;
                 let _ = writeln!(f, "category\tseconds\nwall\t{:.6}", last.duration_since(start).as_secs_f64());
+                let _ = writeln!(f, "kernel_contended_wait_sum\t{:.9}", totals.lock_wait_ns.load(Relaxed) as f64 / 1e9);
+                let _ = writeln!(f, "mm_revocation_sum\t{:.9}", totals.revocation_ns.load(Relaxed) as f64 / 1e9);
+                let _ = writeln!(f, "mm_revocation_count\t{}", totals.revocations.load(Relaxed));
                 for (id, seconds) in times.iter().enumerate().filter(|(_, t)| **t > 0.0) {
                     let name = match id {
                         WAIT => "no_active_worker", OTHER => "kernel_other", CODE => "translated_code",
@@ -91,7 +113,7 @@ impl Profiler {
                 }
             }
         }).ok()?;
-        Some(std::sync::Arc::new(Self { slots, thread: Some(thread), stop }))
+        Some(std::sync::Arc::new(Self { slots, thread: Some(thread), stop, metrics }))
     }
     pub(crate) fn worker(&self) -> Option<Worker<'_>> {
         let slot = self.slots.iter().find(|a| a.compare_exchange(0, OTHER, Relaxed, Relaxed).is_ok())?;

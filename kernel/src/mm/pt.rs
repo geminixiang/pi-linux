@@ -128,6 +128,23 @@ impl PageTable {
         Ok(child)
     }
 
+    #[cfg(feature = "xlat")]
+    pub(super) fn audit_idle(&self) -> Result<usize, i32> {
+        let pool = self.pool.lock().unwrap();
+        let mut expected = vec![0; pool.refs.len()];
+        expected[pool.index(self.root)] = 1;
+        for &frame in pool.file.values() { expected[pool.index(frame)] += 1; }
+        let mut seen = vec![false; expected.len()];
+        for &Reverse(i) in pool.free.iter() {
+            if i >= seen.len() || seen[i] || expected[i] != 0 { return Err(errno::EIO); }
+            seen[i] = true;
+        }
+        if pool.refs != expected || seen.iter().zip(&expected).any(|(&free, &refs)| free != (refs == 0)) {
+            return Err(errno::EIO);
+        }
+        Ok(expected.iter().filter(|&&n| n != 0).count())
+    }
+
     pub(super) fn root(&self) -> *mut u64 { self.root as *mut u64 }
 
     pub(super) fn bounds(&self) -> (*mut u8, usize) {

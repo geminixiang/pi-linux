@@ -86,7 +86,7 @@ impl Kernel {
 impl Instance {
     pub(super) fn init_timer_worker(self: &Arc<Self>) -> Result<(), i32> {
         let instance = Arc::downgrade(self);
-        std::thread::Builder::new().name("pl-timer".into()).spawn(move || {
+        let worker = std::thread::Builder::new().name("pl-timer".into()).spawn(move || {
             while let Some(inst) = instance.upgrade() {
                 let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.timer_step()));
                 match step {
@@ -96,6 +96,7 @@ impl Instance {
                 }
             }
         }).map_err(|_| EAGAIN)?;
+        *self.timer_worker.lock().unwrap() = Some(worker);
         Ok(())
     }
 

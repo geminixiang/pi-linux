@@ -86,6 +86,9 @@ impl Mm {
 
     pub(crate) fn share_code(&mut self, active: bool) { self.code_shared = active; }
 
+    #[cfg(feature = "xlat")]
+    pub(crate) fn audit_idle_pool(&self) -> Result<usize, i32> { self.pt.audit_idle() }
+
     pub(crate) fn root(&self) -> *mut u64 { self.pt.root() }
     pub(crate) fn pool_bounds(&self) -> (*mut u8, usize) { self.pt.bounds() }
 
@@ -218,6 +221,16 @@ impl Mm {
 }
 
 impl Mm {
+    #[cfg(feature = "xlat")]
+    pub(crate) fn fault_needs_stop(&self, addr: u64, access: u8) -> bool {
+        if access != WRITE { return false; }
+        let Some(prot) = self.vmas.prot(addr) else { return false; };
+        if prot & WRITE == 0 { return false; }
+        let pte = self.pt.get(addr);
+        let file = self.vmas.get(addr).is_some_and(|(_, v)| v.file.is_some());
+        self.code_shared && prot & EXEC != 0 || pte == 0 && file || pte != 0 && pte & u64::from(WRITE) == 0
+    }
+
     pub(crate) fn fault(&mut self, addr: u64, access: u8) -> Result<Change, i32> {
         if !matches!(access, READ | WRITE | EXEC) { return Err(errno::EINVAL); }
         let prot = self.check(addr, access)?;
@@ -228,8 +241,9 @@ impl Mm {
                 self.pt.make_private(page_down(addr), page_down(addr) + PAGE)?;
                 self.enable_write(addr, &mut change);
             } else {
+                // An older TLB entry lacks this permission and must refill on
+                // demand, so it can safely stay without a stop or flush.
                 self.pt.change(addr, |p| p | u64::from(access));
-                change.flush_tlb = true;
             }
         }
         Ok(change)

@@ -122,8 +122,6 @@ struct Kernel {
     regprof: [u64; 32],
     caches: cache::Caches,
     spaces: space::Spaces,
-    revocations: u64,
-    revocation_elapsed: Duration,
     futexes: futex::Futexes,
 }
 
@@ -131,6 +129,7 @@ pub(crate) struct Instance {
     k: Mutex<Kernel>,
     wake: Condvar,
     timer_wake: Condvar,
+    timer_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     interpreter: Option<Vec<u8>>,
     trace: bool,
     regprof: bool,
@@ -308,10 +307,16 @@ impl Instance {
                 if nr == abi::FUTEX { k.futexes.remove(pid); }
                 task.deadline = None;
             } else {
+                let needs_stop = match event {
+                    xl::CODE_WRITABLE | xl::CACHE_FULL => true,
+                    xl::FAULT => {
+                        let regs = unsafe { &*cpu };
+                        k.spaces[space_id].mm.fault_needs_stop(regs.fault_addr, regs.fault_access as u8)
+                    }
+                    _ => false,
+                };
                 let revoked;
-                (k, revoked) = if matches!(event, xl::FAULT | xl::CODE_WRITABLE | xl::CACHE_FULL) {
-                    self.revoke(k, space_id, pid)
-                } else { (k, None) };
+                (k, revoked) = if needs_stop { self.revoke(k, space_id, pid) } else { (k, None) };
                 let _phase = profile::scope(if matches!(event, xl::FAULT | xl::CODE_WRITABLE) { profile::FAULT } else { profile::OTHER });
                 self.translator_exit(&mut k, pid, &mut task, event);
                 self.resume(&mut k, space_id, pid, revoked);

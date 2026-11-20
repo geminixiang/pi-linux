@@ -63,6 +63,9 @@ build/step2b-process: tests/step2b-process.S | build
 build/step4-fork-code: tests/step4-fork-code.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
+build/step5-stress: tests/step5-stress.c | build
+	$(CLANG) $(GUEST_FLAGS) -mno-outline-atomics $< -o $@
+
 build/step5-notify: tests/step5-notify.c | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
