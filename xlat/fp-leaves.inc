@@ -46,6 +46,7 @@ V2(0x2e200800), V2(0x6e200800), // REV32 .8b/.16b
 V3(0x7e602c00), // UQSUB h
 V3(0x7ea0d400), V3(0x7ee0d400), // scalar FABD s/d
 V3(0x0e201c00), V3(0x4e201c00), // AND
+V3(0x0e601c00), V3(0x4e601c00), // BIC register
 V3(0x0ea01c00), V3(0x4ea01c00), // ORR
 V3(0x2e201c00), V3(0x6e201c00), // EOR
 V3(0x2ea01c00), V3(0x6ea01c00), // BIT

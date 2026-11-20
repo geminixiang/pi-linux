@@ -118,6 +118,7 @@ V(SIMD, 0x6ea081d3, D|N|M, 0), V(SIMD, 0x2f802386, D|N|M, 0), // UMLAL2/by-eleme
 V(SIMD, 0x6f616978, D|N|M, 0), V(SIMD, 0x2f87a9d7, D|N|M, 0), // UMLSL2/UMULL by element
 V(SIMD, 0x4e047281, D|N|M, 0), V(SIMD, 0x6e791fdf, D|N|M, 0), // TBX/BSL
 V(SIMD, 0x2ebf1c20, D|N|M, 0), V(SIMD, 0x6ea21c20, D|N|M, 0), // BIT .8b/.16b
+V(SIMD, 0x0e7c1fbd, D|N|M, 0), V(SIMD, 0x4e621c20, D|N|M, 0), // BIC register .8b/.16b
 V(SIMD, 0x4e200a73, D|N, 0), V(SIMD, 0x6e600a73, D|N, 0), // REV64/REV32
 V(SIMD, 0x6e605908, D|N, 0), V(SIMD, 0x6ea04bd6, D|N, 0), // RBIT/CLZ
 V(SIMD, 0x4ee0b81f, D|N, 0), V(SIMD, 0x2ea0bbf6, D|N, 0), // ABS/NEG
