@@ -825,9 +825,9 @@ Build: `StoreFs` with journal, snapshot and `fsck`; `TmpFs`, `DevFs`, the first 
 ### Step 5: threads
 
 Build: thread `clone`, futex, run-lease revocation, TLB flush across tasks, per-task signals and `tgkill`, alternate stacks, timers, `membarrier` (as a revocation), `prctl` names, `sched_getaffinity`, `epoll`, `eventfd`.
-- Exit test: musl's libc-test functional and regression sets have the same failures as in the VM; a T2 stress test with 8 threads doing atomics, `mmap`/`munmap` and `fork` runs for 10 minutes on the S24 and on the Mac with the pool's reference counts consistent at the end.
+- Exit test: publish the full functional and regression results from musl's libc-test. Require failure parity with the VM except for the explicitly deferred interfaces: robust and priority-inheritance futexes (§3), sockets (step 6), SysV IPC and named semaphores (below). A T2 stress test with 8 threads doing atomics, `mmap`/`munmap` and `fork` runs for 10 minutes on the S24 and on the Mac with the pool's reference counts consistent at the end.
 - Report: time spent in revocation in that test.
-- Riskiest assumption: the lease protocol is both correct and cheap. If revocation dominates, the upgrade named in §3 replaces it.
+- Riskiest assumption: the lease protocol is both correct and cheap. Measure revocation in the actual goal programs in step 7 before deciding whether to replace it with the upgrade named in §3.
 
 ### Step 6: network and crypto
 
@@ -838,7 +838,7 @@ Build: sockets over host sockets (`AF_INET`, `AF_INET6`, stream and datagram, no
 
 ### Step 7: `apk add python3 git curl` works
 
-No new subsystem; this step is the long tail. The reference run (*measured* in the VM: 26 packages, 65.5 MiB, 4 s including download, 58 distinct system calls for apk, 78 across apk plus the three smoke runs) gives the list: `fchownat`, `utimensat`, `linkat`, `memfd_create` with `execve` of `/proc/self/fd/N`, `flock`, `fstatfs`, `sysinfo`, `setsid`, `prlimit64`, and whatever the census and the first runs show.
+No new subsystem; this step is the long tail. Measure lease drain and stop-to-resume in the goal programs before considering the §3 grace-period upgrade. The reference run (*measured* in the VM: 26 packages, 65.5 MiB, 4 s including download, 58 distinct system calls for apk, 78 across apk plus the three smoke runs) gives the list: `fchownat`, `utimensat`, `linkat`, `memfd_create` with `execve` of `/proc/self/fd/N`, `flock`, `fstatfs`, `sysinfo`, `setsid`, `prlimit64`, and whatever the census and the first runs show.
 - Exit test, on the S24 inside the test app: `apk add python3 git curl` exits 0 and the tree hash equals the VM's; then
   - `python3 -c` importing `json, hashlib, threading, subprocess, sqlite3, ssl`, starting a thread and a subprocess, prints the reference output; a fixed subset of `python3 -m test` (`test_grammar`, `test_long`, `test_float`, `test_struct`, `test_threading`, `test_subprocess`, `test_os`) has the same result as in the VM;
   - `git init`, add, commit, log, status, gc, and a clone over HTTPS of a small public repository, produce the same object ids;
@@ -849,7 +849,7 @@ No new subsystem; this step is the long tail. The reference run (*measured* in t
 
 ### After the goal, not ordered here
 
-Shared writable file mappings and truncation semantics; permission checks for non-root; sharing one check across accesses off one base; a return-address predictor for `RET`; per-page code invalidation; a native tar importer; a read-only base layer.
+Shared writable file mappings and truncation semantics; permission checks for non-root; sharing one check across accesses off one base; a return-address predictor for `RET`; per-page code invalidation; a native tar importer; a read-only base layer. SysV IPC and named semaphore mappings (`sem_open`/`sem_close`) wait until a program in the goal needs them.
 
 ### Why this order
 

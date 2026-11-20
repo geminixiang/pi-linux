@@ -9,6 +9,21 @@ import sys
 import tarfile
 
 
+# Each entry applies to the static and dynamic binaries. Keep this list tied
+# to the Step 5 gate in docs/design.md; never suppress the full comparison.
+DEFERRED = {
+    "src/functional/pthread_mutex_pi": "§3 Futex and time: priority inheritance",
+    "src/functional/pthread_robust": "§3 Futex and time: robust lists",
+    "src/regression/pthread-robust-detach": "§3 Futex and time: robust lists",
+    "src/functional/socket": "§8 Step 6: sockets",
+    "src/functional/ipc_msg": "§8 After the goal: SysV IPC",
+    "src/functional/ipc_sem": "§8 After the goal: SysV IPC",
+    "src/functional/ipc_shm": "§8 After the goal: SysV IPC",
+    "src/functional/sem_open": "§8 After the goal: named semaphore mappings",
+    "src/regression/sem_close-unmap": "§8 After the goal: named semaphore mappings",
+}
+
+
 def run(argv, **kw):
     return subprocess.run(argv, check=True, **kw)
 
@@ -97,7 +112,20 @@ def main():
     for prefix, cases in [("native-only", native - guest), ("guest-only", guest - native)]:
         for case in sorted(cases):
             print(prefix, case)
-    return int(native != guest)
+    def stem(case):
+        return case.removesuffix(".exe").removesuffix("-static")
+    deferred = {case for case in names if stem(case) in DEFERRED}
+    if {stem(case) for case in deferred} != DEFERRED.keys():
+        raise SystemExit("libc-test input no longer matches the deferred-case list")
+    with (out / "deferred.tsv").open("w") as report:
+        for case in sorted(deferred):
+            report.write(f"{case}\t{DEFERRED[stem(case)]}\n")
+    native_in, guest_in = native - deferred, guest - deferred
+    print(f"Step 5 gate: {len(names) - len(deferred)} cases, native failures {len(native_in)}, guest failures {len(guest_in)}")
+    for prefix, cases in [("gate-native-only", native_in - guest_in), ("gate-guest-only", guest_in - native_in)]:
+        for case in sorted(cases):
+            print(prefix, case)
+    return int(native_in != guest_in)
 
 
 if __name__ == "__main__":
