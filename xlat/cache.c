@@ -51,6 +51,7 @@ void xl_cpu_bind(XlCpu *guest, const uint64_t *pt_root, XlCache *cache) {
     memset(cpu->ic, 0, sizeof(cpu->ic));
     // Binding never inspects the arena: a fork sibling may be running it.
     cpu->generation = 0;
+    cpu->seen_publication = UINT64_MAX;
     cpu->root = pt_root;
     cpu->cache = cache;
     cpu->mon_size = 0;
@@ -112,6 +113,7 @@ XlCache *xl_cache_new_mode(size_t max_bytes, int dual, int *error) {
     *error = map_dual(cache, len);
     if (*error) { pthread_mutex_destroy(&cache->translator); free(cache); return NULL; }
     cache->map_bytes = len;
+    atomic_init(&cache->publication, 0);
     cache->poll = true;
     return cache;
 }
@@ -286,8 +288,14 @@ static enum XlExit translate(Cpu *cpu, Pos *pos) {
     xl_sync_code(cache, start, cache->end);
     xl_test_hook(cache, XL_SYNCED);
     *pos = start + 1;
+    // Keep the window between slot publication and the generation increment
+    // visible. A reader that acquires the slot cannot then miss this odd mark.
+    uint64_t generation = atomic_load_explicit(&cache->publication, memory_order_relaxed);
+    atomic_store_explicit(&cache->publication, generation | 1, memory_order_relaxed);
     atomic_store_explicit(&block->code_plus1, *pos, memory_order_release);
     xl_test_hook(cache, XL_PUBLISHED);
+    atomic_store_explicit(&cache->publication, generation + 2, memory_order_release);
+    xl_test_hook(cache, XL_EPOCH_COMMITTED);
     for (unsigned link = block->pending; link; link = cache->links[link - 1].next)
         xl_patch_branch(cache, cache->links[link - 1].site, start);
     xl_test_hook(cache, XL_PATCHED);
@@ -299,9 +307,14 @@ static enum XlExit translate(Cpu *cpu, Pos *pos) {
 void xl_cpu_set_guard(XlCpu *guest, int enabled) { ((Cpu *)guest)->guard = enabled != 0; }
 
 static unsigned enter(Cpu *cpu, const void *code) {
-    if (!cpu->guard) return xl_enter(cpu, code, NULL);
     XlCache *cache = cpu->cache;
-    return xl_guard_enter(cpu, code, cache->exec, cache->map_bytes, &cpu->error);
+    uint64_t publication = atomic_load_explicit(&cache->publication, memory_order_acquire);
+    bool stable = !(publication & 1);
+    bool synchronize = !stable || publication != cpu->seen_publication;
+    unsigned event = !cpu->guard ? xl_enter(cpu, code, NULL, synchronize) :
+        (unsigned)xl_guard_enter(cpu, code, cache->exec, cache->map_bytes, &cpu->error, synchronize);
+    if (synchronize && stable && event != XL_HOST_ERROR) cpu->seen_publication = publication;
+    return event;
 }
 
 int xl_test_wild(XlCpu *guest, int *detail) {
@@ -325,6 +338,7 @@ enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
     if (cpu->generation != cache->generation) {
         memset(cpu->ic, 0, sizeof(cpu->ic));
         cpu->generation = cache->generation;
+        cpu->seen_publication = UINT64_MAX;
     }
     if (phase) phase(0);
     unsigned reason = XL_DISPATCH;

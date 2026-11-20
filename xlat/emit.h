@@ -26,6 +26,7 @@ struct XlCache {
     pthread_mutex_t translator;
     size_t map_bytes;
     uint64_t generation, nblocks, nbytes, regs[32];
+    _Atomic uint64_t publication;
     Pos end;
     unsigned nslots, nlinks;
     bool profile, poll;
@@ -81,7 +82,7 @@ Pos xl_lookup(const XlCache *, uint64_t pc); // returns code_plus1, or zero
 void xl_sync_code(XlCache *, Pos first, Pos end);
 void xl_patch_branch(XlCache *, Pos site, Pos target);
 
-enum XlTestPoint { XL_FIRST_WORD, XL_LAST_WORD, XL_SYNCED, XL_PUBLISHED, XL_PATCHED, XL_LOCK_MISS };
+enum XlTestPoint { XL_FIRST_WORD, XL_LAST_WORD, XL_SYNCED, XL_PUBLISHED, XL_EPOCH_COMMITTED, XL_PATCHED, XL_LOCK_MISS };
 #ifdef XL_TEST_HOOKS
 void xl_test_hook(XlCache *, enum XlTestPoint);
 #else

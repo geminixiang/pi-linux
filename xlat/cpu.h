@@ -40,7 +40,7 @@ typedef struct {
     uint64_t mon_addr, mon_value, mon_size, desired;
     const uint64_t *root;
     XlCache *cache;
-    uint64_t generation;
+    uint64_t generation, seen_publication;
     uintptr_t pool;
     size_t pool_bytes;
     uint8_t *split_lo, *split_hi;
@@ -74,8 +74,8 @@ uint8_t *xl_code_page(Cpu *, uint64_t va, enum XlExit *reason);
 /* Slow path descriptor: length in bits 0..7, access in 8..10, flags below. */
 enum { MM_ALIGNED = 1 << 11, MM_STXR = 1 << 12 };
 uint64_t xl_mmu_access(Cpu *, uint64_t va, uint32_t op, uint64_t desired);
-unsigned xl_enter(Cpu *, const void *code, volatile uintptr_t *frame);
-int xl_guard_enter(Cpu *, const void *code, const void *arena, size_t len, int *detail);
+unsigned xl_enter(Cpu *, const void *code, volatile uintptr_t *frame, bool synchronize);
+int xl_guard_enter(Cpu *, const void *code, const void *arena, size_t len, int *detail, bool synchronize);
 void xl_leave(void), xl_mmu(void);
 uint64_t xl_cas(uint8_t *host, uint64_t expected, uint64_t desired, unsigned bytes);
 #endif

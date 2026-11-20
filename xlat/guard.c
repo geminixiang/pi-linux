@@ -81,7 +81,7 @@ int xl_guard_init(void) {
     return e ? e : install_error;
 }
 
-int xl_guard_enter(Cpu *cpu, const void *code, const void *arena, size_t len, int *detail) {
+int xl_guard_enter(Cpu *cpu, const void *code, const void *arena, size_t len, int *detail, bool synchronize) {
     stack_t current;
     if (sigaltstack(NULL, &current)) { *detail = errno; return XL_HOST_ERROR; }
     stack_t stack = {.ss_size = 64 * 1024};
@@ -107,7 +107,7 @@ int xl_guard_enter(Cpu *cpu, const void *code, const void *arena, size_t len, in
         Guard g = {.lo = (uintptr_t)arena, .hi = (uintptr_t)arena + len};
         slots[i].guard = &g;
         atomic_signal_fence(memory_order_seq_cst);
-        result = xl_enter(cpu, code, &g.frame);
+        result = xl_enter(cpu, code, &g.frame, synchronize);
         atomic_signal_fence(memory_order_seq_cst);
         slots[i].guard = NULL;
         atomic_store_explicit(&slots[i].tid, 0, memory_order_release);
@@ -118,8 +118,8 @@ int xl_guard_enter(Cpu *cpu, const void *code, const void *arena, size_t len, in
 }
 #else
 int xl_guard_init(void) { return ENOTSUP; }
-int xl_guard_enter(Cpu *cpu, const void *code, const void *arena, size_t len, int *detail) {
-    (void)cpu; (void)code; (void)arena; (void)len;
+int xl_guard_enter(Cpu *cpu, const void *code, const void *arena, size_t len, int *detail, bool synchronize) {
+    (void)cpu; (void)code; (void)arena; (void)len; (void)synchronize;
     *detail = ENOTSUP;
     return XL_HOST_ERROR;
 }

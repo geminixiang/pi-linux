@@ -100,6 +100,8 @@ static void pause_test(void) {
     XlCpu *runner = cpu_new(root, cache, SOURCE);
     runner->x[0] = 1;
     assert(xl_run(runner) == XL_SYSCALL && runner->pc == TARGET);
+    uint64_t seen = ((Cpu *)runner)->seen_publication;
+    assert(!(seen & 1) && seen == atomic_load(&cache->publication));
     Pos source = xl_lookup(cache, SOURCE);
     assert(source && !xl_lookup(cache, TARGET));
     const Block *target = block_slot(cache, TARGET); // no workers yet
@@ -127,11 +129,18 @@ static void pause_test(void) {
         Pos pos = xl_lookup(cache, TARGET);
         assert((pos != 0) == (p >= XL_PUBLISHED));
         *runner = (XlCpu){.pc = SOURCE, .nzcv = 0xa0000000};
-        unsigned event = xl_enter((Cpu *)runner, cache->exec + source - 1, NULL);
+        unsigned event = xl_enter((Cpu *)runner, cache->exec + source - 1, NULL, true);
         if (p < XL_PATCHED) {
             assert(event == XL_DISPATCH && runner->pc == TARGET && runner->x[0] == 0);
             stubs[p] = *runner;
         } else assert_target(runner, event);
+        if (p == XL_PUBLISHED || p == XL_EPOCH_COMMITTED) {
+            // Enter the newly visible target even while the publishing
+            // worker holds the mutex. An odd epoch is never recorded.
+            assert(atomic_load(&cache->publication) == seen + (p == XL_PUBLISHED ? 1 : 2));
+            assert_target(runner, xl_run(runner));
+            assert(((Cpu *)runner)->seen_publication == seen + (p == XL_PUBLISHED ? 0 : 2));
+        }
         for (Pos i = 0; i < old_end; i++) {
             if (i == site && p == XL_PATCHED)
                 assert(cache->code[i] == (0x14000000u | ((pos - 1 - i) & 0x03ffffffu)));
@@ -148,7 +157,7 @@ static void pause_test(void) {
         *runner = stubs[p];
         assert_target(runner, xl_run(runner));
     }
-    puts("xlat publication: five pauses, old stub valid, one B patched, two misses share one block");
+    puts("xlat publication: six pauses, odd epoch not cached, old stub valid, one B patched");
     free(old);
     xl_cpu_free(a);
     xl_cpu_free(b);

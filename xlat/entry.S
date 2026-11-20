@@ -35,6 +35,9 @@ NAME(xl_enter):
     str x12, [x2]
 1:  mov x10, x0
     mov x15, x1
+    cbz w3, 2f
+    isb
+2:
     ldr x11, [x10, #G_SP]
     ldr x12, [x10, #G_NZCV]
     msr nzcv, x12
@@ -80,7 +83,6 @@ NAME(xl_enter):
     vector_lanes ldp
     gp ldp
     hot ldr
-    isb // synchronise this core before entering published code
     br x15
 
 // x12 = next guest pc, x13 = exit reason.
