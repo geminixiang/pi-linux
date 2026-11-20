@@ -211,6 +211,8 @@ impl PageTable {
     pub(super) fn ensure(&mut self, va: u64, perms: u8) -> Result<u64, i32> {
         let old = self.get(va);
         if old != 0 { return Ok(old); }
+        #[cfg(feature = "xlat")]
+        let _phase = crate::profile::fault(crate::profile::Fault::Anon);
         let mut pool = self.pool.lock().unwrap();
         let l2 = path(self.root, va, &mut pool)?;
         let new = pool.alloc()? | u64::from(perms);
@@ -231,6 +233,8 @@ impl PageTable {
     pub(super) fn ensure_file(&mut self, va: u64, perms: u8, backing: &Backing, delta: u64) -> Result<u64, i32> {
         let old = self.get(va);
         if old != 0 { return Ok(old); }
+        #[cfg(feature = "xlat")]
+        let _phase = crate::profile::fault(crate::profile::Fault::File);
         let key = backing.page(delta).ok_or(errno::EFAULT)?;
         // Read outside the allocator lock: a TmpFs source may own pool frames.
         let mut pool = self.pool.lock().unwrap();
@@ -284,7 +288,11 @@ impl PageTable {
             if needed > pool.available() { return Err(errno::ENOMEM); }
         }
         visit(self.root, start, end, |_, pte, old| {
-            if old & SHARED == 0 && pool.shared(old) { pte.store(pool.copy_frame(old)?, Relaxed); }
+            if old & SHARED == 0 && pool.shared(old) {
+                #[cfg(feature = "xlat")]
+                let _phase = crate::profile::fault(crate::profile::Fault::Cow);
+                pte.store(pool.copy_frame(old)?, Relaxed);
+            }
             Ok(())
         })
     }

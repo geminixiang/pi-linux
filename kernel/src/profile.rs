@@ -13,12 +13,22 @@ pub(crate) const TRANSLATE: usize = 4;
 pub(crate) const FAULT: usize = 5;
 pub(crate) const STORE: usize = 6;
 pub(crate) const LOCK: usize = 7;
+pub(crate) const DRAIN: usize = 8;
 const TRANSLATOR_LOCK: usize = 9;
 const DISPATCH: usize = 10;
+const FAULT_FIRST: usize = 11;
+const PHASE_BITS: usize = 10;
+const PHASE_MASK: usize = (1 << PHASE_BITS) - 1;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Fault { Anon, File, Cow }
 pub(crate) const SYSCALL: usize = 16;
 const MAX: usize = SYSCALL + 513;
 
-thread_local! { static SLOT: Cell<*const AtomicUsize> = const { Cell::new(std::ptr::null()) }; }
+#[derive(Default)]
+struct Slot { phase: AtomicUsize, faults: [AtomicU64; 3] }
+
+thread_local! { static SLOT: Cell<*const Slot> = const { Cell::new(std::ptr::null()) }; }
 
 pub(crate) struct Scope(*const AtomicUsize, usize);
 impl Drop for Scope {
@@ -26,26 +36,40 @@ impl Drop for Scope {
 }
 
 pub(crate) fn scope(id: usize) -> Scope {
-    let p = SLOT.with(Cell::get);
-    Scope(p, unsafe { p.as_ref() }.map_or(0, |slot| slot.swap(id, Relaxed)))
+    let Some(slot) = (unsafe { SLOT.with(Cell::get).as_ref() }) else { return Scope(std::ptr::null(), 0); };
+    let old = slot.phase.load(Relaxed);
+    // Keep file-fault I/O under the fault and keep the syscall number for
+    // nested StoreFs work, without double counting either in the wall total.
+    if id == STORE && (old & PHASE_MASK == STORE || (FAULT_FIRST..SYSCALL).contains(&old)) {
+        return Scope(std::ptr::null(), 0);
+    }
+    slot.phase.store(if id == STORE && old >= SYSCALL { id | (old << PHASE_BITS) } else { id }, Relaxed);
+    Scope(&slot.phase, old)
+}
+
+pub(crate) fn fault(kind: Fault) -> Scope {
+    let Some(slot) = (unsafe { SLOT.with(Cell::get).as_ref() }) else { return Scope(std::ptr::null(), 0); };
+    if slot.phase.load(Relaxed) != FAULT { return Scope(std::ptr::null(), 0); }
+    slot.faults[kind as usize].fetch_add(1, Relaxed);
+    scope(FAULT_FIRST + kind as usize)
 }
 
 pub(crate) fn park() -> Scope { scope(WAIT) }
 
 pub(crate) extern "C" fn translation(active: i32) {
     SLOT.with(|p| {
-        if let Some(slot) = unsafe { p.get().as_ref() } { slot.store(match active { 1 => TRANSLATE, 2 => TRANSLATOR_LOCK, 3 => CODE, _ => DISPATCH }, Relaxed); }
+        if let Some(slot) = unsafe { p.get().as_ref() } { slot.phase.store(match active { 1 => TRANSLATE, 2 => TRANSLATOR_LOCK, 3 => CODE, _ => DISPATCH }, Relaxed); }
     });
 }
 
-pub(crate) struct Worker<'a>(&'a AtomicUsize);
+pub(crate) struct Worker<'a>(&'a Slot);
 impl Drop for Worker<'_> {
-    fn drop(&mut self) { SLOT.with(|p| p.set(std::ptr::null())); self.0.store(0, Relaxed); }
+    fn drop(&mut self) { SLOT.with(|p| p.set(std::ptr::null())); self.0.phase.store(0, Relaxed); }
 }
 
 pub(crate) struct Profiler {
     // Only referenced by registered workers, which borrow the instance's Arc.
-    slots: std::sync::Arc<[AtomicUsize]>,
+    slots: std::sync::Arc<[Slot]>,
     thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     stop: std::sync::Arc<AtomicUsize>,
     metrics: std::sync::Arc<Metrics>,
@@ -95,35 +119,40 @@ impl Profiler {
         self.metrics.drain_max_ns.fetch_max(drain, Relaxed);
         self.metrics.revocations.fetch_add(1, Relaxed);
         self.metrics.with_runner.fetch_add(u64::from(with_runner), Relaxed);
-        self.metrics.causes.record(cause, with_runner, drain);
+        self.metrics.causes.record(cause, with_runner, elapsed, drain);
     }
 
     pub(crate) fn start(tasks: usize) -> Option<std::sync::Arc<Self>> {
         let path = std::env::var_os("PL_WALL_PROFILE")?;
         let stop = std::sync::Arc::new(AtomicUsize::new(0));
         let start = Instant::now();
-        let slots: std::sync::Arc<[_]> = (0..tasks.min(4096).saturating_add(2)).map(|_| AtomicUsize::new(0)).collect();
+        let slots: std::sync::Arc<[_]> = (0..tasks.min(4096).saturating_add(2)).map(|_| Slot::default()).collect();
         let registry = slots.clone();
         let done = stop.clone();
         let metrics = std::sync::Arc::new(Metrics::default());
         let totals = metrics.clone();
         let thread = std::thread::Builder::new().name("pl-wall-sampler".into()).spawn(move || {
             let mut times = [0.0; MAX];
+            let mut syscall_store = [0.0; MAX];
+            let mut phases = vec![0; registry.len()];
             let mut last = start;
             while done.load(Relaxed) == 0 {
                 std::thread::park_timeout(Duration::from_micros(997));
                 let now = Instant::now();
                 let seconds = now.duration_since(last).as_secs_f64();
                 last = now;
-                let mut counts = [0u16; MAX];
-                let mut active = 0usize;
+                let mut active = 0;
                 for slot in registry.iter() {
-                    let id = slot.load(Relaxed);
-                    if id > WAIT { counts[id] += 1; active += 1; }
+                    let raw = slot.phase.load(Relaxed);
+                    if raw > WAIT { phases[active] = raw; active += 1; }
                 }
                 if active == 0 { times[WAIT] += seconds; }
                 else {
-                    for (time, count) in times.iter_mut().zip(counts) { *time += seconds * f64::from(count) / active as f64; }
+                    let share = seconds / active as f64;
+                    for &raw in &phases[..active] {
+                        times[raw & PHASE_MASK] += share;
+                        syscall_store[raw >> PHASE_BITS] += share;
+                    }
                 }
             }
             if let Ok(mut f) = std::fs::File::create(path) {
@@ -143,10 +172,18 @@ impl Profiler {
                 let _ = writeln!(f, "code_bit_stop_max\t{:.9}", totals.code_stop_max_ns.load(Relaxed) as f64 / 1e9);
                 let _ = writeln!(f, "code_bit_drain_sum\t{:.9}", totals.code_drain_ns.load(Relaxed) as f64 / 1e9);
                 let _ = totals.causes.write(&mut f);
+                for (i, name) in ["anon", "file", "cow"].into_iter().enumerate() {
+                    let count: u64 = registry.iter().map(|slot| slot.faults[i].load(Relaxed)).sum();
+                    let _ = writeln!(f, "fault_count:{name}\t{count}");
+                }
+                for (id, seconds) in syscall_store.iter().enumerate().skip(SYSCALL).filter(|(_, t)| **t > 0.0) {
+                    let _ = writeln!(f, "syscall_store:{}\t{seconds:.6}", id - SYSCALL);
+                }
                 for (id, seconds) in times.iter().enumerate().filter(|(_, t)| **t > 0.0) {
                     let name = match id {
                         WAIT => "no_active_worker", OTHER => "kernel_other", CODE => "translated_code",
-                        TRANSLATE => "translation", FAULT => "fault_cow", STORE => "store_io",
+                        TRANSLATE => "translation", FAULT => "fault_other", STORE => "store_io",
+                        DRAIN => "lease_drain", 11 => "fault_anon", 12 => "fault_file", 13 => "fault_cow",
                         LOCK => "kernel_lock", TRANSLATOR_LOCK => "translator_lock", DISPATCH => "dispatcher", n if n >= SYSCALL => {
                             let _ = writeln!(f, "syscall:{}\t{seconds:.6}", n - SYSCALL);
                             continue;
@@ -160,7 +197,7 @@ impl Profiler {
         Some(std::sync::Arc::new(Self { slots, thread: std::sync::Mutex::new(Some(thread)), stop, metrics }))
     }
     pub(crate) fn worker(&self) -> Option<Worker<'_>> {
-        let slot = self.slots.iter().find(|a| a.compare_exchange(0, OTHER, Relaxed, Relaxed).is_ok())?;
+        let slot = self.slots.iter().find(|a| a.phase.compare_exchange(0, OTHER, Relaxed, Relaxed).is_ok())?;
         SLOT.with(|p| p.set(slot));
         Some(Worker(slot))
     }

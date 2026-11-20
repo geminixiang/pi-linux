@@ -351,12 +351,16 @@ impl Mm {
             if let Some(backing) = &v.live {
                 let pte = self.pt.get(addr);
                 if pte != 0 { return Ok(pte); }
+                #[cfg(feature = "xlat")]
+                let _phase = crate::profile::fault(crate::profile::Fault::File);
                 let frame = backing.file.frame(backing.offset + addr - start)?;
                 return self.pt.ensure_shared(addr, prot, frame.addr(), Some(backing.file.is_tmp()));
             }
             if let Some(backing) = &v.shared {
                 let pte = self.pt.get(addr);
                 if pte != 0 { return Ok(pte); }
+                #[cfg(feature = "xlat")]
+                let _phase = crate::profile::fault(crate::profile::Fault::Anon);
                 let frame = backing.frame(&self.pool_frames(), addr - start)?;
                 return self.pt.ensure_shared(addr, prot, frame, None);
             }

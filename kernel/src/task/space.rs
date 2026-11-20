@@ -120,7 +120,10 @@ impl Instance {
         for runner in space.leases.stop(tid) {
             unsafe { xl::xl_kick(space.cpus[&runner].cpu.as_ptr()); }
         }
-        while !k.spaces[id].leases.drained() { k = self.wait_lock(k); }
+        if !k.spaces[id].leases.drained() {
+            let _phase = profile::scope(profile::DRAIN);
+            while !k.spaces[id].leases.drained() { k = self.wait_wake(k); }
+        }
         (k, Some(Stop { started: start, drained: Instant::now(), with_runner, cause }))
     }
 

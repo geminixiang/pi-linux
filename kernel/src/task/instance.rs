@@ -215,6 +215,9 @@ impl Instance {
     }
     pub(super) fn wait_lock<'a>(&self, k: MutexGuard<'a, Kernel>) -> MutexGuard<'a, Kernel> {
         let _phase = profile::park();
+        self.wait_wake(k)
+    }
+    pub(super) fn wait_wake<'a>(&self, k: MutexGuard<'a, Kernel>) -> MutexGuard<'a, Kernel> {
         self.recover(self.wake.wait(k), |g| g)
     }
     pub(super) fn wait_until<'a>(&self, k: MutexGuard<'a, Kernel>, at: Instant) -> MutexGuard<'a, Kernel> {

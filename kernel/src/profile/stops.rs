@@ -25,7 +25,7 @@ impl Cause {
 }
 
 #[derive(Default)]
-struct Count { count: AtomicU64, with_runner: AtomicU64, drain_ns: AtomicU64 }
+struct Count { count: AtomicU64, with_runner: AtomicU64, elapsed_ns: AtomicU64, drain_ns: AtomicU64 }
 
 pub(super) struct Causes(Box<[Count]>);
 
@@ -34,10 +34,11 @@ impl Default for Causes {
 }
 
 impl Causes {
-    pub(super) fn record(&self, cause: Cause, with_runner: bool, drain: u64) {
+    pub(super) fn record(&self, cause: Cause, with_runner: bool, elapsed: u64, drain: u64) {
         let row = &self.0[cause.index()];
         row.count.fetch_add(1, Relaxed);
         row.with_runner.fetch_add(u64::from(with_runner), Relaxed);
+        row.elapsed_ns.fetch_add(elapsed, Relaxed);
         row.drain_ns.fetch_add(drain, Relaxed);
     }
 
@@ -52,6 +53,7 @@ impl Causes {
             };
             writeln!(out, "stop_count:{label}\t{n}")?;
             writeln!(out, "stop_with_runner:{label}\t{}", row.with_runner.load(Relaxed))?;
+            writeln!(out, "stop_elapsed:{label}\t{:.9}", row.elapsed_ns.load(Relaxed) as f64 / 1e9)?;
             writeln!(out, "stop_drain:{label}\t{:.9}", row.drain_ns.load(Relaxed) as f64 / 1e9)?;
         }
         Ok(())
