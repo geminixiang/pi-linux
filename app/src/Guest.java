@@ -16,6 +16,7 @@ final class Guest {
     static final int HOST_ERROR = -10000;
     private static long instance, ram;
     private static boolean dual, guard, writable, raw;
+    private static String[] dns;
 
     private static final class Native {
         static {
@@ -23,8 +24,9 @@ final class Guest {
             System.loadLibrary("pilinux_oracle");
         }
         static native int oracle(boolean t1, int out);
+        static native int networkProbe(String[] dns, int out);
         static native int open(String root, String store, long bytes, boolean dual, boolean guard,
-                               boolean writable, boolean raw, long[] handle);
+                               boolean writable, boolean raw, String[] servers, long[] handle);
         static native int bootstrap(long instance, android.content.res.AssetManager assets, int out, int err);
         static native int stage(long instance, String input, String guest, int mode);
         static native int close(long instance);
@@ -50,6 +52,8 @@ final class Guest {
              ParcelFileDescriptor err = request.getParcelable("err", ParcelFileDescriptor.class)) {
             if (op.equals("shared") || op.equals("t1")) {
                 rc = Native.oracle(op.equals("t1"), fd(out));
+            } else if (op.equals("network-probe")) {
+                rc = Native.networkProbe(AppNetwork.dns(context), fd(out));
             } else if (op.equals("close")) {
                 if (instance != 0) rc = close();
             } else {
@@ -58,8 +62,9 @@ final class Guest {
                 boolean useGuard = request.getBoolean("guard");
                 boolean useStore = request.getBoolean("writable");
                 boolean useRaw = useStore && (op.equals("bootstrap") || request.getBoolean("raw"));
+                String[] servers = useStore && !useRaw && request.getBoolean("network") ? AppNetwork.dns(context) : null;
                 if (instance != 0 && (bytes != ram || dual != useDual || guard != useGuard ||
-                        writable != useStore || raw != useRaw)) {
+                        writable != useStore || raw != useRaw || !java.util.Arrays.equals(dns, servers))) {
                     rc = close();
                 }
                 if (rc == 0 && instance == 0) {
@@ -70,7 +75,8 @@ final class Guest {
                     // pl_open owns store setup; the app never pokes its journal/object layout.
                     long start = android.os.SystemClock.elapsedRealtimeNanos();
                     long[] handle = new long[1];
-                    rc = Native.open(root.getPath(), store.getPath(), bytes, useDual, useGuard, useStore, useRaw, handle);
+                    rc = Native.open(root.getPath(), store.getPath(), bytes, useDual, useGuard,
+                            useStore, useRaw, servers, handle);
                     reply.putLong("open_ns", android.os.SystemClock.elapsedRealtimeNanos() - start);
                     if (rc == 0) {
                         if (handle[0] == 0) throw new IOException("pl_open returned no instance");
@@ -80,6 +86,7 @@ final class Guest {
                         guard = useGuard;
                         writable = useStore;
                         raw = useRaw;
+                        dns = servers;
                     }
                 }
                 if (rc == 0 && op.equals("bootstrap")) {

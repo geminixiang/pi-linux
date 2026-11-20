@@ -17,14 +17,22 @@ static void report_errno(const char *op, int rc, pl_instance *handle) {
 
 JNIEXPORT jint JNICALL JNI_METHOD(open)(JNIEnv *env, jclass cls, jstring root, jstring store,
                                          jlong ram, jboolean dual, jboolean guard,
-                                         jboolean writable, jboolean raw, jlongArray out) {
+                                         jboolean writable, jboolean raw, jobjectArray servers, jlongArray out) {
     (void)cls;
     const char *r = (*env)->GetStringUTFChars(env, root, NULL);
     if (!r) return PL_E_ARG;
     const char *s = (*env)->GetStringUTFChars(env, store, NULL);
+    enum { MAX_DNS = 16 };
+    jstring strings[MAX_DNS] = {0};
+    const char *dns[MAX_DNS] = {0};
+    jsize n = servers ? (*env)->GetArrayLength(env, servers) : 0, i = 0;
     int rc = PL_E_ARG;
     pl_instance *handle = NULL;
-    if (s) {
+    if (s && n <= MAX_DNS) for (; i < n; i++) {
+        strings[i] = (*env)->GetObjectArrayElement(env, servers, i);
+        if (!strings[i] || !(dns[i] = (*env)->GetStringUTFChars(env, strings[i], NULL))) break;
+    }
+    if (s && i == n) {
         if (mkdir(s, 0700) != 0 && errno != EEXIST) {
             rc = -errno;
             __android_log_print(ANDROID_LOG_ERROR, TAG, "mkdir store: %s", strerror(-rc));
@@ -33,14 +41,19 @@ JNIEXPORT jint JNICALL JNI_METHOD(open)(JNIEnv *env, jclass cls, jstring root, j
             const struct pl_config config = {
                 .abi = PL_ABI_VERSION, .store_dir = s, .ram_bytes = (uint64_t)ram,
                 .log_fd = -1, .mounts = writable ? NULL : &m, .nmounts = writable ? 0 : 1,
+                .dns = dns, .ndns = (size_t)n,
                 .flags = (dual ? PL_CACHE_DUAL : 0) | (guard ? PL_FAULT_GUARD : 0) |
                          (raw ? PL_STORE_BOOTSTRAP : 0),
             };
             rc = pl_open(&config, &handle);
             report_errno("pl_open", rc, handle);
         }
-        (*env)->ReleaseStringUTFChars(env, store, s);
     }
+    for (jsize j = 0; j < MAX_DNS && strings[j]; j++) {
+        if (dns[j]) (*env)->ReleaseStringUTFChars(env, strings[j], dns[j]);
+        (*env)->DeleteLocalRef(env, strings[j]);
+    }
+    if (s) (*env)->ReleaseStringUTFChars(env, store, s);
     (*env)->ReleaseStringUTFChars(env, root, r);
     if (rc == 0) {
         jlong value = (jlong)(intptr_t)handle;

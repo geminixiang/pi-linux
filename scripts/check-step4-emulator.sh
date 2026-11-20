@@ -72,10 +72,24 @@ run_guest() {
     local id=$1 host=$2 extras=$3; shift 3
     local argv
     argv=$(jq -cn --args '$ARGS.positional' -- "$@")
-    # The only extra here is our own manifest switch, never user input.
-    if [[ $extras == raw ]]; then set -- --ez raw true; else set --; fi
-    app_run "$id" "$host" "${options[@]}" "$@" --ez spool true --es argv "$argv"
+    case $extras in
+        raw) set -- --ez raw true ;;
+        network) set -- --ez network true ;;
+        normal) set -- ;;
+        *) return 2 ;;
+    esac
+    if [[ ${EMU_VISIBLE:-0} == 1 ]]; then
+        app_run_ui "$id" "$host" "${options[@]}" "$@" --ez spool true --es argv "$argv"
+    else
+        app_run "$id" "$host" "${options[@]}" "$@" --ez spool true --es argv "$argv"
+    fi
     fetch_spool "$id"
+}
+stage_guest() {
+    local id=$1 host=$2 input=$3 dest=$4 mode=$5
+    "${adb[@]}" shell -T "run-as $pkg sh -c 'mkdir -p files/inputs && cat > files/inputs/$id'" < "$input"
+    app_run "$id" "$host" "${options[@]}" --es op stage --es source "$id" --es dest "$dest" --ei mode "$mode"
+    check_result "$id" "$host" null
 }
 if [[ ${EMU_ORACLES_ONLY:-0} == 1 ]]; then
     source scripts/check-emulator-oracles.sh
@@ -93,14 +107,23 @@ for host in in service; do
     shasum -a 256 "$OUT/$host.tree"
     for arg in --version info; do
         id=$host-apk-${arg#--}
-        run_guest "$id" "$host" normal /sbin/apk "$arg"
+        # `apk info` also tries to refresh indexes when repositories are
+        # configured; isolate the local package database check from the link.
+        if [[ $arg == info ]]; then
+            run_guest "$id" "$host" normal /sbin/apk --repositories-file /dev/null --no-network info
+        else
+            run_guest "$id" "$host" normal /sbin/apk "$arg"
+        fi
         check_result "$id" "$host" 0
         cmp "build/step4/apk-vm/$arg.stdout" "$OUT/$id.stdout"
-        # `apk info` also tries to refresh indexes. This is the local package
-        # database smoke test; DNS configuration and network parity are Step 6.
-        if [[ $arg == --version ]]; then cmp "build/step4/apk-vm/$arg.stderr" "$OUT/$id.stderr"; fi
+        test ! -s "$OUT/$id.stderr"
     done
 done
+
+if [[ ${EMU_NETWORK_ONLY:-0} == 1 ]]; then
+    source scripts/check-emulator-network.sh
+    exit 0
+fi
 
 startup=$(<scripts/step2b-startup.sh)
 "${adb[@]}" shell -T 'mkdir -p /data/local/tmp/pi-step4-emulator'
@@ -119,12 +142,6 @@ for i in 1 2 3 4 5; do
     test ! -s "$OUT/service-true-$i.stdout" && test ! -s "$OUT/service-true-$i.stderr"
 done
 
-stage_guest() {
-    local id=$1 host=$2 input=$3 dest=$4 mode=$5
-    "${adb[@]}" shell -T "run-as $pkg sh -c 'mkdir -p files/inputs && cat > files/inputs/$id'" < "$input"
-    app_run "$id" "$host" "${options[@]}" --es op stage --es source "$id" --es dest "$dest" --ei mode "$mode"
-    check_result "$id" "$host" null
-}
 if [[ ${STEP4_FOCUS:-0} == 1 ]]; then
     # Isolate the first unreported test from the unmodified suite.
     { printf '\n'; awk 'NR>=284 && NR<=295 { if (NR==295) sub(/.$/, ""); print }' "$reference/testsuite/bc.tests"; } > "$OUT/bc.in"
