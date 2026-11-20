@@ -54,6 +54,9 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 build/store-embed: tests/store-embed.c include/pilinux.h build/libpilinux.dylib
 	$(MAC_CC) -std=c11 $(WARN) -Iinclude tests/store-embed.c build/libpilinux.dylib -Wl,-rpath,@executable_path -o $@
 
+build/step7-startup: tests/step7-startup.c include/pilinux.h build/libpilinux.dylib
+	$(MAC_CC) -std=c11 $(WARN) -Iinclude $< build/libpilinux.dylib -Wl,-rpath,@executable_path -o $@
+
 build/embed-check: tests/embed.c include/pilinux.h build/libpilinux.dylib
 	$(MAC_CC) -std=c11 $(WARN) -Iinclude tests/embed.c build/libpilinux.dylib -Wl,-rpath,@executable_path -o $@
 

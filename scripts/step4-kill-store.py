@@ -3,6 +3,7 @@
 import argparse
 import json
 import random
+import shlex
 import shutil
 import signal
 import subprocess
@@ -14,8 +15,8 @@ from pathlib import Path
 def run(args):
     rng = random.Random(args.seed)
     command = [str(args.runner), 'run', '--store']
-    apk = ['/sbin/apk', '--repositories-file', '/dev/null', '--no-network',
-           '--allow-untrusted', 'add', '/fixture.apk']
+    apk = ['/sbin/apk', *shlex.split(args.apk_args)]
+    packages = args.check_package or ['pi-step4-fixture']
     results = args.out / 'kills.jsonl'
     args.out.mkdir(parents=True, exist_ok=True)
     with results.open('x', buffering=1) as evidence, tempfile.TemporaryDirectory(dir=args.out) as scratch:
@@ -30,8 +31,8 @@ def run(args):
         restore()
         with (args.out / 'control.out').open('wb') as out, (args.out / 'control.err').open('wb') as err:
             subprocess.run([*command, str(store), '--log', str(args.out / 'control.log'), *apk],
-                           stdout=out, stderr=err, timeout=15, check=True)
-        subprocess.run([*command, str(store), '/sbin/apk', 'info', '-e', 'pi-step4-fixture'],
+                           stdout=out, stderr=err, timeout=args.timeout, check=True)
+        subprocess.run([*command, str(store), '/sbin/apk', 'info', '-e', *packages],
                        timeout=15, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run([str(args.runner), 'fsck', str(store)], timeout=15, check=True,
                        stdout=subprocess.DEVNULL)
@@ -59,7 +60,7 @@ def run(args):
                         if seen >= length:
                             proc.send_signal(signal.SIGKILL)
                             break
-                        if time.monotonic() - start > 10:
+                        if time.monotonic() - start > args.timeout:
                             raise TimeoutError(f'apk add made no progress to {length} bytes (saw {seen})')
                         time.sleep(0.0002)
                     code = proc.wait(timeout=5)
@@ -85,10 +86,13 @@ def run(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('baseline', type=Path, help='installed store with /fixture.apk not yet installed')
+    parser.add_argument('baseline', type=Path, help='clean store with local install inputs staged')
     parser.add_argument('out', type=Path)
     parser.add_argument('--runner', type=Path, default=Path('build/pilinux-mac'))
     parser.add_argument('--count', type=int, default=1000)
     parser.add_argument('--seed', type=int, default=20261120)
     parser.add_argument('--max-journal', type=int, default=90000)
+    parser.add_argument('--timeout', type=float, default=15, help='seconds allowed to reach the sampled journal length')
+    parser.add_argument('--apk-args', default='--repositories-file /dev/null --no-network --allow-untrusted add /fixture.apk')
+    parser.add_argument('--check-package', action='append', help='package that must be installed in the control run')
     run(parser.parse_args())
