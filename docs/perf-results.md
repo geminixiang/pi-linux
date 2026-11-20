@@ -102,7 +102,17 @@ Two alternating Mac **profiled** pairs. Same frozen library on both arms, with `
 | Contended `clock_gettime` acquisitions | 694,474 / 703,925 | 12 / 1 |
 | `clock_gettime` wait summed over tasks (s) | 27.438 / 24.741 | .001639 / .000142 |
 
-Numbers count **contended acquisitions**, not all `clock_gettime` calls. The guest clocks still have a syscall fallback. The Alpine VM's unrelated `elegant_meitner` run was active during these profiles and was left alone, so there is no new quiet ratio. Wait for it to finish before repeating with `STEP8_MODE=quiet` (no profilers), the same frozen runner, the 889 MiB cold workload, and alternating `PL_DISABLE_VDSO=1` / unset. Raw evidence: `build/perf/vdso/final-profile/`, `final-musl-*.trace`, `counter.log` and `final-check.log`.
+Numbers count **contended acquisitions**, not all `clock_gettime` calls. The guest clocks still have a syscall fallback. The unrelated `elegant_meitner` job was active during these profiles and was left alone. Raw evidence: `build/perf/vdso/final-profile/`, `final-musl-*.trace`, `counter.log` and `final-check.log`.
+
+**Quiet rerun after the unrelated VM job exited:** three serial, alternating A/B pairs on the same frozen `62dfd09` build (before page-granular code invalidation), no profiling or emulator. Each arm clears the build cache and output beforehand; all six Mac and three native Alpine runs exited zero and printed `hello step8`. Mac times include instance open and close; native times include `chroot` but not Docker RPC.
+
+| Cold `go build` + run, 889 MiB Mac pool | Median [range] (s) | Mac ÷ VM |
+| --- | ---: | ---: |
+| Native AArch64 Alpine | 3.849 [3.758–3.945] | — |
+| Mac, vDSO disabled | 34.132 [33.929–37.402] | 8.87× |
+| Mac, vDSO enabled | **31.757 [31.565–31.831]** | **8.25×** |
+
+The Mac median improved **2.38 s (7.0%)**, and the enabled arm was faster in every pair. Ordinary background host work was not disabled. Evidence: `build/perf/vdso/quiet/` (including container CPU and adb checks).
 
 ## Follow-up: bounded work on StoreFs close
 
