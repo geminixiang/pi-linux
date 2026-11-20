@@ -96,6 +96,7 @@ XlCache *xl_cache_new_mode(size_t max_bytes, int dual, int *error) {
     }
     if (*error) { free(cache); return NULL; }
     cache->map_bytes = len;
+    cache->host_page = (size_t)page;
     cache->poll = true;
     return cache;
 }
@@ -103,11 +104,12 @@ XlCache *xl_cache_new(size_t max_bytes) {
     int error;
     return xl_cache_new_mode(max_bytes, 0, &error);
 }
-static int writable(XlCache *cache) {
-    return cache->exec == cache->code && mprotect(cache->code, cache->map_bytes, PROT_READ | PROT_WRITE);
-}
-static int executable(XlCache *cache) {
-    return cache->exec == cache->code && mprotect(cache->code, cache->map_bytes, PROT_READ | PROT_EXEC);
+static int protect(XlCache *cache, Pos first, Pos end, int mode) {
+    if (cache->exec != cache->code) return 0;
+    size_t mask = cache->host_page - 1;
+    size_t from = (first * sizeof(*cache->code)) & ~mask;
+    size_t to = (end * sizeof(*cache->code) + mask) & ~mask;
+    return mprotect((char *)cache->code + from, to - from, PROT_READ | mode);
 }
 static void sync_code(XlCache *cache, Pos first, Pos end) {
     __builtin___clear_cache((char *)&cache->code[first], (char *)&cache->code[end]);
@@ -219,12 +221,21 @@ static enum XlExit translate(Cpu *cpu, Block *block, void (*phase)(int)) {
     enum XlExit reason;
     const uint8_t *code = xl_code_page(cpu, block->pc, &reason);
     if (!code) return reason;
-    if (phase) phase(2);
-    int rw_error = writable(cache);
-    if (phase) phase(1);
-    if (rw_error) { cache->error = errno; return XL_HOST_ERROR; }
-    Gen g = {.jit = cache, .block = block, .pc = block->pc};
     Pos start = cache->end;
+    Pos first = start;
+    // Pending incoming edges may be on an earlier host page than the block.
+    // Cover them and the worst-case emission, not the untouched reservation.
+    for (unsigned link = block->pending; link; link = cache->links[link - 1].next) {
+        Pos site = cache->links[link - 1].site;
+        if (site < first) first = site;
+    }
+    Pos end = start + MAX_BLOCK_WORDS;
+    if (phase) phase(2);
+    int rw_error = protect(cache, first, end, PROT_WRITE);
+    if (rw_error) cache->error = errno;
+    if (phase) phase(1);
+    if (rw_error) return XL_HOST_ERROR;
+    Gen g = {.jit = cache, .block = block, .pc = block->pc};
     block->code_plus1 = start + 1;
     if (cache->profile) {
         imm(&g, A, (uintptr_t)&block->count);
@@ -256,9 +267,10 @@ static enum XlExit translate(Cpu *cpu, Block *block, void (*phase)(int)) {
     block->pending = 0;
     sync_code(cache, start, cache->end);
     if (phase) phase(2);
-    int rx_error = executable(cache);
+    int rx_error = protect(cache, first, end, PROT_EXEC);
+    if (rx_error) cache->error = errno;
     if (phase) phase(1);
-    if (rx_error) { cache->error = errno; return XL_HOST_ERROR; }
+    if (rx_error) return XL_HOST_ERROR;
     cache->nblocks++;
     cache->nbytes += 4 * (cache->end - start);
     return XL_DISPATCH;
@@ -275,13 +287,13 @@ int xl_test_wild(XlCpu *guest, int *detail) {
     Cpu *cpu = (Cpu *)guest;
     XlCache *cache = cpu->cache;
     // Only the test hook calls this, using a fresh arena (never guest input).
-    if (writable(cache)) { *detail = errno; return XL_HOST_ERROR; }
+    if (protect(cache, 0, 3, PROT_WRITE)) { *detail = errno; return XL_HOST_ERROR; }
     cache->code[0] = 0xaa1f03e0; // mov x0, xzr
     cache->code[1] = 0xf900001f; // str xzr, [x0]
     cache->code[2] = 0xd4200000; // brk if zero was unexpectedly mapped
     cache->end = 3;
     sync_code(cache, 0, cache->end);
-    if (executable(cache)) { *detail = errno; return XL_HOST_ERROR; }
+    if (protect(cache, 0, 3, PROT_EXEC)) { *detail = errno; return XL_HOST_ERROR; }
     int result = enter(cpu, cache->exec);
     *detail = cache->error;
     return result;
@@ -295,6 +307,7 @@ enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
         memset(cpu->ic, 0, sizeof(cpu->ic));
         cpu->generation = cache->generation;
     }
+    if (phase) phase(0);
     unsigned reason = XL_DISPATCH;
     do {
         if (atomic_exchange_explicit(&cpu->poll, 0, memory_order_relaxed)) return XL_POLL;
@@ -310,7 +323,9 @@ enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
         }
         const void *code = &cache->exec[block->code_plus1 - 1];
         if (reason == XL_INDIRECT) cpu->ic[(guest->pc >> 2) & ((1 << IC_BITS) - 1)] = (IcEntry){guest->pc, code};
+        if (phase) phase(3);
         reason = enter(cpu, code);
+        if (phase) phase(0);
     } while (reason == XL_DISPATCH || reason == XL_INDIRECT);
     if (reason == XL_POLL) atomic_exchange_explicit(&cpu->poll, 0, memory_order_relaxed);
     return (enum XlExit)reason;

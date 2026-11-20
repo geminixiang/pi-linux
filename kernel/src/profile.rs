@@ -12,6 +12,7 @@ pub(crate) const STORE: usize = 6;
 pub(crate) const LOCK: usize = 7;
 pub(crate) const LEASE: usize = 8;
 const PROTECT: usize = 9;
+const DISPATCH: usize = 10;
 pub(crate) const SYSCALL: usize = 16;
 const MAX: usize = SYSCALL + 513;
 
@@ -31,7 +32,7 @@ pub(crate) fn park() -> Scope { scope(WAIT) }
 
 pub(crate) extern "C" fn translation(active: i32) {
     SLOT.with(|p| {
-        if let Some(slot) = unsafe { p.get().as_ref() } { slot.store(match active { 1 => TRANSLATE, 2 => PROTECT, _ => CODE }, Relaxed); }
+        if let Some(slot) = unsafe { p.get().as_ref() } { slot.store(match active { 1 => TRANSLATE, 2 => PROTECT, 3 => CODE, _ => DISPATCH }, Relaxed); }
     });
 }
 
@@ -81,7 +82,7 @@ impl Profiler {
                     let name = match id {
                         WAIT => "no_active_worker", OTHER => "kernel_other", CODE => "translated_code",
                         TRANSLATE => "translation", FAULT => "fault_cow", STORE => "store_io",
-                        LOCK => "kernel_lock", LEASE => "cache_lease", PROTECT => "translation_mprotect", n if n >= SYSCALL => {
+                        LOCK => "kernel_lock", LEASE => "cache_lease", PROTECT => "translation_mprotect", DISPATCH => "dispatcher", n if n >= SYSCALL => {
                             let _ = writeln!(f, "syscall:{}\t{seconds:.6}", n - SYSCALL);
                             continue;
                         }

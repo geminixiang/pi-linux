@@ -199,6 +199,34 @@ static void cache_reuse(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc)
     puts("xlat exec reuse: identical code hits, changed bytes invalidate");
 }
 
+static void distant_link(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint8_t *data) {
+    xl_cache_flush(cache);
+    code[0] = 0xb4000000 | (250u << 5); // cbz x0, target; initially untaken
+    code[1] = code[250] = 0xd4000001;
+    cpu->pc = pc;
+    cpu->x[0] = 1;
+    assert(xl_run(cpu) == XL_SYSCALL && cpu->pc == pc + 8);
+    // Emit enough memory operations to put the target on a later host page.
+    for (unsigned start = 2; start < 242; start += 48) {
+        for (unsigned j = 0; j < 47; j++) code[start+j] = 0xf9400180; // ldr x0,[x12]
+        code[start+47] = 0xd4000001;
+        cpu->pc = pc + start * 4;
+        cpu->x[12] = (uintptr_t)data;
+        assert(xl_run(cpu) == XL_SYSCALL);
+    }
+    uint64_t before[2], after[2];
+    xl_cache_stats(cache, before);
+    assert(before[1] > 16384);
+    for (unsigned i = 0; i < 2; i++) {
+        cpu->pc = pc;
+        cpu->x[0] = 0;
+        assert(xl_run(cpu) == XL_SYSCALL && cpu->pc == pc + 251 * 4);
+    }
+    xl_cache_stats(cache, after);
+    assert(after[0] == before[0] + 1);
+    puts("xlat chaining: patch an incoming edge on an older host page");
+}
+
 int main(void) {
     size_t host_page = (size_t)sysconf(_SC_PAGESIZE);
     size_t native_len = (uintptr_t)t1_native_end - (uintptr_t)t1_native_begin;
@@ -270,6 +298,7 @@ int main(void) {
     events(guest,cache,code,pc,data);
     safe_points(guest,cache,code,pc,data);
     cache_reuse(guest,cache,code,pc);
+    distant_link(guest,cache,code,pc,data);
     xl_cpu_free(guest);
     xl_cache_free(cache);
     munmap(pool,POOL);

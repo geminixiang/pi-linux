@@ -21,7 +21,7 @@ struct XlCache {
     unsigned nsaved;
     uint32_t *code, *exec;
     int error;
-    size_t map_bytes;
+    size_t map_bytes, host_page;
     uint64_t generation, nblocks, nbytes, regs[32];
     Pos end;
     unsigned nslots, nlinks;
