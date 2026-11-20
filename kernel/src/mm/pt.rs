@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, Release}
 
 use crate::host::pool::Mapping;
 
-use super::{errno, CODE, LIMIT, PAGE, WRITE, file::{Backing, PageKey}, live::LiveKey};
+use super::{errno, CODE, LIMIT, PAGE, WRITE, file::{Backing, PageKey}, live::{LiveKey, profile::LiveProfile}};
 
 pub(super) const FLAGS: u64 = PAGE - 1;
 const SHARED: u64 = 1 << 4;
@@ -16,6 +16,7 @@ pub(super) struct FramePool {
     refs: Vec<u32>,
     free: BinaryHeap<Reverse<usize>>,
     pub(super) live: BTreeMap<LiveKey, u64>,
+    pub(super) live_profile: Option<LiveProfile>,
     file: BTreeMap<PageKey, u64>,
 }
 
@@ -34,7 +35,7 @@ impl FramePool {
         if mapping.base.as_ptr().addr() & FLAGS as usize != 0 {
             return Err(errno::ENOMEM);
         }
-        Ok(Self { mapping, refs: Vec::new(), free: BinaryHeap::new(), live: BTreeMap::new(), file: BTreeMap::new() })
+        Ok(Self { mapping, refs: Vec::new(), free: BinaryHeap::new(), live: BTreeMap::new(), live_profile: None, file: BTreeMap::new() })
     }
 
     fn available(&self) -> usize {
@@ -84,6 +85,16 @@ impl FramePool {
         self.refs[index] += 1;
     }
 
+    fn retain_leaf(&mut self, pte: u64) {
+        self.retain(pte);
+        if LiveProfile::tagged(pte) { self.live_profile.as_mut().unwrap().retain(pte); }
+    }
+
+    fn release_leaf(&mut self, pte: u64) {
+        if LiveProfile::tagged(pte) { self.live_profile.as_mut().unwrap().release(pte); }
+        self.release(pte);
+    }
+
     pub(super) fn release(&mut self, pte: u64) {
         let index = self.index(pte);
         self.refs[index] -= 1;
@@ -129,7 +140,7 @@ impl PageTable {
         // table is allocated; on ENOMEM the child's Drop unwinds all retains.
         visit(self.root, 0, LIMIT, |va, _, old| {
             let table = path(child.root, va, &mut pool)?;
-            pool.retain(old);
+            pool.retain_leaf(old);
             let keep_write = if old & SHARED != 0 { old } else { old & !u64::from(WRITE) };
             slot(table, va >> 12).store(keep_write & !CODE, Relaxed);
             Ok(())
@@ -151,7 +162,7 @@ impl PageTable {
     #[cfg(any(test, feature = "xlat"))]
     pub(super) fn audit_idle(&self) -> Result<usize, i32> {
         let pool = self.pool.lock().unwrap();
-        if !pool.live.is_empty() { return Err(errno::EIO); } // no live file survives its last VMA
+        if !pool.live.is_empty() || pool.live_profile.as_ref().is_some_and(|p| !p.idle()) { return Err(errno::EIO); }
         let mut expected = vec![0; pool.refs.len()];
         expected[pool.index(self.root)] = 1;
         for &frame in pool.file.values() { expected[pool.index(frame)] += 1; }
@@ -207,11 +218,12 @@ impl PageTable {
         Ok(new)
     }
 
-    pub(super) fn ensure_shared(&mut self, va: u64, perms: u8, frame: u64) -> Result<u64, i32> {
+    pub(super) fn ensure_shared(&mut self, va: u64, perms: u8, frame: u64, live_tmp: Option<bool>) -> Result<u64, i32> {
         let mut pool = self.pool.lock().unwrap();
         let l2 = path(self.root, va, &mut pool)?;
-        pool.retain(frame);
-        let pte = frame | SHARED | u64::from(perms);
+        let tag = if pool.live_profile.is_some() { live_tmp.map_or(0, LiveProfile::tag) } else { 0 };
+        let pte = frame | SHARED | u64::from(perms) | tag;
+        pool.retain_leaf(pte);
         slot(l2, va >> 12).store(pte, Release);
         Ok(pte)
     }
@@ -289,7 +301,7 @@ impl PageTable {
         visit(self.root, start, end, |_, pte, old| {
             let new = f(old);
             pte.store(new, Relaxed);
-            if new == 0 { pool.release(old); }
+            if new == 0 { pool.release_leaf(old); }
             Ok(())
         }).unwrap();
     }
@@ -302,7 +314,7 @@ impl Drop for PageTable {
             for index in 0..512 {
                 let child = slot(table, index).load(Relaxed);
                 if child == 0 { continue; }
-                if depth == 0 { pool.release(child); } else { drop_tree(pool, child, depth - 1); }
+                if depth == 0 { pool.release_leaf(child); } else { drop_tree(pool, child, depth - 1); }
             }
             pool.release(table);
         }

@@ -15,6 +15,8 @@ mod tests;
 pub(crate) use file::{FileId, FileSource, Reader as FileReader};
 pub(crate) use owned::PoolFrames;
 pub(crate) use live::LiveFile;
+#[cfg(feature = "xlat")]
+pub(crate) use live::profile::LiveStats;
 use owned::OwnedPage;
 pub(crate) use tmp::TmpObject;
 use file::Backing;
@@ -97,6 +99,13 @@ impl Mm {
     pub(crate) fn audit_idle_pool(&self) -> Result<usize, i32> { self.pt.audit_idle() }
     #[cfg(feature = "xlat")]
     pub(crate) fn peak_pool_bytes(&self) -> usize { self.pt.peak_pool_bytes() }
+
+    #[cfg(feature = "xlat")]
+    pub(crate) fn enable_live_profile(&self) { self.pt.pool.lock().unwrap().live_profile = Some(Default::default()); }
+    #[cfg(feature = "xlat")]
+    pub(crate) fn live_stats(&self) -> LiveStats {
+        self.pt.pool.lock().unwrap().live_profile.as_ref().map_or_else(LiveStats::default, |p| p.stats)
+    }
 
     pub(crate) fn root(&self) -> *mut u64 { self.pt.root() }
     pub(crate) fn pool_bounds(&self) -> (*mut u8, usize) { self.pt.bounds() }
@@ -341,13 +350,13 @@ impl Mm {
                 let pte = self.pt.get(addr);
                 if pte != 0 { return Ok(pte); }
                 let frame = backing.file.frame(backing.offset + addr - start)?;
-                return self.pt.ensure_shared(addr, prot, frame.addr());
+                return self.pt.ensure_shared(addr, prot, frame.addr(), Some(backing.file.is_tmp()));
             }
             if let Some(backing) = &v.shared {
                 let pte = self.pt.get(addr);
                 if pte != 0 { return Ok(pte); }
                 let frame = backing.frame(&self.pool_frames(), addr - start)?;
-                return self.pt.ensure_shared(addr, prot, frame);
+                return self.pt.ensure_shared(addr, prot, frame, None);
             }
         }
         self.pt.ensure(addr, prot)

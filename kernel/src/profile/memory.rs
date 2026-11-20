@@ -4,22 +4,35 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::sync::{Arc, Mutex};
 
-use crate::xl::Cache;
+use crate::{mm::LiveStats, xl::Cache};
 
-pub(crate) struct MemoryTrace(Mutex<BufWriter<File>>);
+pub(crate) struct MemoryTrace {
+    out: Mutex<BufWriter<File>>,
+    events: bool,
+}
 
 impl MemoryTrace {
     pub(crate) fn start() -> std::io::Result<Option<Arc<Self>>> {
         let Some(path) = std::env::var_os("PL_MEMORY_PROFILE") else { return Ok(None); };
-        Ok(Some(Arc::new(Self(Mutex::new(BufWriter::new(File::create(path)?))))))
+        let events = std::env::var_os("PL_MEMORY_PROFILE_SUMMARY").is_none();
+        Ok(Some(Arc::new(Self { out: Mutex::new(BufWriter::new(File::create(path)?)), events })))
     }
+
+    pub(crate) fn records_events(&self) -> bool { self.events }
 
     pub(crate) fn record(&self, args: std::fmt::Arguments<'_>) {
-        let _ = writeln!(self.0.lock().unwrap(), "{args}");
+        if self.events { let _ = writeln!(self.out.lock().unwrap(), "{args}"); }
     }
 
-    pub(crate) fn finish(&self, pool_bytes: usize) -> std::io::Result<()> {
-        let mut out = self.0.lock().unwrap();
+    pub(crate) fn finish(&self, pool_bytes: usize, live: LiveStats) -> std::io::Result<()> {
+        let mut out = self.out.lock().unwrap();
+        writeln!(out, "live_mapped_peak\t{}", live.mapped_peak)?;
+        writeln!(out, "live_store_mapped_peak\t{}", live.store_mapped_peak)?;
+        writeln!(out, "live_tmp_mapped_peak\t{}", live.tmp_mapped_peak)?;
+        writeln!(out, "live_store_cached_peak\t{}", live.store_cached_peak)?;
+        writeln!(out, "live_store_fills\t{}", live.store_fills)?;
+        writeln!(out, "live_tmp_hole_fills\t{}", live.tmp_hole_fills)?;
+        writeln!(out, "live_store_bytes_published\t{}", live.store_bytes_published)?;
         writeln!(out, "pool\t{pool_bytes}")?;
         out.flush()
     }

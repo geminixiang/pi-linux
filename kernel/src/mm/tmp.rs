@@ -1,6 +1,6 @@
 use super::{PAGE, OwnedPage, PoolFrames, page_down, page_up};
 use crate::abi;
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{collections::{BTreeMap, btree_map::Entry}, sync::Mutex};
 
 #[derive(Default)]
 pub(crate) struct TmpObject(Mutex<BTreeMap<u64, OwnedPage>>);
@@ -21,6 +21,28 @@ impl TmpObject {
         done
     }
 
+    pub(super) fn frame(&self, pool: &PoolFrames, base: u64) -> Result<OwnedPage, i32> {
+        let mut pages = self.0.lock().unwrap();
+        let page = match pages.entry(base) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let page = pool.alloc()?;
+                if let Some(p) = &mut pool.0.lock().unwrap().live_profile { p.stats.tmp_hole_fills += 1; }
+                e.insert(page)
+            }
+        };
+        Ok(OwnedPage::retain(&pool.0, page.addr()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn inspect(&self) -> Vec<(u64, u32, [u8; PAGE as usize])> {
+        self.0.lock().unwrap().iter().map(|(&off, page)| {
+            let mut bytes = [0; PAGE as usize];
+            page.read(0, &mut bytes);
+            (off, page.ref_count(), bytes)
+        }).collect()
+    }
+
     pub(crate) fn write_at(&self, pool: &PoolFrames, data: &[u8], off: u64) -> Result<usize, i32> {
         if off.checked_add(data.len() as u64).is_none_or(|n| n > i64::MAX as u64) { return Err(abi::EOVERFLOW); }
         let mut pages = self.0.lock().unwrap();
@@ -31,8 +53,8 @@ impl TmpObject {
             let at = (pos - base) as usize;
             let n = (data.len() - done).min(PAGE as usize - at);
             let page = match pages.entry(base) {
-                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::btree_map::Entry::Vacant(e) => match pool.alloc() {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => match pool.alloc() {
                     Ok(page) => e.insert(page),
                     Err(err) if done == 0 => return Err(err),
                     Err(_) => break,
@@ -47,7 +69,13 @@ impl TmpObject {
     pub(crate) fn truncate(&self, len: u64) {
         let mut pages = self.0.lock().unwrap();
         let base = page_down(len);
-        drop(pages.split_off(&page_up(len).unwrap()));
-        if let Some(p) = pages.get_mut(&base) { p.clear_tail((len - base) as usize); }
+        let mut tail = pages.split_off(&page_up(len).unwrap());
+        if len != base && let Some(p) = pages.get_mut(&base) { p.clear_tail((len - base) as usize); }
+        tail.retain(|_, page| {
+            if !page.is_mapped() { return false; }
+            page.clear_tail(0);
+            true
+        });
+        pages.extend(tail);
     }
 }

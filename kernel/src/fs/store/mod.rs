@@ -9,7 +9,7 @@ mod orphans;
 pub(super) mod table;
 mod vfs;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use crate::{abi::{self, Stat}, host::map_error, mm::LiveFile};
 use disk::Disk;

@@ -36,6 +36,7 @@ impl Instance {
         if system { fs.attach_system(&pool, config.ram_bytes)?; }
         let profiler = profile::Profiler::start(config.max_tasks as usize);
         let memory = profile::memory::MemoryTrace::start().map_err(crate::host::map_error)?;
+        if memory.is_some() { pool.enable_live_profile(); }
         let inst = Arc::new(Self {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), started: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
                 next_pid: REAPER_PID + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
@@ -118,7 +119,8 @@ impl Instance {
         if let Some(worker) = self.timer_worker.lock().unwrap().take() { let _ = worker.join(); }
         if let Some(profiler) = &self.profiler { profiler.finish(); }
         if let Some(trace) = &self.memory {
-            trace.finish(self.lock().pool.peak_pool_bytes()).map_err(crate::host::map_error)?;
+            let k = self.lock();
+            trace.finish(k.pool.peak_pool_bytes(), k.pool.live_stats()).map_err(crate::host::map_error)?;
         }
         result
     }

@@ -166,7 +166,7 @@ static void regular(const char *path, int pi) {
     CHECK(SYS(215,p,6*PAGE,0,0) == 0);
 }
 
-struct Readers { u32 ready[2], done; };
+struct Readers { u32 ready[2], done, descriptors_closed; };
 static struct Readers *readers;
 static Mapping tail;
 static u32 tid;
@@ -231,12 +231,78 @@ static void host_snapshot(const char *path) {
     CHECK(p[0] == 127);
 }
 
+static void memfd(void) {
+    long fd = SYS(279,"live",1,0,0);
+    CHECK(fd >= 0);
+    trim(fd, 2*PAGE);
+    Mapping p = map(fd, PAGE, PAGE);
+    CHECK(*p == 0);
+    put(fd, PAGE, "M", 1);
+    CHECK(*p == 'M');
+    shut(fd);
+    CHECK(*p == 'M');
+    CHECK(SYS(215,p,PAGE,0,0) == 0);
+}
+
+// Kill-driver control: one durable orphan pinned only by the child's VMA,
+// while the parent keeps mutating another file mapped in that same child.
+static void kill_workload(const char *path) {
+    long fd = open_file(path, OPEN_RDWR | OPEN_CREATE | OPEN_EXCL);
+    const char *churn = "/live-churn";
+    long rw = open_file(churn, OPEN_RDWR | OPEN_CREATE | OPEN_EXCL);
+    long app = open_file(churn, OPEN_RDWR | OPEN_APPEND);
+    CHECK(fd >= 0 && rw >= 0 && app >= 0);
+    put(fd, PAGE, "K", 1);
+    put(rw, PAGE, "R", 1);
+    Mapping pin = map(fd, 2*PAGE, 0);
+    tail = map(rw, PAGE, PAGE);
+    u64 stat[16];
+    CHECK(SYS(80,fd,stat,0,0) == 0);
+    long state = call(222,0,PAGE,READ | WRITE,0x21,-1,0);
+    CHECK(state > 0);
+    readers = (struct Readers *)state;
+    long pid = SYS(220,17,0,0,0);
+    CHECK(pid >= 0);
+    if (!pid) {
+        shut(fd); shut(rw); shut(app);
+        __atomic_store_n(&readers->descriptors_closed, 1, __ATOMIC_RELEASE);
+        while (!__atomic_load_n(&readers->ready[1], __ATOMIC_ACQUIRE)) spin();
+        CHECK(pin[PAGE] == 'K'); // first fault, after the last descriptor closed and sync
+        read_tail(0);
+        CHECK(pin[PAGE] == 'K');
+        finish(0);
+    }
+    CHECK(SYS(35,-100,path,0,0) == 0);
+    shut(fd);
+    CHECK(SYS(215,pin,2*PAGE,0,0) == 0);
+    while (!__atomic_load_n(&readers->descriptors_closed, __ATOMIC_ACQUIRE)) spin();
+    CHECK(SYS(81,0,0,0,0) == 0);
+    __atomic_store_n(&readers->ready[1], 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&readers->ready[0], __ATOMIC_ACQUIRE)) spin();
+    char marker[] = "live-orphan 0000000000000000\n";
+    for (unsigned i = 0; i < 16; i++) marker[27-i] = "0123456789abcdef"[(stat[1] >> (4*i)) & 15];
+    CHECK(SYS(64,1,marker,sizeof marker-1,0) == sizeof marker-1);
+    for (unsigned i = 0; i < 1000; i++) {
+        if (i == 5) CHECK(SYS(35,-100,churn,0,0) == 0);
+        trim(rw, 0);
+        trim(rw, PAGE);
+        CHECK(SYS(64,app,"R",1,0) == 1);
+        put(rw, PAGE, "R", 1);
+    }
+    __atomic_store_n(&readers->done, 1, __ATOMIC_RELEASE);
+    await_child(pid);
+    shut(rw); shut(app);
+    CHECK(SYS(215,tail,PAGE,0,0) == 0);
+    CHECK(SYS(81,0,0,0,0) == 0);
+}
+
 int guest_main(u64 argc, const char **argv) {
     CHECK(argc >= 2);
-    if (argc == 3 && argv[2][0] == 'h') host_snapshot(argv[1]);
+    if (argc == 3 && argv[2][0] == 'k') kill_workload(argv[1]);
+    else if (argc == 3 && argv[2][0] == 'h') host_snapshot(argv[1]);
     else {
         regular(argv[1], argc == 3);
-        if (argc == 3) concurrent(argv[1]);
+        if (argc == 3) { concurrent(argv[1]); memfd(); }
     }
     static const char ok[] = "shared map: passed\n";
     CHECK(SYS(64,1,ok,sizeof ok-1,0) == sizeof ok-1);

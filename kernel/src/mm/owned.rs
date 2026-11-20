@@ -20,6 +20,9 @@ impl OwnedPage {
     }
 
     pub(super) fn addr(&self) -> u64 { self.frame }
+    pub(super) fn is_mapped(&self) -> bool { self.pool.lock().unwrap().shared(self.frame) }
+    #[cfg(test)]
+    pub(super) fn ref_count(&self) -> u32 { self.pool.lock().unwrap().ref_count(self.frame) }
 
     pub(crate) fn read(&self, offset: usize, out: &mut [u8]) {
         assert!(offset + out.len() <= PAGE as usize);

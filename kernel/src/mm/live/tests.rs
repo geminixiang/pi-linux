@@ -19,7 +19,8 @@ fn live_frame_identity_fork_split_remap_and_last_unmap() {
     let mut a = idle.empty_peer().unwrap();
     let mut b = idle.empty_peer().unwrap();
     let file = live(&a, 2 * PAGE, "identity");
-    file.file.write_at(b"second", PAGE).unwrap();
+    let LivePages::Store { file: object, .. } = &file.pages else { panic!("not StoreFs"); };
+    object.write_at(b"second", PAGE).unwrap();
     a.mmap_live(FLOOR, 2 * PAGE, READ, true, file.clone(), 0).unwrap();
     let x = FLOOR + PAGE;
     b.mmap_live(FLOOR, PAGE, READ, true, file, PAGE).unwrap();
@@ -48,6 +49,31 @@ fn live_frame_identity_fork_split_remap_and_last_unmap() {
     b.munmap(FLOOR, PAGE).unwrap();
     assert_eq!(refs(), 0);
     drop((a, b));
+    assert_eq!(idle.pt.audit_idle(), Ok(1));
+}
+
+#[cfg(feature = "xlat")]
+#[test]
+fn live_profile_counts_distinct_store_and_tmp_frames_and_releases_aliases() {
+    let idle = Mm::new(32 * PAGE as usize).unwrap();
+    idle.enable_live_profile();
+    let mut mm = idle.empty_peer().unwrap();
+    let store = live(&mm, PAGE, "profile");
+    let tmp = Arc::new(LiveFile::tmp(12, 1, PAGE, Arc::new(Default::default()), mm.pool_frames()));
+    mm.mmap_live(FLOOR, PAGE, READ, true, store.clone(), 0).unwrap();
+    mm.mmap_live(FLOOR + PAGE, PAGE, READ, true, tmp, 0).unwrap();
+    mm.fault(FLOOR, READ).unwrap();
+    mm.fault(FLOOR + PAGE, READ).unwrap();
+    store.publish(33, b"publish", PAGE);
+    drop(store);
+    let mut child = mm.fork().unwrap();
+    child.madvise(FLOOR, PAGE, 4).unwrap();
+    child.fault(FLOOR, READ).unwrap();
+    child.mremap(FLOOR, PAGE, PAGE, 3, FLOOR + 2 * PAGE).unwrap();
+    drop((mm, child));
+    let p = idle.live_stats();
+    assert_eq!((p.mapped_peak, p.store_mapped_peak, p.tmp_mapped_peak), (2, 1, 1));
+    assert_eq!((p.store_cached_peak, p.store_fills, p.tmp_hole_fills, p.store_bytes_published), (1, 1, 1, 7));
     assert_eq!(idle.pt.audit_idle(), Ok(1));
 }
 

@@ -57,7 +57,8 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 	./build/pilinux-mac run --root . /build/step8-shared-map /build/step8-shared-map host
 	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; \
 		./build/store-embed --copy "$$store" /share-test build/step8-shared-map && \
-		PL_CHECK_POOL=1 ./build/pilinux-mac run --store "$$store" /share-test /shared-data pi
+		PL_CHECK_POOL=1 ./build/pilinux-mac run --store "$$store" /share-test /shared-data pi && \
+		PL_CHECK_POOL=1 ./build/pilinux-mac run --store "$$store" /share-test /tmp/shared-data pi
 
 build/store-embed: tests/store-embed.c include/pilinux.h build/libpilinux.dylib
 	$(MAC_CC) -std=c11 $(WARN) -Iinclude tests/store-embed.c build/libpilinux.dylib -Wl,-rpath,@executable_path -o $@

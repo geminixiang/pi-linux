@@ -1,13 +1,14 @@
 use super::{Fs, Node, OpenData, SetAttr, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use super::store::{now, table::*};
-use crate::{abi, host::HostDirent, mm::{FileReader, PoolFrames, TmpObject}};
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+use crate::{abi, host::HostDirent, mm::{FileReader, LiveFile, PoolFrames, TmpObject}};
+use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Weak}};
 
 pub(super) struct TmpFs {
     dev: u64,
     pool: PoolFrames,
     table: Table,
     objects: BTreeMap<u64, Arc<TmpObject>>,
+    live: std::cell::RefCell<BTreeMap<u64, Weak<LiveFile>>>,
     orphans: BTreeSet<u64>,
 }
 
@@ -17,7 +18,7 @@ impl TmpFs {
     pub fn new(dev: u64, pool: PoolFrames, mode: u32) -> Self {
         let mut table = Table::new(now());
         table.nodes.get_mut(&ROOT).unwrap().attr.mode = S_IFDIR | mode;
-        Self { dev, pool, table, objects: BTreeMap::new(), orphans: BTreeSet::new() }
+        Self { dev, pool, table, objects: BTreeMap::new(), live: Default::default(), orphans: BTreeSet::new() }
     }
 
     fn object(&self, i: u64) -> Result<&Arc<TmpObject>, i32> {
@@ -32,9 +33,14 @@ impl TmpFs {
         self.orphans.retain(|i| {
             if Arc::strong_count(&self.objects[i]) != 1 { return true; }
             self.objects.remove(i);
+            self.live.get_mut().remove(i);
             self.table.forget_orphan(*i);
             false
         });
+    }
+
+    fn resize_live(&mut self, i: u64, size: u64) {
+        if let Some(file) = self.live.get_mut().get(&i).and_then(Weak::upgrade) { file.resize(size); }
     }
 
     fn attr(&mut self, i: u64) -> Result<&mut Attr, i32> {
@@ -70,7 +76,16 @@ impl Fs for TmpFs {
         Ok(Node::Inode(i))
     }
     fn maintain(&mut self, periodic: bool) -> Result<(), i32> {
-        if periodic { self.collect_orphans(); }
+        if periodic {
+            self.collect_orphans();
+            self.live.get_mut().retain(|_, file| file.strong_count() != 0);
+        }
+        Ok(())
+    }
+    fn close(&mut self, _: bool) -> Result<(), i32> {
+        // A memfd or an unlinked shared mapping may have lost its last pin
+        // since periodic maintenance. Sweep it before the idle pool audit.
+        self.collect_orphans();
         Ok(())
     }
     fn create(&mut self, dir: &Node, name: &[u8], mode: u32, target: Vec<u8>, rdev: u64) -> Result<Node, i32> {
@@ -104,6 +119,15 @@ impl Fs for TmpFs {
     fn setattr(&mut self, n: &Node, a: SetAttr) -> Result<(), i32> { self.attr(ino(n)?)?.set(a, now()); Ok(()) }
     fn list(&self, n: &Node) -> Result<Vec<HostDirent>, i32> { self.table.dirents(ino(n)?) }
     fn map_file(&self, n: &Node) -> Result<FileReader, i32> { Ok(FileReader::Tmp(self.object(ino(n)?)?.clone())) }
+    fn map_live(&self, n: &Node, pool: PoolFrames) -> Result<Arc<LiveFile>, i32> {
+        let i = ino(n)?;
+        let mut live = self.live.borrow_mut();
+        let slot = live.entry(i).or_default();
+        if let Some(file) = slot.upgrade() { return Ok(file); }
+        let file = Arc::new(LiveFile::tmp(self.dev, i, self.table.attr(i)?.size, self.object(i)?.clone(), pool));
+        *slot = Arc::downgrade(&file);
+        Ok(file)
+    }
     fn read_at(&self, n: &Node, out: &mut [u8], off: u64) -> Result<usize, i32> {
         let i = ino(n)?;
         let size = self.table.attr(i)?.size;
@@ -115,8 +139,10 @@ impl Fs for TmpFs {
         let wrote = self.object(i)?.write_at(&self.pool, data, off)?;
         if wrote != 0 {
             let a = self.attr(i)?;
-            a.size = a.size.max(off + wrote as u64);
+            let size = a.size.max(off + wrote as u64);
+            a.size = size;
             a.times[1..].fill(now());
+            self.resize_live(i, size);
         }
         Ok(wrote)
     }
@@ -127,6 +153,23 @@ impl Fs for TmpFs {
         let a = self.attr(i)?;
         a.size = len;
         a.times[1..].fill(now());
+        self.resize_live(i, len);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mm::{FLOOR, Mm, PAGE, READ};
+
+    #[test]
+    fn tmpfs_resident_frames_follow_write_and_truncate_model() {
+        let mut mm = Mm::new(64 * PAGE as usize).unwrap();
+        let mut fs = TmpFs::new(19, mm.pool_frames(), 0o777);
+        let node = fs.create(&fs.root(), b"live", S_IFREG | 0o600, vec![], 0).unwrap();
+        let live = fs.map_live(&node, mm.pool_frames()).unwrap();
+        mm.mmap_live(FLOOR, 8 * PAGE, READ, true, live.clone(), 0).unwrap();
+        super::super::store::tests::live::exercise(&mut fs, &node, &live, &mut mm);
     }
 }

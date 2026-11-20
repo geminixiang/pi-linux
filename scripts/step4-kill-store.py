@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kill the translator during a real, offline apk add; reopen with fsck."""
+"""Kill the translator during an offline apk add or shared mappings; reopen with fsck."""
 import argparse
 import json
 import random
@@ -12,10 +12,24 @@ import time
 from pathlib import Path
 
 
+def pinned_orphan(store, output):
+    marker = 'live-orphan '
+    matches = [ln.removeprefix(marker) for ln in output.read_text().splitlines() if ln.startswith(marker)]
+    if len(matches) != 1:
+        raise RuntimeError(f'expected one faulted, still-pinned orphan in {output}')
+    ino = int(matches[0], 16)
+    return store / 'obj' / f'{ino & 255:02x}' / f'{ino:016x}'
+
+
 def run(args):
     rng = random.Random(args.seed)
     command = [str(args.runner), 'run', '--store']
-    apk = ['/sbin/apk', *shlex.split(args.apk_args)]
+    if args.shared_fixture:
+        workload = [args.shared_fixture, '/live-kill-pinned', 'kill']
+        label = 'shared mapping and orphan'
+    else:
+        workload = ['/sbin/apk', *shlex.split(args.apk_args)]
+        label = 'offline apk add and package check'
     packages = args.check_package or ['pi-step4-fixture']
     results = args.out / 'kills.jsonl'
     args.out.mkdir(parents=True, exist_ok=True)
@@ -29,14 +43,18 @@ def run(args):
             subprocess.run(['cp', '-cR', str(args.baseline), str(store)], check=True)
 
         restore()
-        with (args.out / 'control.out').open('wb') as out, (args.out / 'control.err').open('wb') as err:
-            subprocess.run([*command, str(store), '--log', str(args.out / 'control.log'), *apk],
+        control = args.out / 'control.out'
+        with control.open('wb') as out, (args.out / 'control.err').open('wb') as err:
+            subprocess.run([*command, str(store), '--log', str(args.out / 'control.log'), *workload],
                            stdout=out, stderr=err, timeout=args.timeout, check=True)
-        subprocess.run([*command, str(store), '/sbin/apk', 'info', '-e', *packages],
-                       timeout=15, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if args.shared_fixture:
+            assert not pinned_orphan(store, control).exists(), 'orphan not reaped after unmap and sync'
+        else:
+            subprocess.run([*command, str(store), '/sbin/apk', 'info', '-e', *packages],
+                           timeout=15, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run([str(args.runner), 'fsck', str(store)], timeout=15, check=True,
                        stdout=subprocess.DEVNULL)
-        print('Unkilled offline apk add and package check passed', flush=True)
+        print(f'Unkilled {label} passed', flush=True)
 
         killed = 0
         completed = 0
@@ -46,14 +64,15 @@ def run(args):
             if attempts > args.count * 2:
                 raise RuntimeError('too many subprocesses exited before SIGKILL')
             restore()
-            # A uniformly chosen journal length samples different metadata operations
-            # independently of startup, and every counted kill sees add mutate the store.
-            length = rng.randint(1, args.max_journal)
+            # Shared workload startup commits the durable orphan and prints its inode
+            # before it reaches 4 KiB. The kill must land in the subsequent file I/O.
+            length = rng.randint(4096 if args.shared_fixture else 1, args.max_journal)
             journal = store / 'meta/journal'
+            stdout = Path(scratch) / 'guest.out'
             start = time.monotonic()
             seen = 0
-            with subprocess.Popen([*command, str(store), *apk], stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL) as proc:
+            with stdout.open('wb') as out, subprocess.Popen([*command, str(store), *workload],
+                    stdout=out if args.shared_fixture else subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
                 try:
                     while proc.poll() is None:
                         seen = journal.stat().st_size
@@ -61,7 +80,7 @@ def run(args):
                             proc.send_signal(signal.SIGKILL)
                             break
                         if time.monotonic() - start > args.timeout:
-                            raise TimeoutError(f'apk add made no progress to {length} bytes (saw {seen})')
+                            raise TimeoutError(f'{label} made no progress to {length} bytes (saw {seen})')
                         time.sleep(0.0002)
                     code = proc.wait(timeout=5)
                 finally:
@@ -71,13 +90,20 @@ def run(args):
                 completed += 1
                 continue
             if code != -signal.SIGKILL or seen < length:
-                raise RuntimeError(f'apk unexpectedly exited {code} at journal size {seen}')
+                raise RuntimeError(f'{label} unexpectedly exited {code} at journal size {seen}')
+            details = {}
+            if args.shared_fixture:
+                orphan = pinned_orphan(store, stdout)
+                assert orphan.is_file(), f'pinned object {orphan.name} missing before fsck'
+                details['live_orphan'] = orphan.name
             check = subprocess.run([str(args.runner), 'fsck', str(store)], text=True,
                                    capture_output=True, timeout=10)
             evidence.write(json.dumps(dict(trial=killed + 1, target=length, journal=seen,
                                            fsck=check.returncode, stdout=check.stdout.strip(),
-                                           stderr=check.stderr.strip())) + '\n')
+                                           stderr=check.stderr.strip(), **details)) + '\n')
             check.check_returncode()
+            if args.shared_fixture:
+                assert not orphan.exists(), f'pinned object {orphan.name} survived fsck'
             killed += 1
             if killed % 100 == 0:
                 print(f'{killed}/{args.count} SIGKILL + fsck; {completed} finished before kill', flush=True)
@@ -95,4 +121,5 @@ if __name__ == '__main__':
     parser.add_argument('--timeout', type=float, default=15, help='seconds allowed to reach the sampled journal length')
     parser.add_argument('--apk-args', default='--repositories-file /dev/null --no-network --allow-untrusted add /fixture.apk')
     parser.add_argument('--check-package', action='append', help='package that must be installed in the control run')
+    parser.add_argument('--shared-fixture', help='guest path to the staged step8-shared-map ELF (instead of apk add)')
     run(parser.parse_args())
