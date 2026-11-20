@@ -149,6 +149,9 @@ V(SIMD, 0x4efe1fff, D|N|M, 0), V(SIMD, 0x0ee21c20, D|N|M, 0), // ORN vector
 V(SIMD, 0x2e012021, D|N|M, 0), V(SIMD, 0x2e013820, D|N|M, 0), // EXT .8b
 V(SIMD, 0x6e230040, D|N|M, 0), V(SIMD, 0x2ea30040, D|N|M, 0), // UADDL2/UADDL
 V(SIMD, 0x4f01b45f, D, 0), V(SIMD, 0x0f0717e0, D, 0), // ORR immediate .8h/.2s
+V(SIMD, 0x6e7de7dd, D|N|M, 0), V(SIMD, 0x2e20e420, D|N|M, 0), // FCMGE
+V(SIMD, 0x2ea13bfe, D|N, 0), V(SIMD, 0x6e613bfe, D|N, 0), // SHLL/SHLL2
+V(SIMD, 0x7ee23423, D|N|M, 0), // scalar CMHI d
 V(HINT, 0xd8002000, 0, 0), V(HINT, 0xf8b168e0, 0, 0), // PRFM literal and register
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
