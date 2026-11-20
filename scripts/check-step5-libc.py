@@ -44,19 +44,25 @@ def main():
     docker_env = dict(os.environ)
     docker_env.setdefault("DOCKER_HOST", f"unix://{pathlib.Path.home()}/.colima/pi-sandbox/docker.sock")
     with (out / "native.tsv").open("w") as result, (out / "native.log").open("w") as errors:
-        run(["docker", "run", "--pull=never", "--rm", "-v", f"{out}:/inputs:ro", "alpine:3.24", "sh", "-ec", '''
-            mkdir /native
+        run(["docker", "run", "--pull=never", "--rm", "--pid", "host",
+             "--mount", "type=bind,source=/proc,target=/native/proc,readonly",
+             "-v", f"{out}:/inputs:ro", "alpine:3.24", "sh", "-ec", '''
+            mkdir -p /native
             tar -xzpf /inputs/alpine.tar.gz -C /native
             tar -xpf /inputs/tests.tar -C /native
             mknod /native/dev/null c 1 3; mknod /native/dev/zero c 1 5
             mknod /native/dev/urandom c 1 9
+            mkdir -p /native/dev/shm /native/tmp
+            chmod 1777 /native/dev/shm /native/tmp
             while IFS= read -r test; do
                 status=0
                 timeout -k 2 8 env -i PATH=/bin:/usr/sbin:/usr/bin:/sbin HOME=/root LC_ALL=C \
-                    chroot /native /bin/busybox sh -c 'cd /libc-test && exec "$1"' sh "$test" >&2 || status=$?
+                    chroot /native /bin/busybox sh -c 'cd /libc-test && exec "$1"' sh "$test" </dev/null >&2 || status=$?
                 printf '%s\t%d\n' "$test" "$status"
             done < /inputs/cases
         '''], env=docker_env, stdout=result, stderr=errors, timeout=900)
+    if [line.split("\t", 1)[0] for line in (out / "native.tsv").read_text().splitlines()] != names:
+        raise SystemExit("native case list differs from the input manifest")
     log_dir = out / "guest"
     log_dir.mkdir()
     totals = collections.defaultdict(float)

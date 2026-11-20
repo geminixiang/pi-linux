@@ -84,6 +84,11 @@ impl Space {
     }
 }
 
+pub(super) struct Stop {
+    started: Instant,
+    drained: Instant,
+}
+
 impl Instance {
     pub(super) fn await_resume<'a>(&self, mut k: MutexGuard<'a, Kernel>, id: SpaceId) -> MutexGuard<'a, Kernel> {
         while !k.stopping && k.spaces[id].leases.stopped() { k = self.wait_lock(k); }
@@ -93,7 +98,7 @@ impl Instance {
     // Stop only when there can be a sibling. The fast path keeps the
     // kernel lock, which also excludes all new leases until the operation ends.
     pub(super) fn revoke<'a>(&self, mut k: MutexGuard<'a, Kernel>, id: SpaceId, tid: u32)
-        -> (MutexGuard<'a, Kernel>, Option<Instant>) {
+        -> (MutexGuard<'a, Kernel>, Option<Stop>) {
         if k.spaces[id].cpus.len() == 1 { return (k, None); }
         let start = Instant::now();
         let space = &mut k.spaces[id];
@@ -101,13 +106,15 @@ impl Instance {
             unsafe { xl::xl_kick(space.cpus[&runner].cpu.as_ptr()); }
         }
         while !k.spaces[id].leases.drained() { k = self.wait_lock(k); }
-        (k, Some(start))
+        (k, Some(Stop { started: start, drained: Instant::now() }))
     }
 
-    pub(super) fn resume(&self, k: &mut Kernel, id: SpaceId, tid: u32, start: Option<Instant>) {
-        if let Some(start) = start {
+    pub(super) fn resume(&self, k: &mut Kernel, id: SpaceId, tid: u32, stop: Option<Stop>) {
+        if let Some(stop) = stop {
             k.spaces[id].leases.resume(tid);
-            if let Some(profiler) = &self.profiler { profiler.revocation(start.elapsed()); }
+            if let Some(profiler) = &self.profiler {
+                profiler.revocation(stop.started.elapsed(), stop.drained.duration_since(stop.started));
+            }
             self.wake.notify_all();
         }
     }

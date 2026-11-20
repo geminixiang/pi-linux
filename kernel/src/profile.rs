@@ -52,6 +52,7 @@ pub(crate) struct Profiler {
 struct Metrics {
     lock_wait_ns: AtomicU64,
     revocation_ns: AtomicU64,
+    drain_ns: AtomicU64,
     revocations: AtomicU64,
 }
 
@@ -60,8 +61,9 @@ impl Profiler {
         self.metrics.lock_wait_ns.fetch_add(elapsed.as_nanos() as u64, Relaxed);
     }
 
-    pub(crate) fn revocation(&self, elapsed: Duration) {
+    pub(crate) fn revocation(&self, elapsed: Duration, drain: Duration) {
         self.metrics.revocation_ns.fetch_add(elapsed.as_nanos() as u64, Relaxed);
+        self.metrics.drain_ns.fetch_add(drain.as_nanos() as u64, Relaxed);
         self.metrics.revocations.fetch_add(1, Relaxed);
     }
 
@@ -98,7 +100,8 @@ impl Profiler {
                 let _ = writeln!(f, "category\tseconds\nwall\t{:.6}", last.duration_since(start).as_secs_f64());
                 let _ = writeln!(f, "kernel_contended_wait_sum\t{:.9}", totals.lock_wait_ns.load(Relaxed) as f64 / 1e9);
                 let _ = writeln!(f, "mm_revocation_sum\t{:.9}", totals.revocation_ns.load(Relaxed) as f64 / 1e9);
-                let _ = writeln!(f, "mm_revocation_count\t{}", totals.revocations.load(Relaxed));
+                let _ = writeln!(f, "mm_drain_sum\t{:.9}", totals.drain_ns.load(Relaxed) as f64 / 1e9);
+                let _ = writeln!(f, "mm_revocation_count\t{}",  totals.revocations.load(Relaxed));
                 for (id, seconds) in times.iter().enumerate().filter(|(_, t)| **t > 0.0) {
                     let name = match id {
                         WAIT => "no_active_worker", OTHER => "kernel_other", CODE => "translated_code",
