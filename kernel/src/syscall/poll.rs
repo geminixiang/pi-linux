@@ -39,14 +39,7 @@ impl Syscalls {
 
     fn wait_deadline(&mut self, mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<Instant, i32> {
         if let Some(until) = self.deadline { return Ok(until); }
-        let mut b = [0; 16];
-        mm.copy_in(ptr, &mut b)?;
-        let sec = i64::from_le_bytes(b[..8].try_into().unwrap());
-        let nsec = i64::from_le_bytes(b[8..].try_into().unwrap());
-        if sec < 0 || !(0..1_000_000_000).contains(&nsec) { return Err(EINVAL); }
-        let when = Duration::new(sec as u64, nsec as u32);
-        let after = match absolute { None => when, Some(clock) => when.saturating_sub(time(clock)?) };
-        let until = Instant::now().checked_add(after).ok_or(EINVAL)?;
+        let until = deadline(mm, ptr, absolute)?;
         self.deadline = Some(until);
         Ok(until)
     }
@@ -58,6 +51,17 @@ impl Syscalls {
         };
         if at <= Instant::now() { Ok((0, Change::default())) } else { Err(IoError::Until(at)) }
     }
+}
+
+pub(crate) fn deadline(mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<Instant, i32> {
+    let mut b = [0; 16];
+    mm.copy_in(ptr, &mut b)?;
+    let sec = i64::from_le_bytes(b[..8].try_into().unwrap());
+    let nsec = i64::from_le_bytes(b[8..].try_into().unwrap());
+    if sec < 0 || !(0..1_000_000_000).contains(&nsec) { return Err(EINVAL); }
+    let when = Duration::new(sec as u64, nsec as u32);
+    let after = match absolute { None => when, Some(clock) => when.saturating_sub(time(clock)?) };
+    Instant::now().checked_add(after).ok_or(EINVAL)
 }
 
 fn time(clock: u64) -> Result<Duration, i32> {

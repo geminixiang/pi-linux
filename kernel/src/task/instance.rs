@@ -36,7 +36,7 @@ impl Instance {
         Ok(Arc::new(Self {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(),
                 next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
-                revocations: 0, revocation_elapsed: Duration::ZERO }),
+                revocations: 0, revocation_elapsed: Duration::ZERO, futexes: futex::Futexes::default() }),
             wake: Condvar::new(), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, log_fd: Mutex::new(log_fd),
         }))
     }

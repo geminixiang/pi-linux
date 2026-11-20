@@ -13,6 +13,7 @@ mod group;
 mod cache;
 mod instance;
 mod space;
+mod futex;
 pub(crate) use instance::{Config, FAILED, Proc, panic_message};
 
 pub struct Report {
@@ -98,6 +99,7 @@ struct Kernel {
     spaces: space::Spaces,
     revocations: u64,
     revocation_elapsed: Duration,
+    futexes: futex::Futexes,
 }
 
 pub(crate) struct Instance {
@@ -133,6 +135,7 @@ impl Instance {
             let mut k = self.k.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             self.k.clear_poison();
             self.fail_locked(&mut k, instance::panic_message(&panic));
+            k.futexes.remove(pid);
             k.spaces.remove_failed_task(pid);
             k.procs.remove(&pid);
             k.update_proc(pid);
@@ -265,6 +268,7 @@ impl Instance {
                     }
                     if k.stopping || k.procs[&pid].signals.ready() { blocked = true; break; }
                 }
+                if nr == abi::FUTEX { k.futexes.remove(pid); }
                 task.syscalls.deadline = None;
             } else {
                 let revoked;

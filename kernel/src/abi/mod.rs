@@ -78,6 +78,7 @@ pub(crate) const FDATASYNC: u64 = 83;
 pub(crate) const UTIMENSAT: u64 = 88;
 pub(crate) const EXIT_GROUP: u64 = 94;
 pub(crate) const SET_TID_ADDRESS: u64 = 96;
+pub(crate) const FUTEX: u64 = 98;
 pub(crate) const NANOSLEEP: u64 = 101;
 pub(crate) const CLOCK_GETTIME: u64 = 113;
 pub(crate) const CLOCK_NANOSLEEP: u64 = 115;

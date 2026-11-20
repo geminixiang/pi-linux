@@ -70,7 +70,7 @@ impl FramePool {
         ((pte & !FLAGS) as usize - self.mapping.base.as_ptr().addr()) / PAGE as usize
     }
 
-    fn retain(&mut self, pte: u64) {
+    pub(super) fn retain(&mut self, pte: u64) {
         let index = self.index(pte);
         debug_assert_ne!(self.refs[index], 0);
         self.refs[index] += 1;

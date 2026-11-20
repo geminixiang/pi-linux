@@ -43,6 +43,11 @@ impl Instance {
                 Ok((child, false)) => ret(i64::from(child)),
                 Err(e) => ret(neg(e)),
             },
+            FUTEX => {
+                let (outcome, woke) = k.futexes.call(pid, task.image.mm, &mut k.spaces[task.image.mm].mm, a);
+                if woke { self.wake.notify_all(); }
+                Call::Io(outcome)
+            }
             WAIT4 => k.wait4(pid, task.image.mm, a),
             EXECVE => match self.exec(k, pid, task, a) {
                 Ok(()) => Call::Gone,
@@ -167,6 +172,7 @@ impl Instance {
     }
 
     pub(super) fn finish(&self, k: &mut Kernel, pid: u32, mut task: Task, status: i32) {
+        k.futexes.remove(pid);
         let space = &k.spaces[task.image.mm];
         if k.failure.is_some() {
             k.spaces.remove_task(task.image.mm, pid);

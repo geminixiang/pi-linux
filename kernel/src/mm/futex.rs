@@ -1,0 +1,70 @@
+use super::*;
+use std::sync::atomic::{AtomicU32, Ordering::Acquire};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Key {
+    Private { mm: u64, address: u64 },
+    Shared { frame: u64, offset: u64 },
+}
+
+#[derive(Clone)]
+pub(crate) struct HeldKey {
+    pub key: Key,
+    // A shared frame address cannot be recycled while the queue uses it.
+    _frame: Option<Arc<OwnedPage>>,
+}
+
+fn check_alignment(addr: u64) -> Result<(), i32> {
+    if addr & 3 != 0 { return Err(errno::EINVAL); }
+    if !(FLOOR..LIMIT).contains(&addr) { return Err(errno::EFAULT); }
+    Ok(())
+}
+
+impl Mm {
+    pub(crate) fn futex_key(&mut self, id: u64, addr: u64, private: bool) -> Result<HeldKey, i32> {
+        check_alignment(addr)?;
+        if !private && self.vmas.get(addr).is_some_and(|(_, v)| v.shared.is_some()) {
+            let prot = self.check(addr, READ)?;
+            let frame = self.ensure(addr, prot)? & !FLAGS;
+            Ok(HeldKey { key: Key::Shared { frame, offset: addr & FLAGS }, _frame: Some(Arc::new(OwnedPage::retain(&self.pt.pool, frame))) })
+        } else {
+            if !private { self.check(addr, READ)?; }
+            Ok(HeldKey { key: Key::Private { mm: id, address: addr }, _frame: None })
+        }
+    }
+
+    pub(crate) fn futex_value(&mut self, addr: u64) -> Result<u32, i32> {
+        check_alignment(addr)?;
+        let prot = self.check(addr, READ)?;
+        self.ensure(addr, prot)?;
+        // An aligned Linux futex word can change in translated code while we
+        // own the kernel lock. Load it as a single host atomic word.
+        Ok(unsafe { AtomicU32::from_ptr(self.host_addr(addr).cast()).load(Acquire) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_key_survives_cow_and_shared_key_survives_unmap_while_held() {
+        let mut mm = Mm::new(64 * PAGE as usize).unwrap();
+        let (anon, _) = mm.mmap(FLOOR, PAGE, READ | WRITE, MAP_PRIVATE | MAP_ANON).unwrap();
+        let (shared, _) = mm.mmap(0, PAGE, READ | WRITE, MAP_SHARED | MAP_ANON).unwrap();
+        let saved = mm.futex_key(1, anon, false).unwrap().key;
+        mm.copy_out(anon, &[0; 4]).unwrap();
+        let mut child = mm.fork().unwrap();
+        mm.copy_out(anon, &1u32.to_le_bytes()).unwrap();
+        assert_eq!(mm.futex_key(1, anon, false).unwrap().key, saved);
+        assert_ne!(child.futex_key(2, anon, false).unwrap().key, saved);
+        let held = mm.futex_key(1, shared + 4, false).unwrap();
+        assert_eq!(child.futex_key(2, shared + 4, false).unwrap().key, held.key);
+        assert_ne!(child.futex_key(2, shared + 4, true).unwrap().key, held.key);
+        mm.munmap(shared, PAGE).unwrap();
+        child.munmap(shared, PAGE).unwrap();
+        let (replacement, _) = mm.mmap(shared, PAGE, READ | WRITE, MAP_SHARED | MAP_ANON).unwrap();
+        assert_ne!(mm.futex_key(1, replacement + 4, false).unwrap().key, held.key);
+        assert_eq!(mm.futex_value(anon).unwrap(), 1);
+    }
+}

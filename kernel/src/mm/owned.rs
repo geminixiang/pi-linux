@@ -10,6 +10,11 @@ impl OwnedPage {
         Ok(Self { pool: pool.clone(), frame })
     }
 
+    pub(super) fn retain(pool: &Arc<Mutex<FramePool>>, frame: u64) -> Self {
+        pool.lock().unwrap().retain(frame);
+        Self { pool: pool.clone(), frame }
+    }
+
     pub(super) fn addr(&self) -> u64 { self.frame }
 
     pub(crate) fn read(&self, offset: usize, out: &mut [u8]) {

@@ -5,7 +5,7 @@ use std::ops::{Index, IndexMut};
 
 /// Stable across vfork and independent of the process and the arena.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct SpaceId(u64);
+pub(super) struct SpaceId(pub(super) u64);
 
 pub(super) struct Space {
     pub mm: Mm,

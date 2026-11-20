@@ -1,4 +1,6 @@
 mod file;
+#[cfg(feature = "xlat")]
+pub(crate) mod futex;
 pub(crate) mod leases;
 mod owned;
 mod pt;
