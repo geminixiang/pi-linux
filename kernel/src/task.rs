@@ -68,6 +68,7 @@ struct Process {
     comm: Vec<u8>,
     exe: Vec<u8>,
     cmdline: Arc<[u8]>,
+    auxv: Arc<[u8]>,
     completion: Option<Arc<Completion>>,
     syscalls: Syscalls,
     actions: Actions,
@@ -84,7 +85,8 @@ impl Process {
     fn new(pid: u32, ppid: u32, group: u32, session: u32, task: &Task, comm: Vec<u8>, syscalls: Syscalls, completion: Option<Arc<Completion>>) -> Self {
         let exe = syscalls.exe.clone();
         let cmdline = task.image.cmdline.clone();
-        Self { ppid, group, session, execed: false, comm, exe, cmdline, completion, syscalls,
+        let auxv = task.image.auxv.clone();
+        Self { ppid, group, session, execed: false, comm, exe, cmdline, auxv, completion, syscalls,
             actions: Actions::default(), pending: VecDeque::new(), timers: timers::IntervalTimers::default(),
             tids: BTreeSet::from([pid]), vfork_parent: None, zombie: None, group_exit: None, leader_exit: None }
     }

@@ -7,7 +7,7 @@ const STRING_LIMIT: usize = 32 * 4096;
 
 pub(super) fn build(
     mm: &mut Mm, image: &Mapped, interp_base: u64, path: &[u8], argv: &[&[u8]], env: &[&[u8]], ids: [u32; 4],
-) -> Result<u64, i32> {
+) -> Result<(u64, Vec<u8>), i32> {
     let mut total = argv.len().checked_add(env.len()).and_then(|n| n.checked_mul(8)).ok_or(E2BIG)?;
     for s in argv.iter().chain(env).copied().chain([path]) {
         if s.contains(&0) { return Err(EINVAL); }
@@ -40,6 +40,7 @@ pub(super) fn build(
     // The translator owns the intersection of host and validated features.
     let caps = unsafe { crate::xl::xl_guest_hwcap() };
     let [uid, euid, gid, egid] = ids.map(u64::from);
+    let aux_at = words.len() * 8;
     for (tag, val) in [
         (3, image.phdr.unwrap_or(0)), (4, 56), (5, u64::from(image.phnum)),
         (6, 4096), (7, interp_base), (9, image.entry), (11, uid), (12, euid), (13, gid),
@@ -50,5 +51,6 @@ pub(super) fn build(
     }
     let bytes: Vec<u8> = words.into_iter().flat_map(u64::to_le_bytes).collect();
     sp -= (sp - bytes.len() as u64) & 15;
-    put(mm, &mut sp, bottom, &bytes)
+    let sp = put(mm, &mut sp, bottom, &bytes)?;
+    Ok((sp, bytes[aux_at..].to_vec()))
 }

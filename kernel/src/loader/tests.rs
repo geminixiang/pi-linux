@@ -33,7 +33,7 @@ fn pie_segment_maps_headers_and_zero_fills_bss() {
     mm.copy_in(MAIN_BASE + PAGE, &mut out).unwrap();
     assert_eq!(out, [0, 0]);
     assert!(mm.copy_out(image.entry, &out).is_err());
-    let sp = stack::build(&mut mm, &image, INTERP_BASE, b"/bin/a", &[b"a"], &[b"K=V"], [0; 4]).unwrap();
+    let (sp, auxv) = stack::build(&mut mm, &image, INTERP_BASE, b"/bin/a", &[b"a"], &[b"K=V"], [0; 4]).unwrap();
     assert_eq!(sp % 16, 0);
     let mut word = [0; 8];
     mm.copy_in(sp, &mut word).unwrap();
@@ -43,5 +43,9 @@ fn pie_segment_maps_headers_and_zero_fills_bss() {
     assert_eq!(out, *b"a\0");
     mm.copy_in(sp + 6 * 8, &mut word).unwrap();
     assert_eq!(u64::from_le_bytes(word), MAIN_BASE + 64);
+    let mut from_stack = vec![0; auxv.len()];
+    mm.copy_in(sp + 5 * 8, &mut from_stack).unwrap();
+    assert_eq!(from_stack, auxv);
+    assert_eq!(auxv[auxv.len() - 16..], [0; 16]);
     assert!(Elf::parse(&bytes[..119]).is_err());
 }

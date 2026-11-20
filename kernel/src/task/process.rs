@@ -236,6 +236,7 @@ impl Instance {
         proc.comm = comm;
         proc.exe = proc.syscalls.exe.clone();
         proc.cmdline = task.image.cmdline.clone();
+        proc.auxv = task.image.auxv.clone();
         proc.actions.exec();
         let thread = k.threads.get_mut(&pid).unwrap();
         thread.signals.exec();

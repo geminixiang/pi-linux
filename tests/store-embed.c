@@ -96,6 +96,15 @@ static void live_proc(pl_instance *inst) {
     long n = pl_file_read(f, got, sizeof got, 0);
     verify(n == sizeof cmdline && !memcmp(got, cmdline, sizeof cmdline), "read live proc cmdline");
     OK(pl_file_close(f));
+    snprintf(path, sizeof path, "/proc/%s/auxv", pid);
+    OK(pl_file_open(inst, path, PL_O_RDONLY, 0, &f));
+    uint64_t words[64];
+    n = pl_file_read(f, words, sizeof words, 0);
+    verify(n >= 32 && n % 16 == 0 && words[n/8 - 2] == 0 && words[n/8 - 1] == 0, "auxv terminator");
+    int page_size = 0;
+    for (long i = 0; i < n/8; i += 2) if (words[i] == 6) page_size = (int)words[i+1];
+    verify(page_size == 4096, "auxv guest page size");
+    OK(pl_file_close(f));
     struct pl_stat st;
     snprintf(path, sizeof path, "/proc/%s/stat", pid);
     OK(pl_stat(inst, path, &st));

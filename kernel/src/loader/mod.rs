@@ -28,6 +28,8 @@ pub(crate) struct Image<M = Mm> {
     pub interp_key: Option<crate::mm::FileId>,
     #[cfg(feature = "xlat")]
     pub cmdline: Arc<[u8]>,
+    #[cfg(feature = "xlat")]
+    pub auxv: Arc<[u8]>,
 }
 
 #[cfg(feature = "xlat")]
@@ -35,7 +37,7 @@ impl<M> Image<M> {
     pub(crate) fn map_mm<N>(self, f: impl FnOnce(M) -> N) -> Image<N> {
         Image { mm: f(self.mm), pc: self.pc, sp: self.sp, main: self.main,
             interpreter: self.interpreter, interpreter_path: self.interpreter_path,
-            path: self.path, key: self.key, interp_key: self.interp_key, cmdline: self.cmdline }
+            path: self.path, key: self.key, interp_key: self.interp_key, cmdline: self.cmdline, auxv: self.auxv }
     }
 }
 
@@ -194,7 +196,7 @@ pub(crate) fn load_in(
         Some(interp.map(&mut mm, INTERP_BASE, Some(&source))?)
     } else { None };
     let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-    let sp = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, &args, env, ids)?;
+    let (sp, _auxv) = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, &args, env, ids)?;
     let pc = interpreter.as_ref().unwrap_or(&main).entry;
     Ok(Image { mm, pc, sp, main, interpreter, interpreter_path: elf.interp.map(<[u8]>::to_vec),
         #[cfg(feature = "xlat")]
@@ -203,6 +205,8 @@ pub(crate) fn load_in(
         key: source.identity(),
         #[cfg(feature = "xlat")]
         interp_key,
+        #[cfg(feature = "xlat")]
+        auxv: _auxv.into(),
         #[cfg(feature = "xlat")]
         cmdline: args.iter().flat_map(|arg| arg.iter().copied().chain([0])).collect() })
 }

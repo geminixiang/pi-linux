@@ -11,6 +11,7 @@ pub(crate) struct ProcInfo {
     pub comm: Vec<u8>,
     pub exe: Vec<u8>,
     pub cmdline: Arc<[u8]>,
+    pub auxv: Arc<[u8]>,
     pub zombie: bool,
     pub threads: usize,
     pub uid: [u32; 3],
@@ -44,13 +45,15 @@ const BASE: &[(u64, &[u8], u32)] = &[
 const PID_NAMES: &[(&[u8], u32)] = &[
     (b"", S_IFDIR), (b"stat", S_IFREG), (b"maps", S_IFREG), (b"fd", S_IFDIR),
     (b"comm", S_IFREG), (b"cmdline", S_IFREG), (b"exe", S_IFLNK), (b"status", S_IFREG),
+    (b"auxv", S_IFREG),
 ];
 
 fn ino(n: &Node) -> Result<u64, i32> { if let Node::Inode(i) = n { Ok(*i) } else { Err(EINVAL) } }
-fn split(n: u64) -> Option<(u32, usize)> { (n >= PROCESS).then(|| (((n - PROCESS) >> 3) as u32, (n & 7) as usize)) }
-fn pid_ino(pid: u32) -> u64 { PROCESS + (u64::from(pid) << 3) }
+const PID_STRIDE: u64 = 16;
+fn split(n: u64) -> Option<(u32, usize)> { (n >= PROCESS).then(|| (((n - PROCESS) / PID_STRIDE) as u32, (n % PID_STRIDE) as usize)) }
+fn pid_ino(pid: u32) -> u64 { PROCESS + u64::from(pid) * PID_STRIDE }
 fn parent(n: u64) -> u64 {
-    match n { KERNEL => SYS, PID_MAX | RELEASE | TYPE => KERNEL, _ => split(n).filter(|&(_, part)| part != 0).map_or(ROOT, |_| n & !7) }
+    match n { KERNEL => SYS, PID_MAX | RELEASE | TYPE => KERNEL, _ => split(n).filter(|&(_, part)| part != 0).map_or(ROOT, |(pid, _)| pid_ino(pid)) }
 }
 
 impl ProcInfo {
@@ -99,6 +102,7 @@ impl ProcFs {
                     4 => [p.comm.as_slice(), b"\n"].concat(),
                     5 => if p.zombie { vec![] } else { p.cmdline.to_vec() },
                     7 => p.status(pid),
+                    8 => if p.zombie { vec![] } else { p.auxv.to_vec() },
                     _ => return Err(ENOENT),
                 }
             }
