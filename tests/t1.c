@@ -249,9 +249,11 @@ int main(void) {
     for (unsigned p = 0; p < 3; p++) map(pool,5+p,(uintptr_t)data+p*PAGE,XL_READ|XL_WRITE);
     xl_cpu_set_pool(guest,pool,POOL);
     xl_cpu_bind(guest,(const uint64_t *)pool,cache);
-    unsigned counts[XL_STRUCT+1] = {0};
+    unsigned counts[XL_NCLASSES] = {0};
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) for (unsigned j = 0; j < 8; j++) {
         const struct Case *t = &cases[i];
+        uint64_t required = xl_class_hwcap(t->cls);
+        if (required && !(xl_host_hwcap() & required)) continue;
         uint32_t word = variant(t);
         if (xl_classify(word) != t->cls) {
             fprintf(stderr,"T1 fixture %zu: %08x class %d, want %d\n",i,word,xl_classify(word),t->cls);
@@ -292,9 +294,12 @@ int main(void) {
         counts[t->cls]++;
     }
     static const char *const names[] = {NULL,"integer","FP","SIMD","memory","vector memory","PC-relative",
-        NULL,NULL,"ordered","system register","barrier","hint", NULL,NULL,NULL,"structure"};
-    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (names[i])
+        NULL,NULL,"ordered","system register","barrier","hint", NULL,NULL,NULL,"structure",
+        "AES","PMULL","SHA1","SHA256","SHA512","CRC32"};
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (names[i]) {
+        assert(!(xl_guest_hwcap() & xl_class_hwcap(i)) || counts[i] > 0);
         printf("T1 %-15s %u native comparisons\n",names[i],counts[i]);
+    }
     events(guest,cache,code,pc,data);
     safe_points(guest,cache,code,pc,data);
     cache_reuse(guest,cache,code,pc);

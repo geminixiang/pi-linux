@@ -71,6 +71,21 @@ T(STRUCT, 0x4ddfcd80, D, 0, 8, 0, 0),    // ld1r
 T(STRUCT, 0x0dedc180, D, 0, 2, 0, 3),    // ld2r
 T(STRUCT, 0x0d40e580, D, 0, 6, 0, 0),    // ld3r
 T(STRUCT, 0x4dffe980, D, 0, 16, 0, 0),   // ld4r
+V(AES, 0x4e284820, D|N, 0), V(AES, 0x4e285820, D|N, 0),
+V(AES, 0x4e286820, D|N, 0), V(AES, 0x4e287820, D|N, 0),
+V(PMULL, 0x0ee2e020, D|N|M, 0), V(PMULL, 0x4ee2e020, D|N|M, 0),
+V(SIMD, 0x0e22e020, D|N|M, 0), V(SIMD, 0x4e22e020, D|N|M, 0),
+V(SHA1, 0x5e020020, D|N|M, 0), V(SHA1, 0x5e021020, D|N|M, 0),
+V(SHA1, 0x5e022020, D|N|M, 0), V(SHA1, 0x5e023020, D|N|M, 0),
+V(SHA1, 0x5e280820, D|N, 0), V(SHA1, 0x5e281820, D|N, 0),
+V(SHA2, 0x5e024020, D|N|M, 0), V(SHA2, 0x5e025020, D|N|M, 0),
+V(SHA2, 0x5e026020, D|N|M, 0), V(SHA2, 0x5e282820, D|N, 0),
+V(SHA512, 0xce6680a3, D|N|M, 0), V(SHA512, 0xce608423, D|N|M, 0),
+V(SHA512, 0xce678af0, D|N|M, 0), V(SHA512, 0xcec08230, D|N, 0),
+G(CRC32, 0x1ac24020, D|N|M), G(CRC32, 0x1ac24420, D|N|M),
+G(CRC32, 0x1ac24820, D|N|M), G(CRC32, 0x9ac24c20, D|N|M),
+G(CRC32, 0x1ac25020, D|N|M), G(CRC32, 0x1ac25420, D|N|M),
+G(CRC32, 0x1ac25820, D|N|M), G(CRC32, 0x9ac25c20, D|N|M),
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
 T(ORDERED, 0x08dffd81, D, D, 1, 0, 0), // ldarb w,[x12]

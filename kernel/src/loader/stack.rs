@@ -37,11 +37,12 @@ pub(super) fn build(
     words.push(0);
     for var in env { words.push(string(mm, &mut sp, bottom, var)?); }
     words.push(0);
-    // HWCAP FP|ASIMD only, no signal trampoline or vDSO in 2a.
+    // The translator owns the intersection of host and validated features.
+    let caps = unsafe { crate::xl::xl_guest_hwcap() };
     for (tag, val) in [
         (3, image.phdr.unwrap_or(0)), (4, 56), (5, u64::from(image.phnum)),
         (6, 4096), (7, interp_base), (9, image.entry), (11, 0), (12, 0), (13, 0),
-        (14, 0), (15, platform), (16, 3), (17, 100), (23, 0), (25, random),
+        (14, 0), (15, platform), (16, caps), (17, 100), (23, 0), (25, random),
         (26, 0), (31, execfn), (0, 0),
     ] {
         words.extend([tag, val]);

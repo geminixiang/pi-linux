@@ -3,7 +3,7 @@
 // These checks reject the unallocated subencodings of otherwise shared masks.
 enum Check { ANY, LOGIMM, WIDE, BITFIELD, EXTRACT, EXTEND, SHIFT, LOGSHIFT,
              ONE, FP_TYPE, FP_ONE, FP_ZERO, FIXED, SIMD_COPY, SIMD_IMM, SIMD_DUP_SCALAR,
-             BARRIER, EXCL, MEMFORM, STRUCT };
+             BARRIER, EXCL, MEMFORM, STRUCT, CRC };
 typedef struct { uint32_t mask, value; uint8_t cls, fields, check; } Leaf;
 #define I(mask, val, regs, check) {mask, val, XL_INTEGER, regs, check}
 #define F(mask, val, regs, check) {mask, val, XL_FP, regs, check}
@@ -39,6 +39,16 @@ static const Leaf leaves[] = {
     I(0x7ffffc00,0x5ac00800,RD|RN,ANY),
     I(0xfffffc00,0xdac00c00,RD|RN,ANY),
     I(0x7ffff800,0x5ac01000,RD|RN,ANY),
+    {0x7fe0e000,0x1ac04000,XL_CRC32,RD|RN|RM,CRC},
+    R(0xffffcc00,0x4e284800,XL_AES),
+    R(0xbfe0fc00,0x0ee0e000,XL_PMULL),
+    R(0xbfe0fc00,0x0e20e000,XL_SIMD), // polynomial bytes, base AdvSIMD
+    R(0xffe0cc00,0x5e000000,XL_SHA1),
+    R(0xffffec00,0x5e280800,XL_SHA1),
+    R(0xffe0fc00,0x5e004000,XL_SHA2), R(0xffe0fc00,0x5e005000,XL_SHA2),
+    R(0xffe0fc00,0x5e006000,XL_SHA2), R(0xfffffc00,0x5e282800,XL_SHA2),
+    R(0xffe0fc00,0xce608000,XL_SHA512), R(0xffe0fc00,0xce608400,XL_SHA512),
+    R(0xffe0fc00,0xce608800,XL_SHA512), R(0xfffffc00,0xcec08000,XL_SHA512),
     // FP/ASIMD leaves are separate so no extension is accepted by prefix alone.
     #include "fp-leaves.inc"
 
@@ -181,6 +191,7 @@ static int valid(const Leaf *l, uint32_t w) {
     }
     case MEMFORM: return memory(w);
     case STRUCT: return xl_struct_bytes(w) != 0;
+    case CRC: return sf == (bits(w,10,2) == 3);
     }
     return 0;
 }

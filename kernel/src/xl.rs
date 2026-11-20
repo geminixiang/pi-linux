@@ -57,6 +57,7 @@ unsafe extern "C" {
     pub fn xl_cache_stats(cache: *const Cache, out: *mut u64);
     pub fn xl_regprof(cache: *const Cache, out: *mut u64);
     pub fn xl_classify(word: u32) -> c_int;
+    pub fn xl_guest_hwcap() -> u64;
 }
 
 pub(crate) struct State {

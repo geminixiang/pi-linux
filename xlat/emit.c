@@ -192,8 +192,11 @@ static void system_reg(Gen *g) {
 bool instruction(Gen *g, Decode d) {
     uint32_t w = g->w;
     uint64_t pc = g->pc;
+    if (d.cls >= XL_AES && !(xl_host_hwcap() & xl_class_hwcap(d.cls))) d.cls = XL_ILLEGAL;
     switch (d.cls) {
-    case XL_INTEGER: case XL_FP: case XL_SIMD: remap(g, d.fields); break;
+    case XL_AES: case XL_PMULL: case XL_SHA1: case XL_SHA2: case XL_SHA512:
+        emit(g, w); break;
+    case XL_CRC32: case XL_INTEGER: case XL_FP: case XL_SIMD: remap(g, d.fields); break;
     case XL_MEM: case XL_VECMEM: case XL_STRUCT: memory_insn(g); break;
     case XL_EXCLUSIVE: case XL_ORDERED: atomic_insn(g, d.cls); break;
     case XL_BRANCH: branch(g); return true;
@@ -210,7 +213,7 @@ bool instruction(Gen *g, Decode d) {
     case XL_HINT:
         if ((w & 0xfffff0ff) == 0xd503305f) str(g, Z, C, G_MON_SIZE); // CLREX
         break;
-    case XL_SVC: case XL_BREAK: case XL_ILLEGAL: case XL_CLASS_UNKNOWN:
+    case XL_SVC: case XL_BREAK: case XL_ILLEGAL: case XL_CLASS_UNKNOWN: case XL_NCLASSES:
         imm(g, T, w);
         emit(g, 0xb9000000 | ((G_FAULT + 12) / 4) << 10 | C << 5 | T);
         imm(g, A, d.cls == XL_SVC ? pc + 4 : pc);
