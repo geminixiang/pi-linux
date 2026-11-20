@@ -230,7 +230,8 @@ impl Syscalls {
         if off % PAGE != 0 { return Err(EINVAL); }
         let flags = flags as u32;
         let prot = protection(prot)?;
-        if flags & !(MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE | MAP_SHARED | 0x800 | 0x1000 | 0x20000) != 0 { return Err(EINVAL); }
+        // Guest mappings reserve no pool frames until first access.
+        if flags & !(MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE | MAP_SHARED | MAP_NORESERVE | 0x800 | 0x1000 | 0x20000) != 0 { return Err(EINVAL); }
         let known = flags & (MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE | MAP_SHARED);
         let fixed = flags & MAP_FIXED != 0;
         if flags & (MAP_PRIVATE | MAP_SHARED) == MAP_PRIVATE && prot & crate::mm::WRITE != 0 {

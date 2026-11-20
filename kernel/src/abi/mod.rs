@@ -230,6 +230,7 @@ pub(crate) const MAP_SHARED: u32 = 0x01;
 pub(crate) const MAP_PRIVATE: u32 = 0x02;
 pub(crate) const MAP_FIXED: u32 = 0x10;
 pub(crate) const MAP_ANONYMOUS: u32 = 0x20;
+pub(crate) const MAP_NORESERVE: u32 = 0x4000;
 pub(crate) const PATH_MAX: usize = 4096;
 
 #[derive(Clone, Copy, Default)]

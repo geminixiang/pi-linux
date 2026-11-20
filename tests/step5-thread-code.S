@@ -19,7 +19,7 @@ _start:
     mov x0, #0
     mov x1, #4096
     mov x2, #7
-    mov x3, #0x22
+    mov x3, #0x4022 // MAP_PRIVATE | MAP_ANON | MAP_NORESERVE
     mov x4, #-1
     mov x5, #0
     syscall 222
