@@ -66,9 +66,11 @@ case "$mode" in
         cp "/ref/$pkg" "$pkg.part"
         mv "$pkg.part" "$pkg"
     fi
+    printf '%s  %s\n' 3fd28532ea13ce603bc2253abb152e3c4e120261a31340b82e2da2c93639b41c "$pkg" | sha256sum -c -
     env_run /sbin/apk --repositories-file /dev/null --no-network add "/$pkg" > native.tests-install
+    cp /src-tests/step7-python-ignore.txt /ref/step7-python-ignore.txt
     status=0
-    env_run /bin/sh /step7-workloads.sh tests -v --randseed 20261120 --timeout 300 \
+    env_run /bin/sh /step7-workloads.sh tests -v --ignorefile /step7-python-ignore.txt --randseed 20261120 --timeout 300 \
         test_grammar test_long test_float test_struct test_threading test_subprocess test_os \
         > native.tests.out 2> native.tests.err || status=$?
     printf '%s\n' "$status" > native.tests.status

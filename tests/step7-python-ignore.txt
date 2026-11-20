@@ -1,0 +1,8 @@
+# No terminal or PTYs (design §3).
+test.test_os.PseudoterminalTests.test_open_via_ptsname
+test.test_os.PseudoterminalTests.test_openpty
+test.test_os.PseudoterminalTests.test_posix_pty_functions
+# Linux filesystems may return EOPNOTSUPP for extended attributes.
+test.test_os.ExtendedAttributeTests.test_fds
+test.test_os.ExtendedAttributeTests.test_lpath
+test.test_os.ExtendedAttributeTests.test_simple

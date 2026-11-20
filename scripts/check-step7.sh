@@ -13,6 +13,10 @@ mkdir -p "$out"
 run=$(cd "$out" && mktemp -d "$PWD/run.XXXXXX")
 printf 'Step 7 evidence: %s\n' "$run"
 cp "$archive" "$run/alpine.tar.gz"
+if [[ -n ${STEP7_TEST_APK:-} ]]; then
+    printf '%s  %s\n' 3fd28532ea13ce603bc2253abb152e3c4e120261a31340b82e2da2c93639b41c "$STEP7_TEST_APK" | shasum -a 256 -c -
+    cp "$STEP7_TEST_APK" "$run/python3-tests-3.14.10-r1.apk"
+fi
 vm() {
     docker run --rm --pull=never --platform linux/arm64 --privileged --pid host \
         -v "$run:/out" -v "$PWD/scripts:/src:ro" -v "$PWD/tests:/src-tests:ro" \
@@ -77,7 +81,8 @@ done
 pkg=python3-tests-3.14.10-r1.apk
 build/store-embed --copy "$store" "/$pkg" "$run/$pkg"
 guest /sbin/apk --repositories-file /dev/null --no-network add "/$pkg" > "$run/guest.tests-install"
-workload tests -v --randseed 20261120 --timeout 300 \
+build/store-embed --copy "$store" /step7-python-ignore.txt tests/step7-python-ignore.txt
+workload tests -v --ignorefile /step7-python-ignore.txt --randseed 20261120 --timeout 300 \
     test_grammar test_long test_float test_struct test_threading test_subprocess test_os
 cmp "$run/native.tests.status" "$run/guest.tests.status" || rc=1
 for work in install startup python git gc clone curl tests; do

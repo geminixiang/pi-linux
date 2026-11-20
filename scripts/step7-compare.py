@@ -33,7 +33,7 @@ def check(run):
         diff = left[2] - right[2]
         for (case, outcome), count in sorted(diff.items()):
             print(f'{side}: {case} ... {outcome} ({count})')
-    return ratio <= 5 and native == guest and bool(native[0] and native[1] and native[2])
+    return ratio <= 5 and native == guest and native[0] == ["SUCCESS"] and bool(native[1] and native[2])
 
 
 if __name__ == '__main__':
