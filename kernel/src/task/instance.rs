@@ -53,7 +53,7 @@ impl Instance {
         let _worker = self.profiler.as_ref().and_then(|p| p.worker());
         let _phase = profile::scope(profile::SYSCALL + abi::EXECVE as usize);
         let path = *argv.first().ok_or(abi::EINVAL)?;
-        let mut k = self.lock();
+        let mut k = self.lock_at(|| profile::lock::Caller::Spawn);
         Self::live(&k)?;
         if !k.has_task_capacity(self.config.max_tasks) { return Err(abi::EAGAIN); }
         let id = k.next_pid;
@@ -101,7 +101,7 @@ impl Instance {
 
     pub(crate) fn close(&self) -> Result<(), i32> {
         let _worker = self.profiler.as_ref().and_then(|p| p.worker());
-        let mut k = self.lock();
+        let mut k = self.lock_at(|| profile::lock::Caller::Close);
         k.stopping = true;
         self.timer_wake.notify_one();
         k.procs.retain(|_, p| p.zombie.is_none());
@@ -201,15 +201,19 @@ impl Instance {
         }
     }
     pub(super) fn lock(&self) -> MutexGuard<'_, Kernel> {
-        let _phase = profile::scope(profile::LOCK);
+        self.lock_at(|| profile::lock::Caller::Other)
+    }
+    pub(super) fn lock_at(&self, caller: impl FnOnce() -> profile::lock::Caller) -> MutexGuard<'_, Kernel> {
         if let Some(p) = &self.profiler {
+            let caller = caller();
+            let _phase = profile::lock_scope(caller);
             match self.k.try_lock() {
                 Ok(k) => return k,
                 Err(std::sync::TryLockError::Poisoned(e)) => return self.recover(Err(e), |g| g),
                 Err(std::sync::TryLockError::WouldBlock) => {
                     let start = Instant::now();
                     let k = self.recover(self.k.lock(), |g| g);
-                    p.lock_wait(start.elapsed());
+                    p.lock_wait(caller, start.elapsed());
                     return k;
                 }
             }
@@ -232,7 +236,7 @@ impl Instance {
 impl Proc {
     pub(crate) fn wait(&self, timeout: Option<Duration>) -> Result<i32, i32> {
         let inst = &self.instance;
-        let mut k = inst.lock();
+        let mut k = inst.lock_at(|| profile::lock::Caller::Wait);
         let start = Instant::now();
         loop {
             if k.failure.is_some() { return Err(FAILED); }

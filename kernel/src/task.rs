@@ -183,7 +183,8 @@ impl Instance {
     }
 
     fn task_loop(self: &Arc<Self>, pid: u32) {
-        let mut k = self.lock();
+        use profile::lock::Caller;
+        let mut k = self.lock_at(|| Caller::WorkerStart);
         let thread = k.threads.get_mut(&pid).unwrap();
         let tgid = thread.pid;
         let mut counted = self.xlat_trace.as_ref().map(|t| t.worker(tgid));
@@ -242,7 +243,15 @@ impl Instance {
                 }
             };
             let elapsed_cpu = timer_sample.and_then(|start| crate::host::thread_cpu_ns().map(|end| end.saturating_sub(start)));
-            k = self.lock();
+            k = self.lock_at(|| match event {
+                // No other worker can change the returned register/fault
+                // fields until this worker relinquishes its run lease.
+                xl::SYSCALL => Caller::Syscall(unsafe { (*cpu).x[8] }),
+                xl::FAULT => Caller::Fault(unsafe { (*cpu).fault_access }),
+                xl::CODE_WRITABLE => Caller::CodePrepare,
+                xl::POLL => Caller::Poll,
+                _ => Caller::OtherExit,
+            });
             if let Some(trace) = &mut counted { trace.attribute(&k.spaces[space_id].mm); }
             k.threads.get_mut(&pid).unwrap().running = None;
             if let Some(ns) = elapsed_cpu { k.charge_timers(tgid, ns); }
@@ -314,7 +323,7 @@ impl Instance {
                                 k.threads.get_mut(&pid).unwrap().host_wait = Some(wake.clone());
                                 drop(k);
                                 let result = { let _phase = profile::park(); wait.wait(&wake) };
-                                k = self.lock();
+                                k = self.lock_at(|| Caller::HostWait);
                                 k.threads.get_mut(&pid).unwrap().host_wait = None;
                                 if let Err(e) = result { unsafe { (*cpu).x[0] = neg(e) as u64; } break; }
                             }

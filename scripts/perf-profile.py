@@ -81,6 +81,7 @@ def sampled(path):
                                    for line in path.open() if not line.startswith('category\t'))}
     calls = Counter()
     stops = defaultdict(dict)
+    lock_callers = defaultdict(dict)
     categories = Counter()
     for k, v in raw.items():
         group, _, label = k.partition(':')
@@ -91,11 +92,16 @@ def sampled(path):
                 categories['store_io_outside_service'] -= v
         elif group.startswith('stop_'):
             stops[label][group.removeprefix('stop_')] = v
+        elif group.startswith('lock_caller_'):
+            lock_callers[label][group.removeprefix('lock_caller_')] = v
         elif ':' not in k and not k.startswith(('mm_', 'code_bit_', 'kernel_contended_', 'wall')):
             categories['store_io_outside_service' if k == 'store_io' else k] += v
     if abs(sum(categories.values()) - raw['wall']) > 0.001:
         raise ValueError('sampled wall buckets do not add up')
+    if lock_callers and abs(sum(v['wall'] for v in lock_callers.values()) - categories['kernel_lock']) > 0.001:
+        raise ValueError('kernel-lock caller samples do not add up')
     return {'wall': raw['wall'], 'sections': categories, 'syscalls': dict(calls.most_common()),
+            'lock_callers': dict(sorted(lock_callers.items(), key=lambda pair: -pair[1]['wall'])),
             'fault_counts': {k.split(':')[1]: int(v) for k, v in raw.items() if k.startswith('fault_count:')},
             'stops': dict(sorted(stops.items(), key=lambda pair: -pair[1]['drain'])),
             'aggregates': {k: v for k, v in raw.items() if k.startswith(('mm_', 'code_bit_', 'kernel_contended_'))}}

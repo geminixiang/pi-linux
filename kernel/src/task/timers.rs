@@ -101,7 +101,7 @@ impl Instance {
     }
 
     fn timer_step(&self) -> bool {
-        let mut k = self.lock();
+        let mut k = self.lock_at(|| crate::profile::lock::Caller::Timer);
         if k.stopping { return false; }
         let now = Instant::now();
         let (mut due, fd_ready) = k.files.tick_timerfds(now);

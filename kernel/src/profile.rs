@@ -1,4 +1,5 @@
 //! Opt-in wall sampler. Each live worker publishes its innermost activity.
+pub(crate) mod lock;
 pub(crate) mod memory;
 pub(crate) mod stops;
 pub(crate) mod xlat;
@@ -13,7 +14,7 @@ pub(crate) const CODE: usize = 3;
 pub(crate) const TRANSLATE: usize = 4;
 pub(crate) const FAULT: usize = 5;
 pub(crate) const STORE: usize = 6;
-pub(crate) const LOCK: usize = 7;
+const LOCK: usize = 7;
 pub(crate) const DRAIN: usize = 8;
 const TRANSLATOR_LOCK: usize = 9;
 const DISPATCH: usize = 10;
@@ -39,12 +40,13 @@ impl Drop for Scope {
 pub(crate) fn scope(id: usize) -> Scope {
     let Some(slot) = (unsafe { SLOT.with(Cell::get).as_ref() }) else { return Scope(std::ptr::null(), 0); };
     let old = slot.phase.load(Relaxed);
+    let outer = old & PHASE_MASK;
     // Keep file-fault I/O under the fault and keep the syscall number for
     // nested StoreFs work, without double counting either in the wall total.
-    if id == STORE && (old & PHASE_MASK == STORE || (FAULT_FIRST..SYSCALL).contains(&old)) {
+    if id == STORE && (outer == STORE || (FAULT_FIRST..SYSCALL).contains(&outer)) {
         return Scope(std::ptr::null(), 0);
     }
-    slot.phase.store(if id == STORE && old >= SYSCALL { id | (old << PHASE_BITS) } else { id }, Relaxed);
+    slot.phase.store(if id == STORE && outer >= SYSCALL { id | (outer << PHASE_BITS) } else { id }, Relaxed);
     Scope(&slot.phase, old)
 }
 
@@ -56,6 +58,7 @@ pub(crate) fn fault(kind: Fault) -> Scope {
 }
 
 pub(crate) fn park() -> Scope { scope(WAIT) }
+pub(crate) fn lock_scope(caller: lock::Caller) -> Scope { scope(LOCK | (caller.id() << PHASE_BITS)) }
 
 pub(crate) extern "C" fn translation(active: i32) {
     SLOT.with(|p| {
@@ -79,6 +82,7 @@ pub(crate) struct Profiler {
 #[derive(Default)]
 struct Metrics {
     lock_wait_ns: AtomicU64,
+    lock_callers: lock::Waits,
     revocation_ns: AtomicU64,
     drain_ns: AtomicU64,
     drain_max_ns: AtomicU64,
@@ -107,8 +111,10 @@ impl Profiler {
         }
     }
 
-    pub(crate) fn lock_wait(&self, elapsed: Duration) {
-        self.metrics.lock_wait_ns.fetch_add(elapsed.as_nanos() as u64, Relaxed);
+    pub(crate) fn lock_wait(&self, caller: lock::Caller, elapsed: Duration) {
+        let ns = elapsed.as_nanos() as u64;
+        self.metrics.lock_wait_ns.fetch_add(ns, Relaxed);
+        self.metrics.lock_callers.record(caller, ns);
     }
 
     pub(crate) fn revocation(&self, cause: stops::Cause, elapsed: Duration, drain: Duration, with_runner: bool) {
@@ -135,6 +141,7 @@ impl Profiler {
         let thread = std::thread::Builder::new().name("pl-wall-sampler".into()).spawn(move || {
             let mut times = [0.0; MAX];
             let mut syscall_store = [0.0; MAX];
+            let mut lock_callers = [0.0; lock::COUNT];
             let mut phases = vec![0; registry.len()];
             let mut last = start;
             while done.load(Relaxed) == 0 {
@@ -151,8 +158,14 @@ impl Profiler {
                 else {
                     let share = seconds / active as f64;
                     for &raw in &phases[..active] {
-                        times[raw & PHASE_MASK] += share;
-                        syscall_store[raw >> PHASE_BITS] += share;
+                        let id = raw & PHASE_MASK;
+                        let label = raw >> PHASE_BITS;
+                        times[id] += share;
+                        match id {
+                            STORE => syscall_store[label] += share,
+                            LOCK => lock_callers[label] += share,
+                            _ => (),
+                        }
                     }
                 }
             }
@@ -173,6 +186,7 @@ impl Profiler {
                 let _ = writeln!(f, "code_bit_stop_max\t{:.9}", totals.code_stop_max_ns.load(Relaxed) as f64 / 1e9);
                 let _ = writeln!(f, "code_bit_drain_sum\t{:.9}", totals.code_drain_ns.load(Relaxed) as f64 / 1e9);
                 let _ = totals.causes.write(&mut f);
+                let _ = totals.lock_callers.write(&mut f, &lock_callers);
                 for (i, name) in ["anon", "file", "cow"].into_iter().enumerate() {
                     let count: u64 = registry.iter().map(|slot| slot.faults[i].load(Relaxed)).sum();
                     let _ = writeln!(f, "fault_count:{name}\t{count}");
