@@ -1,5 +1,87 @@
 # Mac performance: npm, Go, Cargo and short commands
 
+## Follow-up: code invalidation by guest page
+
+**`npm install` went from 8.07 s to 2.96 s on the Mac (22× → 8.3× the VM); `node -e` from 0.31 s to 0.24 s.** A write to a page of JIT code now retires the blocks of that page and leaves the rest of the arena published ([design and what was built](code-invalidation.md)). The store into its own code page that never completed is fixed. Both commands print what the VM prints.
+
+Quiet timing: five alternating pairs per arm, the frozen runner from before the change (`e41fdf6`) against the final one, each Mac run paired with a VM run of the same command, no profiler, no Android emulator. **Not isolated:** the unrelated `elegant_meitner` container was using 66–80% of one CPU in the VM before and after the series; it was left alone. Mac time includes open and close.
+
+| | Before, median [range] (s) | After, median [range] (s) | VM median (s) | Mac ÷ VM, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| `npm install`, whole run | 8.072 [7.859–8.173] | 2.960 [2.902–2.963] | 0.363 / 0.355 | 22.2× → 8.3× |
+| `npm install`, command phase | 8.024 | 2.893 | | |
+| `node -e`, whole run | 0.313 [0.279–0.361] | 0.238 [0.214–0.265] | 0.031 / 0.024 | 10.3× → 10.1× |
+| `node -e`, command phase | 0.246 | 0.211 | | |
+
+- The two VM medians are the pairs of each arm. At 25–30 ms the VM's own spread (0.023–0.045 s) is as large as the difference, so the `node -e` ratio says little; its command phase lost 35 ms.
+- The open phase of `node -e` varied between 14 and 151 ms in both arms in a separate check. The change does not touch it.
+
+One profiled run and one counted run per column, the same day and store clone. "Before" is the commit that only adds the cause of each flush (`7828883`); it flushes exactly as `e41fdf6` does for these two commands.
+
+| | `npm install` before | `npm install` after | `node -e` before | `node -e` after |
+| --- | ---: | ---: | ---: | ---: |
+| Sampled wall (s) | 9.188 | 3.069 | 0.328 | 0.208 |
+| Translation (s) | 4.851 | 0.890 | 0.135 | 0.101 |
+| Translator mutex (s) | 1.971 | 0.302 | 0.010 | 0.004 |
+| Generated code + entry/exit (s) | 1.665 | 1.368 | 0.078 | 0.074 |
+| Lease drain, sampled (s) | 0.013 | 0.014 | 0.001 | — |
+| Whole-arena flushes | 226 | 9 | 2 | 0 |
+| … caused by a write to CODE | 226 | 0 | 2 | 0 |
+| … by a full arena | 0 | 9 | 0 | 0 |
+| … by the bound on retired code | n/a | 0 | n/a | 0 |
+| … shared after fork, or unmap/remap/protect | 0 | 0 | 0 | 0 |
+| Invalidations by page | n/a | 253 | n/a | 3 |
+| Pages / blocks / bytes retired | n/a | 253 / 5,971 / 2,306,696 | n/a | 5 / 219 / 91,416 |
+| Published blocks | 5,130,543 | 870,365 | 105,377 | 77,456 |
+| Same-process byte-identical file repeats | 4,564,653 (89.0%) | 565,766 (65.0%) | 27,835 (26.4%) | 0 |
+| Block-table misses / lookups | 5.14M / 6.06M | 0.88M / 2.00M | 107k / 179k | 80k / 199k |
+| Direct fallback exits | 4.02M | 0.65M | 74.9k | 52.6k |
+| Indirect misses / full exits | 8.79M / 1.97M | 8.78M / 1.28M | 332k / 89.8k | 331k / 132k |
+| Peak code, largest process (MiB) | 21.6 | 32.0 | 18.6 | 21.9 |
+| Peak arena metadata, same process (MiB) | 13.1 | 20.1 | 10.4 | 15.6 |
+
+- All invalidations in `npm install` came from write faults on CODE pages. In `node -e` two calls came from write faults (2 pages, 140 blocks) and one from `madvise` (3 pages, 79 blocks). `munmap` never named a page that held code in either run.
+- The largest process is `/usr/bin/node` in both. In `npm install` it now fills its 32 MiB reservation, as decision U3 expected. Metadata is block records (112 bytes each, 96 before), table generations, links and the page map. It is host memory outside the guest pool.
+- `node -e` takes more full indirect exits than before (132k against 90k) with the same number of misses. The assembly probe looks at one table slot, and a table that is never emptied is fuller. That is about 4 ms at 100 ns each (estimate); not changed.
+- Stops did not move: 9,115 against 9,092 in `npm install`. The gain is all in translation and in waiting for the translator.
+
+**The second half of the gate is not met.** The design asked for same-process file repeats below 10% of published blocks in `npm install`. They fell from 4.56M to 0.57M, but so did everything else, and they are still 65% of what is published. Every one of them follows a flush of a full arena: the run translates 234,801 distinct file offsets (about 69 MB of host code) and its JIT code into a 32 MiB arena, and each of the nine times the arena fills, the code still in use is emitted again. The design expected three or four such flushes and a few percent.
+
+A check that is **not in the repository**: the same build with the reservation raised from 32 to 128 MiB (two constants).
+
+| `npm install` | 32 MiB (built) | 128 MiB (experiment) |
+| --- | ---: | ---: |
+| Whole-arena flushes | 9 | 0 |
+| Published blocks / same-process file repeats | 870,365 / 565,766 (65.0%) | 270,748 / 888 (0.3%) |
+| Sampled translation (s) | 0.890 | 0.287 |
+| Command phase, three alternating Mac runs (s) | 2.862–2.923 | 2.174–2.232 |
+| Peak code / metadata, `node` process (MiB) | 32.0 / 20.1 | 78.5 / 47.6 |
+
+So the remaining repeats are the price of the 32 MiB limit: about 0.7 s of this run against about 74 MiB more host memory in one process. Decision U3 left the limit as it is until the S24 is measured; this is the number for that decision. 128 MiB is also the reach of a direct branch, so it is the largest arena the translator can have without other changes.
+
+Nothing reached the bound on retired code (`max(live, 1 MiB)`): hole reuse stays unbuilt (decision U2).
+
+**Parity.** `node -e`, the V8 optimize/deoptimize script, `npm install` and `npm test` exit 0 on both sides with the same output after durations are masked. After `npm install` the 17 installed files hash the same, there are no symbolic links on either side, and `package-lock.json` is identical. With `--trace-opt --trace-deopt` both sides compile `sum` with TurboFan twice with one eager `wrong map` deopt between; the concurrent Maglev job finishes on the VM and is aborted for the higher tier on the Mac, before this change as well. One pair each of `cargo build`, and of `go build` and `go test` at 889 MiB, also exited 0 on both sides with the same output.
+
+**Builds that fork a lot did not change.** Mac only, alternating runners, whole run in seconds:
+
+| | Before | After |
+| --- | --- | --- |
+| `cargo build` + run, three runs | 2.233, 2.224, 2.170 | 2.336, 2.200, 1.546 |
+| cold `go build` + run at 889 MiB, two runs | 35.217, 34.929 | 34.724, 34.694 |
+
+**Regression gates on the final build,** each as its own results page describes it:
+
+| Gate | Result |
+| --- | --- |
+| BusyBox test suite against the VM ([step 4](step4-results.md)) | The same 13 unique failures on both sides. Guest 138.79 s, native 32.65 s (4.25×; one run, not a quiet ratio). |
+| Scoped libc-test ([step 5](step5-results.md#libc-test-comparison)) | 266 cases, 12 failures natively and 12 on pi-linux, the same ones. |
+| Ten-minute eight-thread stress with the pool audit | Exit 0 after 600 s: 4,379,019,008 checked increments, 17,105,543 map/unmap rounds, 534,553 fork/wait pairs; only the instance root frame remained. |
+
+**Tests.** `make check` passes at every commit: 66 Rust tests, the translator tests of [`tests/xlat-inval.c`](../tests/xlat-inval.c) plain and under ThreadSanitizer, the step 5 patch stress and publication pauses unchanged, and [`tests/code-pages.c`](../tests/code-pages.c), which also passes on the Alpine VM. Nothing ran on Android: the cross-build is part of `make check`, the S24 was offline.
+
+Evidence: `build/perf/code-invalidation/` (`quiet1/`, `c0-*` and `c4-*` profiles, counts and summaries, `a128-*` for the experiment, `c4-parity/`, `v8-trace.*`, `builds-quiet/`, `gates.log` with `busybox.log`, `libc.log` and `stress-600.log`). `scripts/step7-memory.py` prints the flush causes, the invalidation totals and the per-process peaks from a `PL_MEMORY_PROFILE` trace.
+
 ## Follow-up: clock reads from the guest vDSO
 
 The Mac loader supplies `AT_SYSINFO_EHDR` on spawn and exec. The relocation-free arm64 `linux-vdso.so.1` exports `__kernel_clock_gettime`, `__kernel_gettimeofday` and `__kernel_clock_getres` at `LINUX_2.6.39`; the existing signal trampoline is unchanged. [Linux docs and gVisor references](references.md#guest-clock-vdso).

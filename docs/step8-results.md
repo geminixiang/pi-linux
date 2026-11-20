@@ -227,7 +227,7 @@ For this probe, “works slowly” means a passing check taking more than 1 s **
 | --- | --- | --- |
 | Works | Alpine Node `-e` and V8 JIT; `apk add go`; VM-built Go HTTP and SIGURG tests; `apk add rust cargo`, `cargo new`; static `gh`, musl `rg`/`uv`, static `jq`; in-guest download/hash/execute of `jq` | No compatibility changes for these samples. This says nothing about untested CLI subcommands. |
 | Works slowly | `apk add nodejs npm` (2.18 s); staged `npm test` (4.715 s); Rust build/test (1.553/2.188 s) and cold crate build (4.62 s) | `npm test` and `cargo test` use the [post-copy-out quiet medians](step8-copyout-store.md#quiet-timing); `cargo build` is from the current rerun. The cold crate result was not rerun. |
-| Works slowly | `npm install` (8.621 s); `go build` and `go test` at 889 MiB (39.734/48.270 s) | See the [latest timings and the VM overlap](#writable-tmpfs-and-node-rerun). |
+| Works slowly | `npm install` (8.621 s; 2.960 s since [code is invalidated by guest page](perf-results.md#follow-up-code-invalidation-by-guest-page)); `go build` and `go test` at 889 MiB (39.734/48.270 s) | See the [latest timings and the VM overlap](#writable-tmpfs-and-node-rerun). |
 | Fails at the 312 MiB cap | `go build`, `go test` | Compiler workers hit the pool limit. Both pass at 889 MiB; no default pool or eviction change was made. |
 | Works after follow-up | Cold `go mod download` | INET watches now use the existing bounded host-readiness retry. Three cold downloads on each side matched. |
 | Fails on both sides | GNU `uv`, official Node tarball (bare and with `gcompat`) | Use musl uv and Alpine Node. No glibc root in v1. |

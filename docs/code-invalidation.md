@@ -1,6 +1,12 @@
 # Code invalidation by guest page
 
-Written 2026-11-21 for the npm proposal in [perf-results.md](perf-results.md) ("Baseline proposals"). It is a design; it changes no code. It answers the six points of the brief in order (§1–§6), then describes a smaller variant (§7), what was rejected and what I do not know. Two things found while reading are in U4 and §4. It was revised the same day for the user's answers (below); the sections are kept as written, and the table says which parts they replace. The code was read at `209011e`, and `xlat/` again at `d02f736`, which added the table probe on an indirect miss. Statements marked *measured* come from this repository's results; *measured today* is explained in the last section; everything else about cost is an estimate and says so.
+## Open after the build: the 32 MiB reservation
+
+Invalidation by page is built and `npm install` went from 8.07 s to 2.96 s on the Mac. One half of the gate of §6 is not met: same-process file repeats are 65% of the blocks `npm install` publishes, not below 10%. All of them follow the nine flushes of a full arena; with a 128 MiB reservation (an experiment, not in the repository) there is no flush, 0.3% repeats, and the command takes 2.2 s instead of 2.9 s, with 78.5 MiB of code and 47.6 MiB of metadata in the `node` process instead of 32.0 and 20.1. Decision U3 said the limit does not change now.
+
+**Question:** raise the per-arena reservation now (128 MiB is the reach of a direct branch, so the largest without other changes), or keep 32 MiB until the S24 numbers exist? Details in [Built](#built-2026-11-21) and [perf-results.md](perf-results.md#follow-up-code-invalidation-by-guest-page).
+
+Written 2026-11-21 for the npm proposal in [perf-results.md](perf-results.md) ("Baseline proposals"). It was written as a design that changes no code; it has since been built, and [Built](#built-2026-11-21) says where the code differs from the text. It answers the six points of the brief in order (§1–§6), then describes a smaller variant (§7), what was rejected and what I do not know. Two things found while reading are in U4 and §4. It was revised the same day for the user's answers (below); the sections are kept as written, and the table says which parts they replace. The code was read at `209011e`, and `xlat/` again at `d02f736`, which added the table probe on an indirect miss. Statements marked *measured* come from this repository's results; *measured today* is explained in the last section; everything else about cost is an estimate and says so.
 
 ## Decisions by the user (2026-11-21)
 
@@ -16,6 +22,38 @@ The first version of this document asked four questions. The answers are recorde
 | — | `code_shared` stays set in a parent after its fork child is gone (§4), so a process that ever forked would never invalidate by page. | Fixed first. | Commit 0 of §6, before anything else. |
 
 **Order that follows:** 0 (flush causes counted; `code_shared` cleared after a flush in place), 2 (page lists, `xl_cache_invalidate` with the entry stub and forwarding, the bound, the audit; not yet called), 3 (the kernel passes ranges; the gate and the reruns), 4 (the self-page store). Commits 0 and 4 do not depend on the others.
+
+## Built (2026-11-21)
+
+Commits 0, 2, 3 and 4 of §6 are in, each with `make check` passing. Commit 1 belongs to variant A and commit 5 (hole reuse) is not built: no run reached the bound of U2.
+
+| Commit | What it is | Where |
+| --- | --- | --- |
+| 0 | A flush in place of an arena the space alone owns clears `code_shared`. Each whole flush is recorded with its cause. | [`mm/mod.rs`](../kernel/src/mm/mod.rs) `retire_code`, [`task/space.rs`](../kernel/src/task/space.rs) |
+| 2 | The page map, `xl_cache_invalidate`, the entry stub and forwarding, dead links (U1a), retired bytes and the bound, the audit. | [`xlat/page.c`](../xlat/page.c), `translate` in [`xlat/cache.c`](../xlat/cache.c), [`tests/xlat-inval.c`](../tests/xlat-inval.c) |
+| 3 | `Change.code` is nothing, up to four page ranges, or everything; `Space::flush` passes ranges to the translator in a sole space. | [`mm/change.rs`](../kernel/src/mm/change.rs), [`task/space.rs`](../kernel/src/task/space.rs), [`tests/code-pages.c`](../tests/code-pages.c) |
+| 4 | U4: `xl_cpu_step`. | `translate_step` in [`xlat/cache.c`](../xlat/cache.c), `translator_exit` in [`task/process.rs`](../kernel/src/task/process.rs) |
+
+**Where the code differs from the text below.**
+
+- **U4 is a flag, not a call.** The design named `xl_run_step`, called by the kernel after it enabled the write. The kernel decides under its lock, and guest code runs under the task's lease, outside the lock. So the kernel sets a flag on the task's CPU (`xl_cpu_step`), and the task's next entry into `xl_run` translates and enters that one instruction. A step that cannot start (full arena) stays pending; a step whose instruction faults is used up, and the kernel asks again if the conditions still hold.
+- **More than four separate ranges in one change become "everything".** No system call produces more than three (`mremap`: the destination, the moved pages, the source). A copy that runs across pages is one range.
+- **A range is the range of the call, not the pages that had CODE.** `munmap`, `MADV_DONTNEED` and `mprotect` name their whole range when any entry in it had CODE. Every block in that range is from a page that lost its entry or its `PROT_EXEC`, so nothing valid is retired; the translator walks its page map instead of the range when the range is larger than the map.
+- **The block record is 112 bytes,** not 104: U1a's two indices and the head of the list of old first words (§1's table is corrected).
+- **Forwarding is linear in the retirements of one pc.** Each publication patches every old first word of its pc and synchronises each. In `npm install` that was 5,571 patches in 4,631 republications, the longest list 5; in `node -e` 62 and 1 (*measured*, one run with a counter that is not in the repository). The fixture that rewrites one entry 2,000 times pays for it: 0.38 s against 0.09 s with whole flushes. If a guest ever does that for long, one forwarding slot per pc (old first words branch to the slot, publication patches only the slot) makes it constant and costs stale references a second branch. Not built.
+
+**What was measured** is in [perf-results.md](perf-results.md#follow-up-code-invalidation-by-guest-page). In short, on the Mac:
+
+- `npm install`: 8.07 → 2.96 s (quiet medians; 22× → 8.3× the VM). Whole flushes 226 → 9, all nine from a full arena; 253 invalidations retired 5,971 blocks and 2.31 MB. Published blocks 5.13M → 0.87M. Sampled translation 4.85 → 0.89 s, waiting for the translator 1.97 → 0.30 s. §6 expected 4.9–5.5 s.
+- `node -e`: 0.31 → 0.24 s, 35 ms of it in the command. Whole flushes 2 → 0; three invalidations retired 219 blocks and 91 KB. Published blocks 105,377 → 77,456, none of them a repeat.
+- No flush by the bound in either. Hole reuse (U2) stays unbuilt.
+
+**The gate of §6 is met in its first half and not in its second.**
+
+- The write/remap fixture passes on pi-linux and on the Alpine VM, and `make check` asserts from `PL_XLAT_PROFILE` that no block of its image is published twice (81 blocks, none again; with whole flushes 28,275 of 28,357 publications were repeats).
+- Same-process byte-identical file repeats are **65% of published blocks** in `npm install` (565,766 of 870,365), not below 10%. In absolute terms they fell from 4.56M to 0.57M. **Why:** every remaining repeat follows one of the nine flushes of a full arena. The run translates 234,801 distinct file offsets, about 69 MB of host code at 293 bytes per block, plus its JIT code, into a 32 MiB arena; each time the arena fills, the code still in use is emitted again. `node -e`, whose code fits, has no repeat at all. §6 expected three or four such flushes and "a few percent"; that estimate was wrong, because most of an arena is still in use when it fills.
+- Checked with a build that is not in the repository: with the reservation at 128 MiB the same run has no flush, 888 repeats in 270,748 published blocks (0.3%), and its command phase takes 2.2 s instead of 2.9 s. Its `node` process then holds 78.5 MiB of code and 47.6 MiB of metadata instead of 32.0 and 20.1.
+- This is U3's subject, and U3 said: no limit changes now. So the commit is kept with the gate's second half open, and the question goes back to the user: **raise the reservation (up to 128 MiB, the reach of a direct branch), or keep 32 MiB until the S24 is measured?**
 
 ## Summary
 
