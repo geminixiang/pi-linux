@@ -152,7 +152,9 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
 
 // If a later segment faults, the dispatcher must still flush invalidations
 // from earlier copies before returning the error to the guest.
-pub(super) fn copy_outputs<'a>(mm: &mut Mm, output: impl IntoIterator<Item = (u64, &'a [u8])>) -> Result<Change, IoError> {
+pub(super) fn copy_outputs<'a>(mm: &mut Mm, output: impl Iterator<Item = (u64, &'a [u8])> + Clone) -> Result<Change, IoError> {
+    // A deferred attempt must not publish even an otherwise-safe prefix.
+    for (addr, data) in output.clone() { mm.check_copy_out(addr, data.len())?; }
     let mut change = Change::default();
     for (addr, data) in output {
         match mm.copy_out(addr, data) {

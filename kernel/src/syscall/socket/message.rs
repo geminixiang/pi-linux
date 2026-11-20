@@ -11,6 +11,9 @@ pub(super) struct Received {
 
 pub(super) fn recvfrom(s: Receiver<'_>, mm: &mut Mm, [addr, len, flags, name, namelen]: [u64; 5]) -> IoResult {
     let out = AddressOut::optional(mm, name, namelen)?;
+    let name_cap = if matches!(s, Receiver::Inet(_)) { MAX_INET_ADDRESS } else { 0 };
+    out.check_copy_out(mm, name_cap)?;
+    check_receive_data(mm, &[(addr, len)])?;
     let r = receive(s, &[(addr, len)], flags as u32, out.len != 0)?;
     let actual = (r.name.len() as u32).to_le_bytes();
     let outputs = [(addr, r.data.as_slice()), (out.ptr, &r.name[..out.cap.min(r.name.len())]), (out.len, &actual)];
@@ -27,6 +30,11 @@ pub(super) fn recvmsg(s: Receiver<'_>, mm: &mut Mm, ptr: u64, flags: u32) -> IoR
     let (name, cap, count) = (word(0), word(8) as u32, word(24));
     if count > 1024 || name != 0 && cap > i32::MAX as u32 { return Err(EINVAL.into()); }
     let iov = io::iovecs(mm, word(16), count as i32)?;
+    check_receive_data(mm, &iov)?;
+    if name != 0 && matches!(s, Receiver::Inet(_)) {
+        mm.check_copy_out(name, (cap as usize).min(MAX_INET_ADDRESS))?;
+    }
+    for (offset, bytes) in [(8, 4), (40, 8), (48, 4)] { mm.check_copy_out(ptr + offset, bytes)?; }
     let r = receive(s, &iov, flags, name != 0)?;
     let namelen = (r.name.len() as u32).to_le_bytes();
     let controllen = 0u64.to_le_bytes();
@@ -37,7 +45,7 @@ pub(super) fn recvmsg(s: Receiver<'_>, mm: &mut Mm, ptr: u64, flags: u32) -> IoR
     Ok((r.reported, io::copy_outputs(mm, outputs)?))
 }
 
-fn scatter<'a>(iov: &'a [(u64, u64)], mut remaining: &'a [u8]) -> impl Iterator<Item = (u64, &'a [u8])> {
+fn scatter<'a>(iov: &'a [(u64, u64)], mut remaining: &'a [u8]) -> impl Iterator<Item = (u64, &'a [u8])> + Clone {
     iov.iter().map(move |&(addr, len)| {
         let (piece, rest) = remaining.split_at((len as usize).min(remaining.len()));
         remaining = rest;
@@ -63,9 +71,8 @@ fn receive(s: Receiver<'_>, iov: &[(u64, u64)], flags: u32, want_name: bool) -> 
         name: if want_name { from.linux()? } else { Vec::new() }, flags: output })
 }
 
-pub(in crate::syscall) fn read_socket(s: Receiver<'_>, mm: &mut Mm, iov: &[(u64, u64)]) -> IoResult {
-    let mut cap = iov_len(iov).min(SOCKET_CAP) as usize;
-    if cap == 0 { return Ok((0, Change::default())); }
+fn check_receive_data(mm: &Mm, iov: &[(u64, u64)]) -> Result<(), i32> {
+    let mut cap = SOCKET_CAP as usize;
     // recv consumes data, so check the bounded span before calling it. Other
     // read sources either defer consumption or retain bytes across a retry.
     for &(addr, len) in iov {
@@ -74,6 +81,12 @@ pub(in crate::syscall) fn read_socket(s: Receiver<'_>, mm: &mut Mm, iov: &[(u64,
         cap -= n;
         if cap == 0 { break; }
     }
+    Ok(())
+}
+
+pub(in crate::syscall) fn read_socket(s: Receiver<'_>, mm: &mut Mm, iov: &[(u64, u64)]) -> IoResult {
+    if iov_len(iov) == 0 { return Ok((0, Change::default())); }
+    check_receive_data(mm, iov)?;
     let r = receive(s, iov, 0, false)?;
     Ok((r.reported, io::copy_outputs(mm, scatter(iov, &r.data))?))
 }

@@ -51,6 +51,13 @@ impl Syscalls {
             _ => return Err(EINVAL.into()),
         };
         if data.is_empty() { return Ok((0, Change::default())); }
+        // A successful transfer may already have published bytes. Check any
+        // explicit offset writebacks before committing to the destination.
+        for end in [input, output] {
+            if let File { ptr, .. } = end {
+                if ptr != 0 { mm.check_copy_out(ptr, 8)?; }
+            }
+        }
         let n = match output {
             File { at, .. } => {
                 let Fd::File(file) = files.kind_mut(dst) else { unreachable!() };

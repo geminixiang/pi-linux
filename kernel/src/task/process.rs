@@ -15,15 +15,17 @@ fn result(r: Result<Change, i32>) -> Call {
     match r { Ok(change) => Call::Io(Outcome::Return(0, change)), Err(e) => ret(neg(e)) }
 }
 
-// Retry only audited handlers. They copy before committing, or preserve any
-// bytes already read from a host descriptor for the retry. Transfers, accept
-// and receives with ancillary/address outputs still use the stopped path.
+// Retry only audited handlers: validate all outputs before committing any
+// guest bytes or consuming an irreversible result. Inherited host stdio
+// preserves bytes already read for the retry.
 pub(super) fn retryable_copy_out(nr: u64) -> bool {
     matches!(nr, WAIT4 | EPOLL_PWAIT | EPOLL_PWAIT2 | SYS_READ | READV | PREAD64
         | CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | RT_SIGACTION | RT_SIGPROCMASK | SIGALTSTACK
         | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT | STATFS | FSTATFS | UNAME | SYSINFO
         | GETGROUPS | GETRANDOM | PIPE2 | SOCKETPAIR | SCHED_GETPARAM | SCHED_GETAFFINITY
-        | PRLIMIT64 | GETRLIMIT | GETITIMER | SETITIMER | TIMERFD_GETTIME | TIMERFD_SETTIME)
+        | PRLIMIT64 | GETRLIMIT | GETITIMER | SETITIMER | TIMERFD_GETTIME | TIMERFD_SETTIME
+        | PPOLL | PSELECT6 | GETRESUID | GETRESGID | FCNTL | PRCTL | SENDFILE | SPLICE | COPY_FILE_RANGE
+        | ACCEPT | ACCEPT4 | GETSOCKNAME | GETPEERNAME | RECVFROM | GETSOCKOPT | RECVMSG)
 }
 
 pub(super) fn may_change_mm(mm: &Mm, nr: u64, args: [u64; 6]) -> bool {
@@ -36,10 +38,7 @@ pub(super) fn may_change_mm(mm: &Mm, nr: u64, args: [u64; 6]) -> bool {
         MMAP => !mm.mmap_preserves_access(args[0], args[1], args[2] as u8, args[3] as u32 & MAP_FIXED != 0),
         MPROTECT => !mm.mprotect_preserves_access(args[0], args[1], args[2] as u8),
         BRK => !mm.brk_preserves_access(args[0]),
-        MUNMAP | MADVISE | MREMAP | EXECVE | PPOLL | PSELECT6 | SENDFILE | SPLICE | COPY_FILE_RANGE
-        | GETRESUID | GETRESGID | ACCEPT | ACCEPT4 | GETSOCKNAME | GETPEERNAME | RECVFROM | GETSOCKOPT | RECVMSG => true,
-        FCNTL => args[1] as u32 == F_GETLK,
-        PRCTL => args[0] == control::PR_GET_NAME,
+        MUNMAP | MADVISE | MREMAP | EXECVE => true,
         MEMBARRIER => control::is_barrier(args),
         _ => false,
     }

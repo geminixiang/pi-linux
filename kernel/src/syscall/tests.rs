@@ -68,6 +68,23 @@ fn pipe_fixture() -> (Syscalls, Files, Vfs, Mm, u64) {
     (sys, Files::default(), fs, mm, base)
 }
 
+#[cfg(feature = "xlat")]
+#[test]
+fn deferred_multi_output_leaves_the_first_destination_untouched() {
+    let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();
+    mm.copy_out(a, &[0xff; 4]).unwrap();
+    mm.set_try_copy_out(true);
+    let args = [a, a + PAGE, a + 8, 0, 0, 0];
+    assert_eq!(ret(sys.call(&mut files, &mut mm, &mut fs, GETRESUID, args)), -i64::from(crate::mm::RETRY_COPY_OUT));
+    let mut first = [0; 4];
+    mm.copy_in(a, &mut first).unwrap();
+    assert_eq!(first, [0xff; 4]);
+    mm.set_try_copy_out(false);
+    assert_eq!(ret(sys.call(&mut files, &mut mm, &mut fs, GETRESUID, args)), 0);
+    mm.copy_in(a, &mut first).unwrap();
+    assert_eq!(first, [0; 4]);
+}
+
 #[test]
 fn epoll_rechecks_an_idle_inet_watch_without_a_guest_notification() {
     let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();

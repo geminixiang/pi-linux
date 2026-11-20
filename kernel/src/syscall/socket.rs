@@ -90,6 +90,7 @@ impl Syscalls {
                 if flags & !FLAGS != 0 { return Err(EINVAL.into()); }
                 let [slot] = self.slots()?;
                 let output = AddressOut::optional(mm, b, c)?;
+                output.check_copy_out(mm, MAX_INET_ADDRESS)?;
                 let (host, addr) = s.io(s.host.accept(), false, 0)?;
                 let change = output.write(mm, &addr.linux()?)?;
                 self.set(slot, files.new_open(Fd::Inet(Inet::new(host, flags, false)), flags & O_CLOEXEC != 0));
@@ -106,6 +107,7 @@ impl Syscalls {
             }
             GETSOCKOPT => {
                 let out = AddressOut::new(mm, d, e)?;
+                out.check_copy_out(mm, 4)?; // SO_ERROR is cleared on read
                 let v = s.host.get_option(b as i32, c as i32)?;
                 return Ok((0, out.write(mm, &v.to_le_bytes())?));
             }
@@ -132,6 +134,8 @@ fn read_u32(mm: &mut Mm, ptr: u64) -> Result<u32, i32> {
     Ok(u32::from_le_bytes(b))
 }
 
+const MAX_INET_ADDRESS: usize = 28; // sockaddr_in6
+
 struct AddressOut { ptr: u64, len: u64, cap: usize }
 
 impl AddressOut {
@@ -145,9 +149,15 @@ impl AddressOut {
         Ok(Self { ptr, len, cap: cap as usize })
     }
 
+    fn check_copy_out(&self, mm: &Mm, bytes: usize) -> Result<(), i32> {
+        if self.len == 0 { return Ok(()); }
+        mm.check_copy_out(self.ptr, self.cap.min(bytes))?;
+        mm.check_copy_out(self.len, 4)
+    }
+
     fn write(&self, mm: &mut Mm, data: &[u8]) -> Result<Change, IoError> {
         if self.len == 0 { return Ok(Change::default()); }
-        io::copy_outputs(mm, [(self.ptr, &data[..self.cap.min(data.len())]), (self.len, &(data.len() as u32).to_le_bytes()[..])])
+        io::copy_outputs(mm, [(self.ptr, &data[..self.cap.min(data.len())]), (self.len, &(data.len() as u32).to_le_bytes()[..])].into_iter())
     }
 }
 

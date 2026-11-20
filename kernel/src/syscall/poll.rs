@@ -94,7 +94,7 @@ fn finish_poll<'a>(mm: &mut Mm, ready: u64, limit: u64, deadline: Option<Instant
     }
     let mut buffers: Vec<(u64, &[u8])> = outputs.into_iter().collect();
     if limit != 0 { buffers.push((limit, &time)); }
-    Ok((ready, io::copy_outputs(mm, buffers)?))
+    Ok((ready, io::copy_outputs(mm, buffers.iter().copied())?))
 }
 
 #[cfg(feature = "xlat")]

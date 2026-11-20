@@ -21,7 +21,7 @@ impl Credentials {
             }
             GETRESUID | GETRESGID => {
                 let ids = if nr == GETRESUID { self.uid } else { self.gid }.map(u32::to_le_bytes);
-                let change = io::copy_outputs(mm, [(a, ids[0].as_slice()), (b, &ids[1]), (c, &ids[2])])?;
+                let change = io::copy_outputs(mm, [(a, ids[0].as_slice()), (b, &ids[1]), (c, &ids[2])].into_iter())?;
                 return Ok((0, change));
             }
             GETGROUPS => {
