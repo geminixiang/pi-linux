@@ -2,7 +2,7 @@
 
 **v1 includes read-only file-backed `MAP_SHARED`, but it needs a coherent StoreFs page cache.** Descriptor I/O and faults do not use the same frames today. No shared file mappings were added in this follow-up. `npm install` and guest Go builds still fail; the [follow-up](#follow-up) records why and what it would take.
 
-**v1 stays on Alpine packages and musl/static releases.** No glibc root for now ([decisions](decisions.md)). The follow-up fixed the separate Go TLS timeout: cold downloads now pass. The original measurements below remain as a baseline.
+**v1 stays on Alpine packages and musl/static releases.** No glibc root for now ([decisions](decisions.md)). The follow-up fixed the separate Go TLS timeout: cold downloads now pass. The original measurements below remain as a baseline. The [copy-out and StoreFs follow-up](step8-copyout-store.md) removes avoidable syscall stops and the clean-reopen object scan without adding shared mappings.
 
 ## Reference and inputs
 
