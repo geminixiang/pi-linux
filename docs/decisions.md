@@ -9,3 +9,4 @@
 | 2026-11-20 | Default `ram_bytes = clamp(MemTotal / 8, 256 MiB, 1 GiB)`. | [hosting-recommendation.md](hosting-recommendation.md) §3 |
 | 2026-11-20 | The 60-minute screen-off check of `:linux` (hosting-recommendation §4 row 1) waits until the user is home with the S24 on Wi-Fi. | — |
 | 2026-11-20 | Store crash recovery follows ext4 data=ordered: metadata (names, sizes, links, modes, owners) replays exactly; file contents are written in place and may be torn by a kill mid-write; fsync makes data durable before its records; tmp-write + fsync + rename is exact. | step4-results.md, design.md §4 |
+| 2026-11-20 | Step 4 closes at 5.57x native on the Mac BusyBox suite (budget 5x). Sharing one TLB check across accesses is not pulled forward; it becomes its own performance step after step 7, designed first, measured on the S24. | step4-results.md |
