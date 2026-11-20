@@ -5,6 +5,11 @@ use crate::mm::{Change, Mm, PAGE};
 use std::sync::Arc;
 
 mod files;
+mod event;
+mod timerfd;
+mod epoll;
+#[cfg(feature = "xlat")]
+pub(crate) use timerfd::Timer;
 mod io;
 mod locks;
 mod pipe;
@@ -106,6 +111,9 @@ impl Syscalls {
             MADVISE => mm.madvise(args[0], args[1], args[2] as u32).map(|ch| (0, ch)),
             PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
             SYS_READ | SYS_WRITE | READV | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
+            EVENTFD2 => self.eventfd(files, args[0] as u32, args[1] as u32),
+            TIMERFD_CREATE | TIMERFD_GETTIME | TIMERFD_SETTIME => self.timerfd(files, mm, nr, args),
+            EPOLL_CREATE1 | EPOLL_CTL | EPOLL_PWAIT | EPOLL_PWAIT2 => return self.epoll(files, mm, nr, args).into(),
             FLOCK => return self.flock(files, args[0], args[1] as u32).into(),
             MEMFD_CREATE => self.memfd(files, mm, fs, args[0], args[1]),
             PPOLL => return self.ppoll(files, mm, args).into(),
@@ -234,6 +242,10 @@ pub(crate) fn name(nr: u64) -> &'static str {
         MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", UNAME => "uname",
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
         GETTIMEOFDAY => "gettimeofday",
+        GETITIMER => "getitimer", SETITIMER => "setitimer",
+        EVENTFD2 => "eventfd2", EPOLL_CREATE1 => "epoll_create1", EPOLL_CTL => "epoll_ctl",
+        EPOLL_PWAIT => "epoll_pwait", EPOLL_PWAIT2 => "epoll_pwait2",
+        TIMERFD_CREATE => "timerfd_create", TIMERFD_SETTIME => "timerfd_settime", TIMERFD_GETTIME => "timerfd_gettime",
         PRCTL => "prctl", SCHED_GETAFFINITY => "sched_getaffinity", MEMBARRIER => "membarrier",
         CLONE => "clone", WAIT4 => "wait4", GETPID => "getpid", GETPPID => "getppid",
         KILL => "kill", SETSID => "setsid", GETSID => "getsid", SETPGID => "setpgid", GETPGID => "getpgid",

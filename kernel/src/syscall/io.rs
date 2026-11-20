@@ -54,6 +54,7 @@ impl Syscalls {
         let iov = if nr == WRITEV { iovecs(mm, addr, count as i32)? } else { vec![(addr, count)] };
         let len = iov.iter().fold(0, |acc: u64, (_, n)| acc.saturating_add(*n)).min(WRITE_CAP as u64) as usize;
         match files.kind_mut(desc) {
+            Fd::Event(e) => e.write(mm, &iov, len),
             Fd::File(f) => {
                 let mut data = write_buffers(mm, &iov, len)?;
                 let data = if data.len() == 1 { data.pop().unwrap() } else { data.concat() };
@@ -96,6 +97,8 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
         return result;
     }
     match files.kind_mut(d) {
+        Fd::Event(e) => e.read(mm, addr, count),
+        Fd::Timer(t) => t.read(mm, addr, count),
         Fd::File(f) => {
             // Zero/full are not bounded by pipe availability or an object read.
             // Keep the copy bounded, but let a normal multi-page dd block fill.

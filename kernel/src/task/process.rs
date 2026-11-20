@@ -25,7 +25,7 @@ pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
         | STATFS | FSTATFS | CLOCK_GETTIME | GETTIMEOFDAY | UNAME => true,
         FCNTL => args[1] as u32 == F_GETLK,
         PRCTL => args[0] == control::PR_GET_NAME,
-        SCHED_GETAFFINITY => true,
+        SCHED_GETAFFINITY | EPOLL_PWAIT | EPOLL_PWAIT2 | TIMERFD_GETTIME | TIMERFD_SETTIME | GETITIMER | SETITIMER => true,
         MEMBARRIER => control::is_barrier(args),
         _ => false,
     }
@@ -42,6 +42,11 @@ impl Instance {
                 Ok((n, change)) => Call::Io(Outcome::Return(n, change)), Err(e) => ret(neg(e)),
             },
             MEMBARRIER => ret(Self::membarrier(k, task.image.mm, a)),
+            GETITIMER | SETITIMER => {
+                let r = k.procs.get_mut(&tgid).unwrap().timers.call(&mut k.spaces[task.image.mm].mm, nr, a);
+                if nr == SETITIMER && r.is_ok() { self.timer_wake.notify_one(); }
+                result(r)
+            }
             EXIT => Call::ThreadExit(a[0] as u8),
             GETPPID => ret(i64::from(k.procs[&tgid].ppid)),
             GETPGID | GETSID | SETPGID | SETSID | KILL => {
@@ -104,6 +109,13 @@ impl Instance {
                 io.deadline = task.deadline.take();
                 let r = io.call(&mut k.files, &mut k.spaces[task.image.mm].mm, &mut k.fs, nr, a);
                 task.deadline = io.deadline.take();
+                if matches!(r, Outcome::Return(v, _) if v >= 0) {
+                    if nr == TIMERFD_SETTIME { self.timer_wake.notify_one(); }
+                    if matches!(nr, SYS_READ | SYS_WRITE | READV | WRITEV | CLOSE | DUP3 | EPOLL_CTL | TIMERFD_SETTIME | FCNTL) && k.files.has_pollers() {
+                        let _ = k.files.refresh_epoll();
+                        self.wake.notify_all();
+                    }
+                }
                 k.fs.set_pid(0);
                 Call::Io(r)
             }

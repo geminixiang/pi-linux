@@ -35,12 +35,14 @@ impl Instance {
         let pool = crate::mm::Mm::new(config.ram_bytes)?;
         if system { fs.attach_system(&pool, config.ram_bytes)?; }
         let profiler = profile::Profiler::start(config.max_tasks as usize);
-        Ok(Arc::new(Self {
+        let inst = Arc::new(Self {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
                 next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
                 revocations: 0, revocation_elapsed: Duration::ZERO, futexes: futex::Futexes::default() }),
-            wake: Condvar::new(), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, log_fd: Mutex::new(log_fd),
-        }))
+            wake: Condvar::new(), timer_wake: Condvar::new(), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, log_fd: Mutex::new(log_fd),
+        });
+        inst.init_timer_worker()?;
+        Ok(inst)
     }
 
     pub(crate) fn spawn(self: &Arc<Self>, argv: &[&[u8]], env: &[&[u8]], cwd: Option<&[u8]>, fds: [i32; 3], strict: bool, measure_cpu: bool) -> Result<Proc, i32> {
@@ -96,6 +98,7 @@ impl Instance {
         let _worker = self.profiler.as_ref().and_then(|p| p.worker());
         let mut k = self.lock();
         k.stopping = true;
+        self.timer_wake.notify_one();
         k.procs.retain(|_, p| p.zombie.is_none());
         k.reap_proc_view();
         self.kick_all(&k);
@@ -119,6 +122,7 @@ impl Instance {
     pub(super) fn fail_locked(&self, k: &mut Kernel, message: String) {
         k.failure.get_or_insert(message);
         k.stopping = true;
+        self.timer_wake.notify_one();
         k.caches.clear_idle();
         k.procs.retain(|_, p| p.zombie.is_none());
         k.reap_proc_view();
@@ -156,7 +160,7 @@ impl Instance {
         if k.failure.is_some() || k.stopping { Err(FAILED) } else { Ok(()) }
     }
 
-    fn recover<'a, T>(&self, r: std::sync::LockResult<T>, guard: impl FnOnce(&mut T) -> &mut Kernel) -> T {
+    pub(super) fn recover<'a, T>(&self, r: std::sync::LockResult<T>, guard: impl FnOnce(&mut T) -> &mut Kernel) -> T {
         match r {
             Ok(v) => v,
             Err(poison) => {

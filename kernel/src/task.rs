@@ -16,6 +16,7 @@ mod space;
 mod futex;
 mod clone;
 mod control;
+mod timers;
 pub(crate) use instance::{Config, FAILED, Proc, panic_message};
 
 pub struct Report {
@@ -68,6 +69,7 @@ struct Process {
     syscalls: Syscalls,
     actions: Actions,
     pending: VecDeque<Event>,
+    timers: timers::IntervalTimers,
     tids: BTreeSet<u32>,
     vfork_parent: Option<u32>,
     zombie: Option<i32>,
@@ -80,7 +82,7 @@ impl Process {
         let exe = syscalls.exe.clone();
         let cmdline = task.image.cmdline.clone();
         Self { ppid, group, session, execed: false, comm, exe, cmdline, completion, syscalls,
-            actions: Actions::default(), pending: VecDeque::new(),
+            actions: Actions::default(), pending: VecDeque::new(), timers: timers::IntervalTimers::default(),
             tids: BTreeSet::from([pid]), vfork_parent: None, zombie: None, group_exit: None, leader_exit: None }
     }
 }
@@ -128,6 +130,7 @@ struct Kernel {
 pub(crate) struct Instance {
     k: Mutex<Kernel>,
     wake: Condvar,
+    timer_wake: Condvar,
     interpreter: Option<Vec<u8>>,
     trace: bool,
     regprof: bool,
@@ -206,6 +209,7 @@ impl Instance {
 
             assert!(k.spaces[space_id].leases.take(pid));
             k.threads.get_mut(&pid).unwrap().running = Some(Lease(cpu));
+            let timer_sample = k.procs[&tgid].timers.cpu_active().then(crate::host::thread_cpu_ns).flatten();
             drop(k);
             let event = {
                 let _phase = profile::scope(profile::CODE);
@@ -214,8 +218,10 @@ impl Instance {
                     else { xl::xl_run(cpu) }
                 }
             };
+            let elapsed_cpu = timer_sample.and_then(|start| crate::host::thread_cpu_ns().map(|end| end.saturating_sub(start)));
             k = self.lock();
             k.threads.get_mut(&pid).unwrap().running = None;
+            if let Some(ns) = elapsed_cpu { k.charge_timers(tgid, ns); }
             if k.spaces[space_id].leases.leave(pid) { self.wake.notify_all(); }
             k = self.await_resume(k, space_id);
             if let Some(status) = k.exit_status(tgid) { break status; }

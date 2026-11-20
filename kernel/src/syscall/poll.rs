@@ -13,15 +13,11 @@ impl Syscalls {
         for fd in buf.chunks_exact_mut(8) {
             let n = i32::from_le_bytes(fd[..4].try_into().unwrap());
             let events = u16::from_le_bytes(fd[4..6].try_into().unwrap());
-            let got = if n < 0 { 0 } else { match self.fd(n as u64).ok().map(|d| files.kind(d)) {
-                None => 32,
-                Some(Fd::File(_)) => events & 5,
-                Some(Fd::Host(s, pending)) => {
-                    host = true;
-                    if !pending.is_empty() && events & 1 != 0 { s.ready(events)? | 1 } else { s.ready(events)? }
-                }
-                Some(Fd::Pipe { id, write, .. }) => files.pipes[*id].as_ref().unwrap().poll(*write, events),
-            }};
+            let got = if n < 0 { 0 } else if let Ok(d) = self.fd(n as u64) {
+                let (got, external) = files.poll_kind(files.kind(d), events)?;
+                host |= external;
+                got
+            } else { 32 };
             if got != 0 { ready += 1; }
             fd[6..].copy_from_slice(&got.to_le_bytes());
         }
@@ -37,7 +33,7 @@ impl Syscalls {
         Err(deadline.map_or(IoError::Block, IoError::Until))
     }
 
-    fn wait_deadline(&mut self, mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<Instant, i32> {
+    pub(super) fn wait_deadline(&mut self, mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<Instant, i32> {
         if let Some(until) = self.deadline { return Ok(until); }
         let until = deadline(mm, ptr, absolute)?;
         self.deadline = Some(until);
@@ -53,6 +49,24 @@ impl Syscalls {
     }
 }
 
+impl Files {
+    pub(super) fn poll_kind(&self, fd: &Fd, events: u16) -> Result<(u16, bool), i32> {
+        let mut host = false;
+        let ready = match fd {
+            Fd::File(_) => events & 5,
+            Fd::Host(s, pending) => {
+                host = true;
+                s.ready(events)? | u16::from(!pending.is_empty() && events & 1 != 0)
+            }
+            Fd::Pipe { id, write, .. } => self.pipes[*id].as_ref().unwrap().poll(*write, events),
+            Fd::Event(e) => e.poll() & events,
+            Fd::Timer(t) => u16::from(t.timer.expirations != 0) & events,
+            Fd::Epoll(e) => u16::from(e.readable()) & events,
+        };
+        Ok((ready, host))
+    }
+}
+
 pub(crate) fn deadline(mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<Instant, i32> {
     let mut b = [0; 16];
     mm.copy_in(ptr, &mut b)?;
@@ -64,7 +78,7 @@ pub(crate) fn deadline(mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<I
     Instant::now().checked_add(after).ok_or(EINVAL)
 }
 
-fn time(clock: u64) -> Result<Duration, i32> {
+pub(super) fn time(clock: u64) -> Result<Duration, i32> {
     if matches!(clock, 0 | 5) { return SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| EIO); }
     let id = match clock {
         1 | 4 | 6 | 7 => libc::CLOCK_MONOTONIC,

@@ -13,6 +13,9 @@ pub(super) enum Fd {
     Host(Arc<Stdio>, Vec<u8>),
     File(OpenNode),
     Pipe { id: usize, write: bool, nonblock: bool },
+    Event(event::EventFd),
+    Timer(timerfd::TimerFd),
+    Epoll(epoll::Epoll),
 }
 
 struct Open {
@@ -28,12 +31,20 @@ pub(crate) struct Files {
     pub(super) pipes: Vec<Option<Pipe>>,
     pub(super) locks: locks::Locks,
     pub(super) wake_pipe_peer: bool,
+    pub(super) epoll_count: usize,
+    pub(super) timerfd_count: usize,
+    eventfd_count: usize,
 }
 
 impl Files {
+    pub(crate) fn has_pollers(&self) -> bool { self.epoll_count != 0 || self.timerfd_count != 0 || self.eventfd_count != 0 }
+
     pub(crate) fn pipe_wake(&mut self) -> bool { std::mem::take(&mut self.wake_pipe_peer) }
 
     pub(super) fn new_open(&mut self, kind: Fd, cloexec: bool) -> Descriptor {
+        self.epoll_count += usize::from(matches!(kind, Fd::Epoll(_)));
+        self.eventfd_count += usize::from(matches!(kind, Fd::Event(_)));
+        self.timerfd_count += usize::from(matches!(kind, Fd::Timer(_)));
         let open = insert(&mut self.open, Open { refs: 1, kind });
         Descriptor { open, cloexec }
     }
@@ -53,6 +64,16 @@ impl Files {
         &mut self.open[d.open].as_mut().unwrap().kind
     }
 
+    pub(super) fn open_kinds_mut(&mut self) -> impl Iterator<Item = &mut Fd> {
+        self.open.iter_mut().flatten().map(|open| &mut open.kind)
+    }
+    pub(super) fn open_len(&self) -> usize { self.open.len() }
+    pub(super) fn kind_at(&self, i: usize) -> Option<&Fd> { self.open.get(i)?.as_ref().map(|open| &open.kind) }
+    pub(super) fn take_epoll(&mut self, i: usize) -> Fd {
+        std::mem::replace(&mut self.open[i].as_mut().unwrap().kind, Fd::Epoll(epoll::Epoll::default()))
+    }
+    pub(super) fn put_epoll(&mut self, i: usize, kind: Fd) { self.open[i].as_mut().unwrap().kind = kind; }
+
     pub(super) fn retain(&mut self, d: Descriptor) {
         self.open[d.open].as_mut().unwrap().refs += 1;
     }
@@ -63,7 +84,14 @@ impl Files {
         open.refs -= 1;
         if open.refs > 0 { return; }
         self.locks.close_flock(d.open);
-        if let Fd::Pipe { id, write, .. } = self.open[d.open].take().unwrap().kind {
+        let kind = self.open[d.open].take().unwrap().kind;
+        self.epoll_count -= usize::from(matches!(kind, Fd::Epoll(_)));
+        self.eventfd_count -= usize::from(matches!(kind, Fd::Event(_)));
+        self.timerfd_count -= usize::from(matches!(kind, Fd::Timer(_)));
+        if self.epoll_count != 0 {
+            for other in self.open_kinds_mut() { if let Fd::Epoll(e) = other { e.forget(d.open); } }
+        }
+        if let Fd::Pipe { id, write, .. } = kind {
             let p = self.pipes[id].as_mut().unwrap();
             if write { p.writer = false; } else { p.reader = false; }
             if !p.reader && !p.writer { self.pipes[id] = None; }
@@ -107,6 +135,7 @@ impl Syscalls {
             Fd::File(f) => f.stat(fs),
             Fd::Pipe { id, .. } => Ok(Stat { ino: *id as u64 + 1, mode: 0o010600,
                 nlink: 1, blksize: PAGE as i32, ..Stat::default() }),
+            Fd::Event(_) | Fd::Timer(_) | Fd::Epoll(_) => Ok(Stat { mode: 0o600, ..Stat::default() }),
         }
     }
 
@@ -121,12 +150,17 @@ impl Syscalls {
                 Fd::File(f) => f.flags & !(O_CLOEXEC | O_TRUNC | O_CREAT | O_EXCL | O_NOCTTY),
                 Fd::Pipe { write, nonblock, .. } => u32::from(*write) | if *nonblock { O_NONBLOCK } else { 0 },
                 Fd::Host(s, _) => if s.can_read() && s.can_write() { 2 } else { u32::from(s.can_write()) },
+                Fd::Event(e) => 2 | if e.nonblock { O_NONBLOCK } else { 0 },
+                Fd::Timer(t) => 2 | if t.nonblock { O_NONBLOCK } else { 0 },
+                Fd::Epoll(_) => 2,
             })),
             F_SETFL => {
                 match files.kind_mut(d) {
                     Fd::File(f) => f.flags = (f.flags & !mask) | (arg as u32 & mask),
                     Fd::Pipe { nonblock, .. } => *nonblock = arg as u32 & O_NONBLOCK != 0,
-                    Fd::Host(..) => {},
+                    Fd::Event(e) => e.nonblock = arg as u32 & O_NONBLOCK != 0,
+                    Fd::Timer(t) => t.nonblock = arg as u32 & O_NONBLOCK != 0,
+                    Fd::Host(..) | Fd::Epoll(_) => {},
                 }
                 Ok(0)
             }
