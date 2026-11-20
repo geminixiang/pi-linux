@@ -33,18 +33,22 @@ fn pie_segment_maps_headers_and_zero_fills_bss() {
     mm.copy_in(MAIN_BASE + PAGE, &mut out).unwrap();
     assert_eq!(out, [0, 0]);
     assert!(mm.copy_out(image.entry, &out).is_err());
-    let (sp, auxv) = stack::build(&mut mm, &image, INTERP_BASE, b"/bin/a", &[b"a"], &[b"K=V"], [0; 4]).unwrap();
+    let (sp, auxv) = stack::build(&mut mm, &image, INTERP_BASE, b"/bin/a", &[b"a", b"b"], &[b"K=V", b"X=Y"], [0; 4]).unwrap();
     assert_eq!(sp % 16, 0);
     let mut word = [0; 8];
     mm.copy_in(sp, &mut word).unwrap();
-    assert_eq!(u64::from_le_bytes(word), 1);
+    assert_eq!(u64::from_le_bytes(word), 2);
     mm.copy_in(sp + 8, &mut word).unwrap();
-    mm.copy_in(u64::from_le_bytes(word), &mut out).unwrap();
-    assert_eq!(out, *b"a\0");
-    mm.copy_in(sp + 6 * 8, &mut word).unwrap();
-    assert_eq!(u64::from_le_bytes(word), MAIN_BASE + 64);
+    let argv0 = u64::from_le_bytes(word);
+    let mut strings = [0; 12];
+    mm.copy_in(argv0, &mut strings).unwrap();
+    assert_eq!(strings, *b"a\0b\0K=V\0X=Y\0");
+    for (slot, expected) in [(2, argv0 + 2), (3, 0), (4, argv0 + 4), (5, argv0 + 8), (6, 0), (8, MAIN_BASE + 64)] {
+        mm.copy_in(sp + slot * 8, &mut word).unwrap();
+        assert_eq!(u64::from_le_bytes(word), expected);
+    }
     let mut from_stack = vec![0; auxv.len()];
-    mm.copy_in(sp + 5 * 8, &mut from_stack).unwrap();
+    mm.copy_in(sp + 7 * 8, &mut from_stack).unwrap();
     assert_eq!(from_stack, auxv);
     assert_eq!(auxv[auxv.len() - 16..], [0; 16]);
     assert!(Elf::parse(&bytes[..119]).is_err());

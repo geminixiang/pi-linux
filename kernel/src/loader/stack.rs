@@ -32,11 +32,13 @@ pub(super) fn build(
     crate::host::pool::random_bytes(&mut random).map_err(|_| EIO)?;
     let random = put(mm, &mut sp, bottom, &random)?;
 
-    let mut words = vec![argv.len() as u64];
-    for arg in argv { words.push(string(mm, &mut sp, bottom, arg)?); }
-    words.push(0);
-    for var in env { words.push(string(mm, &mut sp, bottom, var)?); }
-    words.push(0);
+    // Linux lays out argv and env strings in ascending addresses. libuv
+    // uses the distance between the first and last string for setproctitle.
+    let mut words = vec![0; 3 + argv.len() + env.len()];
+    words[0] = argv.len() as u64;
+    let (args, vars) = words[1..].split_at_mut(argv.len() + 1);
+    for (slot, value) in vars[..env.len()].iter_mut().zip(env).rev() { *slot = string(mm, &mut sp, bottom, value)?; }
+    for (slot, value) in args[..argv.len()].iter_mut().zip(argv).rev() { *slot = string(mm, &mut sp, bottom, value)?; }
     // The translator owns the intersection of host and validated features.
     let caps = unsafe { crate::xl::xl_guest_hwcap() };
     let [uid, euid, gid, egid] = ids.map(u64::from);
