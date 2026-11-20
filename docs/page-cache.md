@@ -1,25 +1,25 @@
 # Live file pages: read-only shared file mappings that follow `write()`
 
-Written 2026-11-21 for the [step 8 follow-up decision](decisions.md). It is a design; it changes no code. It answers the eight questions asked for this follow-up in order (§1–§8), then lists what was rejected and what I do not know. Where it differs from design.md §2 "Files in memory", which planned one page cache with writable shared mappings, this document is the newer one. Statements marked *measured* come from this repository's results or from `build/step8/` on the development Mac; everything else about cost is an estimate and says so.
+Written 2026-11-21 for the [step 8 follow-up decision](decisions.md). It is a design; it changes no code. It answers the eight questions asked for this follow-up in order (§1–§8), then lists what was rejected and what I do not know. It was revised the same day for the user's four answers (below) and for the store's coming orphan model (§4). Where it differs from design.md §2 "Files in memory", which planned one page cache with writable shared mappings, this document is the newer one. Statements marked *measured* come from this repository's results or from `build/step8/` on the development Mac; everything else about cost is an estimate and says so.
 
-## Decisions that are the user's
+## Decisions by the user (2026-11-21)
 
-The design below is complete under the defaults in the third column. Each row changes scope, not the core.
+The first version of this document asked four questions. The answers are recorded in [decisions.md](decisions.md) and the rest of the document follows them.
 
-| # | Question | Default taken here | If the answer is the other one |
+| # | Question | Decision | What follows |
 | --- | --- | --- | --- |
-| U1 | After a file shrinks, should a page that a process had already touched beyond the new end raise `SIGBUS` (Linux), or keep reading as zeros? | `SIGBUS`. It needs one new mechanism: a stop of every address space in the instance (§6), used only on this path. | Drop commit 3 of §8. A touched frame beyond the end stays mapped and is zero-filled instead of removed; a page never touched still raises `SIGBUS`. A new deviation is added to design.md §9. Everything else is unchanged. |
-| U2 | The request names StoreFs. Do `/tmp`, `/dev/shm` and `memfd` files (TmpFs) get the same mappings? | Yes, as commit 5. A fresh `go build` compiles each package to `$WORK/bNNN/_pkg_.a` and `$WORK` is under `/tmp`, so the import archives the compiler maps are TmpFs files (from Go's source; the saved trace has no paths, so the first rerun must confirm it). | Without TmpFs, `npm install` is fixed and `go build` most likely is not, unless pi sets `GOTMPDIR` to a StoreFs directory. |
-| U3 | A shared read-only mapping of a HostFs file (a host directory pi attached read-only). | Allowed, served by the existing snapshot cache, as `MAP_PRIVATE` is. The guest cannot write HostFs, so there is no guest `write()` to follow; a change made on the host side is not seen by an existing mapping. | Return `ENODEV`. One line either way. Must be revisited if HostFs ever becomes writable from the guest. |
-| U4 | A process that maps and touches more shared file pages than the pool can hold is killed (`SIGKILL`, the existing out-of-memory rule), where Linux would drop clean mapped pages and read them again. | Accept for v1 and measure. The VM's `go` trace maps 375 files read-only shared, 90.5 MiB of address range in total, largest 12.4 MiB (*measured*, `build/step8/go.vm.strace`); how much of that is touched is not known. | Evicting a mapped page needs the same instance-wide stop as U1 on the allocation path, plus a search for the mappers. It is the upgrade named in §1, not part of v1. |
+| U1 | After a file shrinks, should a page that a process had already touched beyond the new end raise `SIGBUS` (Linux), or keep reading as zeros? | Zeros. Raising `SIGBUS` there needs a stop of every address space, and that is not worth building for a case none of our programs hits. | No operation of this design stops another space. Commit 3 of §8 is not built. The deviation is in the last section. **Revisit when** a goal program relies on `SIGBUS` after a concurrent shrink; the mechanism that was dropped is kept under Rejected. |
+| U2 | The request names StoreFs. Do `/tmp`, `/dev/shm` and `memfd` files (TmpFs) get the same mappings? | Yes, as commit 5. | A fresh `go build` compiles each package to `$WORK/bNNN/_pkg_.a` and `$WORK` is under `/tmp`, so the import archives the compiler maps should be TmpFs files. That is read from Go's source; the saved trace has no paths, so the first rerun still confirms it (§7). |
+| U3 | A shared read-only mapping of a HostFs file (a host directory pi attached read-only). | Allowed, through the existing snapshot cache, as `MAP_PRIVATE` is. | The guest cannot write HostFs, so there is no guest `write()` to follow; a change made on the host side is not seen by an existing mapping. Must be looked at again if HostFs becomes writable from the guest. |
+| U4 | A process that maps and touches more shared file pages than the pool can hold is killed (`SIGKILL`, the existing out-of-memory rule), where Linux would drop clean mapped pages and read them again. | Accept for v1 and measure. | The VM's `go` trace maps 375 files read-only shared, 90.5 MiB of address range in total, largest 12.4 MiB (*measured*, `build/step8/go.vm.strace`); how much of that is touched is not known. The reruns record the peak of live frames (§7). Evicting a mapped page would need its mappers found and stopped; it is not part of v1. |
 
 ## Summary
 
 **Decision.** A regular file that is mapped `MAP_SHARED` gets one *live file* object per inode. Its pages are pool frames found by `(device, inode, page index)`. Every shared mapping of the file, in every address space, maps those same frames read-only. The file system that owns the file keeps them equal to the file: StoreFs copies the bytes of each completed write into the frames that are resident, and TmpFs needs no copy because its file contents already are pool frames. Nothing is ever written back from a frame to a file, because no shared file mapping can be written.
 
 - **Truth stays where it is.** For StoreFs the object file and the journal are the truth, exactly as today; frames are a copy that can be dropped whenever no page table points at them. `read()` is not changed and does not look at frames.
-- **One lock orders everything.** Faults that fill a frame, writes that publish into it and truncates that remove it all run under the kernel lock. Translated code reads frames without a lock, and what it can observe is what a Linux process observes when another process calls `write()` on a file it has mapped.
-- **Plain writes stop nobody.** Publishing bytes changes no page-table entry. The only operation that must stop other address spaces is a shrink that leaves touched pages beyond the new end (U1).
+- **One lock orders everything.** Faults that fill a frame, writes that publish into it and truncates that zero or remove it all run under the kernel lock. Translated code reads frames without a lock, and what it can observe is what a Linux process observes when another process calls `write()` on a file it has mapped.
+- **Nothing here stops another address space.** Publishing bytes changes no page-table entry, and a shrink zeroes frames in place instead of unmapping them (U1).
 - **The snapshot cache is not touched.** Private mappings and every ELF segment keep using frames keyed by file revision, so a `write()` never changes bytes under translated code.
 
 ### Terms
@@ -37,7 +37,7 @@ The design below is complete under the defaults in the third column. Each row ch
 - **TmpFs.** A file is a `TmpObject`: a map from offset to `OwnedPage`, each a pool frame. `read()` and `write()` use those frames directly. A private mapping still copies them into the snapshot cache.
 - **Anonymous shared memory.** `Vma.shared` holds an `Arc` of the object's pages; entries carry the kernel-only `SHARED` note (bit 4), which makes fork copy the entry unchanged and keeps `make_private` from copying the frame.
 - **The gate.** `Syscalls::mmap` returns `EINVAL` for every file mapping that is not `MAP_PRIVATE` ([`syscall/mod.rs`](../kernel/src/syscall/mod.rs)).
-- **Inode numbers.** `Table.next` only grows, and an unlinked StoreFs inode stays in the table with its object until the store is opened again. So `(device, inode)` names one file for the whole life of an instance. TmpFs numbers are not reused either.
+- **Inode numbers.** `Table.next` only grows, so a StoreFs inode number is never given to a second file, and `(device, inode)` names one file for the whole life of an instance. TmpFs numbers are not reused either. Today an unlinked StoreFs inode also stays in the table with its object until the store is opened again; that part is changing (§4).
 
 Why the gate cannot simply be opened: a shared mapping made before a `write()` would keep showing the old bytes, and two processes mapping the same file at different times would see different frames.
 
@@ -64,7 +64,7 @@ struct FramePool { /* … */ live: BTreeMap<(u64, u64, u64), u64> }   // device,
 - **Identity.** `(device, inode)`. Not the path (rename and unlink keep the file), not the open description (two descriptors of one file must meet in the same frames), and not the revision (a write must not change which frame a page is).
 - **Creation.** StoreFs and TmpFs each keep `inode -> Weak<LiveFile>`. `mmap` asks the backend for the live file of the descriptor's node and gets the existing one or a new one whose `size` is the table's size. The `Vma` holds the `Arc`; `clip` adjusts `offset` when a `Vma` is split, as it does for the other two backings.
 - **Why the index is in the pool.** `reclaim` runs inside `alloc`, under the pool mutex. A page index under any other lock would be taken in the order file then pool by a fault and pool then file by reclaim. The snapshot cache already lives there, and `audit_idle` already counts cache references there.
-- **Why `size` is in the live file.** The fault path sees an `Mm`, not the file system. It needs the end of file to refuse a page beyond it, and the sweep of §3 needs it for every mapping of every file. Reading the host object's length instead was rejected: after `5edd701` a clean reopen no longer checks object lengths against the table.
+- **Why `size` is in the live file.** The fault path sees an `Mm`, not the file system. It needs the end of file to refuse a first touch beyond it and to know how much of a page to read. Reading the host object's length instead was rejected: after `5edd701` a clean reopen no longer checks object lengths against the table.
 
 **Who owns a frame, and how it is counted.** `FramePool.refs`, as today:
 
@@ -96,7 +96,7 @@ This adds an entry and removes none, so it runs with sibling tasks in translated
 | --- | --- |
 | The pool is empty at an allocation | `reclaim` drops unmapped frames: live ones first, then snapshot ones. Live ones first because an unmapped live frame is useful only to another shared mapper of the same file, while snapshot frames save the next `exec` of the same binary. |
 | The last `Vma` of the file goes away (`LiveFile` is dropped) | All StoreFs frames of the file, and the read handle. So unmapped live frames exist only while some process still maps the file. TmpFs frames belong to the object and stay. |
-| The file shrinks | Frames wholly beyond the new end (§3). |
+| The file shrinks | Unmapped frames wholly beyond the new end. Mapped ones are zeroed and stay (§3). |
 
 Dropping an unmapped frame needs no stop: no page table and therefore no TLB refers to it. A dropped page is read again from the object on the next fault; nothing is lost because a frame never holds anything the object lacks.
 
@@ -118,8 +118,8 @@ One rule covers every case:
 | Overwrite inside the file | `pwrite`, record with new times | the `n` bytes |
 | Across a page boundary | the same | each resident page gets its part; a page that is not resident gets nothing and is read from the object when touched |
 | Short write, `n < len` | record for `n` | the `n` bytes; the guest sees `n` and writes the rest in another call |
-| Append (`O_APPEND`) or a write that ends beyond the end | `pwrite`, then the record with the larger size | all `n` bytes. The old last page had zeros after the old end; the new bytes replace them. Pages wholly beyond the old end were not resident. |
-| Sparse write, `off` beyond the end | the host leaves a hole | the `n` bytes at `off`. The gap needs nothing: the old last page already ends in zeros and no page of the gap is resident. |
+| Append (`O_APPEND`) or a write that ends beyond the end | `pwrite`, then the record with the larger size | all `n` bytes. The old last page had zeros after the old end; the new bytes replace them. A page wholly beyond the old end is either not resident or a zeroed frame kept by an earlier shrink (§3), and gets its bytes like any resident frame. |
+| Sparse write, `off` beyond the end | the host leaves a hole | the `n` bytes at `off`. The gap needs nothing: the old last page already ends in zeros, and a page of the gap is either not resident or already zero. |
 | `ftruncate` to a larger size | `set_len`, record | only the new size |
 | `pwrite` returns an error | nothing changed | nothing |
 | The record fails after an overwrite | the bytes are in the object; the call returns the error | the bytes below `old`, because `read()` now returns them too |
@@ -143,36 +143,37 @@ One rule covers every case:
 
 ## 3. Shrinking, the end of file, and growing again
 
-**Decision** (default of U1). What Linux documents for a shared mapping:
+**Decision** (U1: zeros). A shrink changes bytes and never a page-table entry.
 
-| Where the address falls | What the mapping shows |
-| --- | --- |
-| below the end of file | the file's bytes |
-| after the end, inside the page that contains it | zeros, from the moment of the shrink |
-| in a page wholly beyond the end, touched before or not | `SIGBUS` with `si_code = BUS_ADRERR` and the address; a kernel copy from there returns `EFAULT` |
-| the same page after the file has grown over it | zeros or the written bytes, without any action by the mapper |
+| Where the address falls | What the mapping shows | Linux |
+| --- | --- | --- |
+| below the end of file | the file's bytes | the same |
+| after the end, inside the page that contains it | zeros, from the moment of the shrink | the same |
+| in a page wholly beyond the end that this address space has not touched | `SIGBUS` with `si_code = BUS_ADRERR` and the address; a kernel copy from there returns `EFAULT` | the same |
+| in a page wholly beyond the end that this address space touched before the shrink | zeros | `SIGBUS`: **the deviation** |
+| any of these pages after the file has grown over it | zeros or the written bytes, without any action by the mapper | the same |
 
-`mmap` longer than the file stays legal; only the touch fails.
+`mmap` longer than the file stays legal; only the first touch of a page beyond the end fails.
 
-**The shrink**, in `StoreFs::truncate` when `len < old`, new steps in bold:
+**The shrink**, in `StoreFs::truncate` when `len < old`, new step in bold:
 
-0. **If a frame of this file with page index ≥ ⌈len / 4096⌉ is mapped (count above 1) and the caller has not stopped the instance: return the internal restart code of §6.** Nothing has changed yet.
 1. Commit the record with the smaller size. If it fails, return the error; nothing changed.
 2. Cut the object. If that fails the store is marked failed, as today.
-3. **Store `len` into `LiveFile.size`. Zero the resident last page from `len` to its end. Remove the index entries at or beyond ⌈len / 4096⌉.** Those frames lose the index's reference and live on only through page-table entries.
-4. **The caller, with the instance still stopped, sweeps:** in every space, for every live `Vma`, remove the entries of pages at or beyond the page-rounded size of its file; flush the TLBs of each space that lost an entry. The last reference goes and the frames are free.
+3. **Store `len` into `LiveFile.size`. Zero the resident last page from `len` to its end. For each resident frame at or beyond ⌈len / 4096⌉: if it is not mapped (count 1), remove it from the index; if it is mapped, fill it with zeros and keep it.**
 
-- The sweep takes no arguments. It restores one invariant, *no entry of a live `Vma` points at or beyond the page-rounded end of its file*, for all files at once, and `change_range` walks only page-table subtrees that exist. That keeps the store ignorant of spaces and the task loop ignorant of which file shrank.
-- When step 0 finds no mapped frame beyond the new end, there is no stop. I expect that to be every truncate of the goal programs, but have not shown it: the full Node trace (`intl.vm.strace`) contains no truncate at all, and the Go trace was recorded with only `mmap`, `munmap`, `clone` and signal calls. In that case steps 1–3 run under the kernel lock and step 4 has nothing to do.
-- `open(O_TRUNC)` and `truncate(path)` reach the same function. `Vfs::open` truncates before it builds the open description and after the walk, so a restart repeats only the walk.
-- TmpFs: `TmpObject::truncate` already clears the tail of the last page and drops the pages beyond. It gets the same step 0 and the same sweep.
-- The page that contains the new end stays mapped; only its tail is zeroed. That store of zeros is like a published write and stops nobody.
+- **The invariant** this keeps, for every resident frame: its bytes equal what `read()` returns for its range, and everything after the end of file is zero. A frame wholly beyond the end is therefore all zeros.
+- **Why keeping the frame is right and removing it would be wrong.** A mapped frame that left the index would stay in the page tables of the processes that touched it, and the next fault for the same page would create a second frame, the only one later writes reach. The two would then disagree for good. A kept frame stays the one frame of its page: when the file grows again, the zeros are exactly the file's content there, and a later write publishes into it like into any resident frame.
+- **When a kept frame goes.** Like any live frame: `reclaim` or a later shrink once nothing maps it, or the last mapping of the file going away.
+- **No stop and no restart.** All three steps run under the kernel lock. The zeroing is a store into frames, like a published write. `open(O_TRUNC)` and `truncate(path)` reach the same function.
+- **TmpFs.** `TmpObject::truncate` clears the tail of the last page and today drops every page beyond it. It changes to the same rule: a page beyond the new end that is mapped (count above 1) is cleared and kept in the object, the others are dropped. `read()` is clipped by the size, so a kept page is visible only through the mapping, and after the file grows it is the hole's zeros. A kept page costs a pool frame until the object dies or a later truncate finds it unmapped.
 
-**The fault beyond the end.** `Mm::fault` returns an error of its own for it, distinct from `EFAULT`; `translator_exit` turns it into `Event::fault(SIGBUS, 2, address)`. Today `SIGBUS` is raised only for alignment, with code 1. `copy_in` maps the error to `EFAULT` as it does every fault that is not `ENOMEM`.
+**The fault beyond the end.** A fault is taken only for a page the address space has no entry for. If its index is at or beyond the page-rounded size, `Mm::fault` returns an error of its own, distinct from `EFAULT`, whether or not another process still holds a zeroed frame for that page. `translator_exit` turns it into `Event::fault(SIGBUS, 2, address)`. Today `SIGBUS` is raised only for alignment, with code 1. `copy_in` maps the error to `EFAULT` as it does every fault that is not `ENOMEM`.
 
-**Growing.** `ftruncate` to a larger size or a write beyond the end stores the new size; nothing else. The old last page already ends in zeros (it was filled that way, or zeroed by the last shrink, and no mapping could write it), and pages beyond it are not resident. A page that raised `SIGBUS` before is filled from the object when it is touched again.
+**Growing.** `ftruncate` to a larger size or a write beyond the end stores the new size; nothing else. The old last page already ends in zeros (it was filled that way, or zeroed by the last shrink, and no mapping could write it). A page beyond it is either not resident or a zeroed frame kept by an earlier shrink. A page that raised `SIGBUS` before is filled from the object, or mapped to the kept frame, when it is touched again.
 
-**Private mappings are not swept.** Linux removes private pages beyond the new end as well; here a private mapping keeps its snapshot, which is the deviation design.md §9 already lists. That line stays, now saying "private".
+**What the decision gives up.** A process that keeps reading a page it had touched, after another process cut the file below it, continues with zeros where Linux stops it. `MADV_DONTNEED` or a new `mmap` gets the Linux behaviour back for that process, because the entry is gone and the next touch faults. The trigger to revisit is in the decision table at the top.
+
+**Private mappings** keep their snapshot across a shrink, which is the deviation design.md §9 already lists. That line stays, now saying "private".
 
 ## 4. Lifetime
 
@@ -181,12 +182,19 @@ One rule covers every case:
 | `fork` | The `Vma` map is cloned, so the child holds the same `LiveFile`. `PageTable::fork` copies an entry with the `SHARED` note unchanged and retains its frame. Parent and child read the same frames; a `write()` by either, or by a third process, shows in both. There is never a copy-on-write, because there is never W. | none |
 | thread, `vfork` | Same space, same entries. | none |
 | `exec`, exit | The old `Mm` is dropped. `PageTable::drop` releases every leaf frame; the `Vma`s release their `Arc`s. If that was the last mapping of the file, the `LiveFile` drops its StoreFs frames and its handle. | `Drop for LiveFile` |
-| `munmap`, `MAP_FIXED` over it, `mremap`, `MADV_DONTNEED` | The existing paths: own-space stop, `change_range` releases the references, `mremap` moves entries. After `MADV_DONTNEED` the next touch maps the same frames. | `offset` handling for `live`, as for `file` |
+| `munmap`, `MAP_FIXED` over it, `mremap`, `MADV_DONTNEED` | The existing paths: own-space stop, `change_range` releases the references, `mremap` moves entries. After `MADV_DONTNEED` the next touch maps the same frames, or raises `SIGBUS` if the page is now beyond the end. | `offset` handling for `live`, as for `file` |
 | `close` of the descriptor | Nothing. The mapping holds the live file, which reads through its own handle. | none |
-| `unlink`, `rename` over the name | Nothing. A StoreFs inode and its object stay until the store is opened again (design notes, step 4), so mappings and open descriptors keep working and writes through them keep publishing. A new file under the old name is a new inode and a different live file; a process that mapped the old one keeps the old one, as on Linux. | none |
+| `unlink`, `rename` over the name | The inode becomes an orphan (below). The live file keeps it alive: mappings keep reading, and writes through descriptors that are still open keep publishing. A new file under the old name is a new inode and a different live file; a process that mapped the old one keeps the old one, as on Linux. | the mapping reference, below |
 | the same on TmpFs | An orphan is swept when nothing but the table holds its `TmpObject`. The live file holds an `Arc` to it, as a private mapping's reader does today. | none |
 | `pl_close`, a failed instance | Spaces drop, frames go. Nothing is flushed because nothing is dirty; the store's checkpoint does not know the cache existed. | `audit_idle` counts `live` and expects it empty when no space is left |
-| the host process is killed | Nothing of this design is on disk. | none |
+| the host process is killed | Nothing of this design is on disk. Recovery deletes orphans by the store's own list; a mapping that existed before the kill plays no part. | none |
+
+**Orphans in StoreFs.** The first version of this document relied on an unlinked inode staying in the table, with its object, until the store is opened again. That is being replaced by ext4's orphan model (in progress, by another change): a node whose link count reaches 0 goes on a durable orphan list together with the unlink; its bytes are deleted when no link, no open descriptor and no mapping reference remains, and after the unlink is durable; recovery deletes what is on the list. This design adds one rule to that model and depends on one property of it:
+
+- **A live file is a mapping reference.** While a `LiveFile` of an inode exists, the store must not delete the inode's object or drop the inode from its table, even with no link and no open descriptor. The store can see this without a callback: it holds `inode -> Weak<LiveFile>`, and the reference exists exactly as long as that `Weak` can be upgraded. When the last `Vma` goes, the `LiveFile` is dropped (its frames and its read handle with it), and the orphan becomes deletable at the store's next reclamation point, the way TmpFs sweeps an orphan once nothing but the table holds its object. `Drop` runs inside `mm` code that has no store in reach, so it cannot delete anything itself; whether the store notices at the next unlink, close or periodic maintenance is that change's choice.
+- **Why a reference, when the live file has its own read handle.** On the host, the handle alone would keep the bytes readable after the object's name is gone, so the reference is not what makes reads work. It is there so that one rule holds: an inode that anything still uses is whole (table entry, object, size), and the store never keeps a `Weak` entry for an inode it has deleted. It also keeps the design from leaning on a host property, reading an unlinked open file, that nothing else in the store relies on.
+- **Inode numbers are still never reused.** `Table.next` only grows, with or without orphan reclamation. So after an orphan is deleted, a later file cannot get its number, and `(device, inode)` in `FramePool.live` cannot name two files during one instance. The design depends on this; the orphan change must keep it, also across a checkpoint that forgets a deleted orphan while the instance stays open.
+- A private mapping's `FileSource` holds an open handle of the object and no reference the store can see. Whether that counts as a mapping reference is a question for the orphan change, not for this design; today's private mappings read through that handle and would keep working on the host after the object's name is gone.
 
 **Futex words in a shared file mapping** keep the private key `(space, address)`. Two processes waiting and waking through read-only mappings of one file do not meet. Linux would pair them; no goal program does this and it is listed under deviations.
 
@@ -214,39 +222,28 @@ One rule covers every case:
 | `mprotect` to `PROT_NONE` and back to `PROT_READ` | accepted; entries lose and regain R on the existing paths | accepted |
 | a write-only, `O_PATH` or non-regular descriptor | `EACCES`, `EBADF`, `ENOTSUP`: what `OpenNode::map_file` returns today | `EACCES`, `EBADF`, `ENODEV` |
 
-`msync` does not exist yet. The full Node trace does not call it; the Go trace cannot tell (see §3). On a mapping that cannot be written it would return 0; add that only if a rerun shows a caller.
+`msync` does not exist yet. The full Node trace (`intl.vm.strace`) does not call it; the Go trace was recorded with only `mmap`, `munmap`, `clone` and signal calls and cannot tell. On a mapping that cannot be written it would return 0; add that only if a rerun shows a caller.
 
 ## 6. Concurrency with runners
 
-**Decision.** Publishing never stops anyone. One operation stops every space: a shrink that would leave a mapped page beyond the new end.
+**Decision** (after U1). Nothing in this design stops a space that the caller is not already stopping for another reason. No operation changes a page-table entry in a foreign space.
 
 | Operation | What it changes | Who is stopped |
 | --- | --- | --- |
 | read fault that fills or maps a live page | adds one entry | nobody, as for every read fault |
 | `write`, `pwrite`, append, sparse write, growing `ftruncate` | bytes in frames, `size` | nobody, in any space, including the writer's own threads |
-| shrink: zeroing the tail of the last page | bytes in one frame | nobody |
-| shrink with no mapped frame beyond the new end | index entries of unmapped frames | nobody |
+| shrink | zeros into the tail of the last page and into mapped frames beyond the new end; index entries of unmapped frames; `size` | nobody |
 | `reclaim`, the last mapping going away | unmapped frames | nobody |
 | `fork` of a process with live mappings | as today: the parent's private entries lose W | the parent's space, as today |
 | `munmap`, `mremap`, `MADV_DONTNEED`, `mprotect` removing R, `MAP_FIXED` over a live range | entries of the caller's space | the caller's space, as today |
-| shrink with a mapped frame beyond the new end | entries in every space that touched those pages | every space |
 
-**Why a plain write needs no stop.** The invariant of design.md §3 is that entries are removed or weakened only while no other lease exists. Publishing removes and weakens nothing: every TLB entry still names the same frame with the same permission. The bytes change under a runner the way they change when another thread stores into shared memory. There is no translated code to invalidate either, since a live frame never has X (§5).
+**Why a write or a shrink needs no stop.** The invariant of design.md §3 is that entries are removed or weakened only while no other lease exists. Publishing and zeroing remove and weaken nothing: every TLB entry still names the same frame with the same permission. The bytes change under a runner the way they change when another thread stores into shared memory. There is no translated code to invalidate either, since a live frame never has X (§5).
+
+**The one thing the kernel lock must order.** A fault that fills a frame reads the object and then inserts the frame; a write changes the object and then the frames. Both hold the kernel lock from start to end, so a fill never inserts bytes that a concurrent write has already replaced. The pool mutex alone would not give this (the fill releases it around the host read), which is why publishing is done by the store under the kernel lock and not by some later, lock-free step.
 
 **The copy-out fast path** of `9dbc7aa` is not affected. `check_copy_out` wants a private entry with W; a live entry has `SHARED` and no W, so a guest buffer inside a live mapping takes the stopped path and gets `EFAULT` there, like any read-only page.
 
-**Stopping every space.** Requested by restart, the pattern `RETRY_COPY_OUT` introduced: a handler that cannot finish returns an internal code outside the errno range before it changes anything, and the task loop runs it again under the condition it asked for.
-
-1. Step 0 of §3 returns the code.
-2. The task loop goes through the spaces in ascending `SpaceId`, its own included. For each: wait while another task has it stopped, then `leases.stop`, kick the runners, wait until drained. A wait releases the kernel lock, so after each one the loop continues with the smallest id above the last one it stopped.
-3. When no larger id is left, the loop holds the kernel lock from the last drain to the end. It sets a flag in the pool that step 0 reads, runs the handler again, runs the sweep of §3, flushes the TLBs of the spaces that lost entries (`Space::flush`, which already asserts drained leases), clears the flag and resumes every space.
-4. If the caller is killed while collecting stops, it resumes the ones it holds and leaves. A space whose last task exits while it is stopped is gone at resume and is skipped.
-
-- **Nothing is missed.** `Spaces.next` only grows, so a space created by a fork during a wait has a larger id and is reached. A space that is already stopped cannot gain a mapping or touch a page: its tasks wait in `await_resume` before any system call and before taking a lease.
-- **No deadlock.** A task that stops many spaces takes them in ascending order. A task that stops one space (every stop today) waits only for runners. Runners leave at the next safe point and never wait for a stop while they hold a lease. A task inside the kernel holds no lease, so no stop ever waits for it; that includes the stopper itself when another task stops its space.
-- **`revoke`'s shortcut** (a space with one task is not stopped) is valid only for the caller's own space; the foreign spaces need the full stop.
-- **Cost.** One kick and drain per space that has runners. Step 8 *measured* single code-write stops of up to 0.13 ms in `npm install` and 2.7 ms in `npm test`; with N busy spaces expect N times that (estimate), on a path the goal programs should never take. It gets its own cause in the stop profile so the reruns can show the count.
-- **`pl_file_*`** can truncate too and has no task. It uses the same helper with a reserved owner id.
+**What was not built.** Removing touched pages from every mapping on a shrink, so that they raise `SIGBUS`, is the only operation that would have needed a stop of other spaces. It is described under Rejected so that it can be picked up if the trigger of U1 fires.
 
 ## 7. Tests
 
@@ -254,10 +251,10 @@ One rule covers every case:
 
 1. Two `Mm`s on one pool map the same live file: same frame address; a fork keeps it; the count is 1 plus the entries; `munmap` in one leaves the other; after the last `Vma` the index is empty and `audit_idle` passes.
 2. Eviction: with the pool full, mapped live frames survive `reclaim`; unmapped live frames go before snapshot frames; `ENOMEM` only when everything left is mapped.
-3. A model test over StoreFs, as step 4 did for names and sizes: a random sequence of `write_at` (inside a page, across a boundary, ending beyond the end, sparse) and `truncate` (down and up) with a random subset of pages resident. After every operation each resident frame equals `read_at` of its range padded with zeros, and no frame at or beyond the page-rounded end is resident. The same model over TmpFs.
+3. A model test over StoreFs, as step 4 did for names and sizes: a random sequence of `write_at` (inside a page, across a boundary, ending beyond the end, sparse) and `truncate` (down and up) with a random subset of pages resident and a random subset of those mapped. After every operation each resident frame equals `read_at` of its range padded with zeros (so a frame wholly beyond the end is all zeros), each page has at most one frame, and no unmapped frame beyond the page-rounded end is resident. The same model over TmpFs.
 4. The journal append made to fail after an overwrite and after an extension: the same equality holds and `size` is the old one.
-5. A lease script in the style of `unmap_waits_for_runners_not_the_parked_task`: three spaces, runners in two, one parked task. The all-stop waits for both runners and not for the parked task; a space forked during the wait is stopped before the handler runs; a single-space stop in a higher space finishes first; a killed caller releases what it holds.
-6. A touch beyond the end returns the bus error; `copy_in` from there returns `EFAULT`.
+5. A first touch beyond the end returns the bus error, also while another `Mm` holds a zeroed frame for that page; `copy_in` from there returns `EFAULT`.
+6. An unlinked inode with a live file: the store reports it as referenced; after the last `Vma` it does not. (Lands with whichever of this work and the orphan change comes second.)
 
 **Guest fixture** `tests/step8-shared-map.c`, the same binary run natively in the VM and compared (T2), once on a StoreFs directory and once under `/tmp`:
 
@@ -266,69 +263,75 @@ One rule covers every case:
 | a | Map three pages through a read-only descriptor and touch them all. `pwrite` 16 bytes at 4088 through a second descriptor. The mapping, a `pread` through the first descriptor and the buffer agree across the page boundary. |
 | b | The same for a page not touched before the write. |
 | c | Across `fork`: the parent writes and the child reads through the inherited mapping; then the reverse; then a child that maps the file itself. A pipe orders the steps. |
-| d | Append through an `O_APPEND` descriptor into the zero tail of the last page, then onto a page that raised `SIGBUS` a moment before. |
+| d | Append through an `O_APPEND` descriptor into the zero tail of the last page, then onto a page whose first touch raised `SIGBUS` a moment before. |
 | e | A sparse `pwrite` far beyond the end: the gap reads as zeros through the mapping and through `read()`. |
-| f | `ftruncate` down to the middle of page 1: its tail reads zero; touching page 2 delivers `SIGBUS` with `BUS_ADRERR` and the address to a handler. `ftruncate` up: page 2 reads zero. `pwrite`: visible. |
-| g | A second process and a thread spin reading page 0 and the last page while the first shrinks the last page away and grows it back 1,000 times. The readers take `SIGBUS` or read zeros on the last page and nothing else; page 0 never changes; nothing hangs. This is the all-stop with runners in two spaces. |
-| h | `unlink`, then `pwrite` through the still-open descriptor: visible. Close every descriptor: the mapping still reads. |
-| i | `PROT_WRITE` on a read-only descriptor gives `EACCES` from `mmap` and from `mprotect`. |
+| f | `ftruncate` down to the middle of page 1 with page 2 never touched: the tail of page 1 reads zero; the first touch of page 2 delivers `SIGBUS` with `BUS_ADRERR` and the address to a handler. `ftruncate` up: page 2 reads zero. `pwrite`: visible. |
+| g | `unlink`, then `pwrite` through the still-open descriptor: visible. Close every descriptor: the mapping still reads. |
+| h | `PROT_WRITE` on a read-only descriptor gives `EACCES` from `mmap` and from `mprotect`. |
 
-The two deliberate deviations (`PROT_WRITE` with a read-write descriptor, `PROT_EXEC`) are asserted in a pi-linux-only mode of the fixture, not compared with Linux.
+Asserted in a pi-linux-only mode of the fixture, not compared with Linux, because they are deviations by decision:
+
+| Case | Checks |
+| --- | --- |
+| x | Touch page 2, then `ftruncate` below it: page 2 reads zeros (Linux: `SIGBUS`). Grow again and `pwrite` into page 2: the bytes show in the mapping that never let go of the page and in a fresh mapping of another process. |
+| y | A second process and a thread, which have both touched the last page, spin reading it while the first shrinks it away and grows it back with a pattern 1,000 times: every read is zeros or the pattern, nothing hangs, nobody is signalled. |
+| z | `PROT_WRITE` with a read-write descriptor and `PROT_EXEC` are refused with `EINVAL`. |
 
 **Existing tests that must pass unchanged**, because the snapshot cache and code tracking are not touched: `private_file_mapping_shares_clean_frames_and_remaps_without_copying`, the shared-cache fork fixture, the memfd fixture, the BusyBox suite at parity.
 
-**The kill test.** `scripts/check-step4-kill.sh` as it is: 1,000 kills, `fsck` exits 0 each time. Then a second workload for the same driver in which one process holds shared mappings of files that another appends to, overwrites and truncates, so that the publishing steps run while the kills land. The classes `fsck` reports must be the ones it reports today.
+**The kill test.** `scripts/check-step4-kill.sh` as it is: 1,000 kills, `fsck` exits 0 each time. Then a second workload for the same driver in which one process holds shared mappings of files that another appends to, overwrites, truncates and unlinks, so that the publishing steps and the mapping reference are in use while the kills land. The classes `fsck` reports must be the ones it reports without mappings.
 
 **Against the VM** (T4), with `scripts/step8-pairs.sh`:
 
-- First a traced `go build` that prints the path behind each shared mapping, to settle U2.
+- First a traced `go build` that prints the path behind each shared mapping, to confirm the reason given for U2.
 - `npm install`, `go build` plus run, `go test`: same exit status and output as the VM, three quiet pairs each; `npm test` with staged dependencies still passes.
-- Recorded beside the wall time: pool peak, peak count of live frames, fills, bytes published, and the number of all-stops (expected 0).
+- Recorded beside the wall time: pool peak, peak count of live frames (U4), fills, and bytes published.
 
 ## 8. Implementation order
 
-Six commits. `make check` passes after each; no guest can reach the new code before commit 4.
+Five commits. The numbers are those of the first version, so that "commit 5" still means TmpFs; number 3 is not built. `make check` passes after each; no guest can reach the new code before commit 4.
 
 | # | Commit | Contents | Tests |
 | --- | --- | --- | --- |
-| 1 | `feat(mm): share live file frames by identity and page` | `LiveFile`, `FramePool.live`, `Vma.live`, the fault route, its bus error and the `SIGBUS` with `BUS_ADRERR` it becomes, reclaim order, `audit_idle`, `Drop`. Reached only through a test-only `Mm::mmap_live`. | 1, 2, 6 |
-| 2 | `feat(store): publish writes and shrinks to live frames` | The `Weak` map in StoreFs; step 3 of §2; steps 0 and 3 of §3. Step 0 cannot fire yet. | 3, 4 |
-| 3 | `feat(task): stop every space to unmap a truncated tail` | The restart code in the task loop, the all-stop helper (also for `pl_file_*`), the sweep, the profile cause. Not built if U1 is answered "zeros". | 5 |
-| 4 | `feat(syscall): accept read-only MAP_SHARED of store files` | The gate in `Syscalls::mmap`, the errno table of §5, the `mprotect` rule, HostFs through the snapshot cache. | fixture on StoreFs; `npm install` |
-| 5 | `feat(tmpfs): map shared file pages from the object` | Size into `LiveFile`, a zero page for a touched hole, step 0 in TmpFs truncate. | fixture under `/tmp`; `go build`, `go test` |
-| 6 | `docs(step8): record shared file mapping results` | step8-results.md; design.md §2 "Files in memory" and §9; decisions.md for U1–U4; the kill-test numbers. | kill test, pairs |
+| 1 | `feat(mm): share live file frames by identity and page` | `LiveFile`, `FramePool.live`, `Vma.live`, the fault route, its bus error and the `SIGBUS` with `BUS_ADRERR` it becomes, reclaim order, `audit_idle`, `Drop`. Reached only through a test-only `Mm::mmap_live`. | 1, 2, 5 |
+| 2 | `feat(store): publish writes and shrinks to live frames` | The `Weak` map in StoreFs; step 3 of §2; step 3 of §3; the mapping reference of §4 if the orphan change has landed, else with it. | 3, 4, 6 |
+| ~~3~~ | ~~`feat(task): stop every space to unmap a truncated tail`~~ | Not built (U1). | |
+| 4 | `feat(syscall): accept read-only MAP_SHARED of store files` | The gate in `Syscalls::mmap`, the errno table of §5, the `mprotect` rule, HostFs through the snapshot cache (U3). | fixture on StoreFs; `npm install` |
+| 5 | `feat(tmpfs): map shared file pages from the object` | Size into `LiveFile`, a zero page for a touched hole, mapped pages kept and cleared by truncate (U2). | fixture under `/tmp`; `go build`, `go test` |
+| 6 | `docs(step8): record shared file mapping results` | step8-results.md; design.md §2 "Files in memory" and §9 (the new deviation with its trigger); the kill-test numbers; the live-frame peak for U4. | kill test, pairs |
 
-Commits 2 and 3 edit `fs/store/data.rs` and `task.rs`, which another change is working in today (copy-out stops, store open and close). They should start from that work, not beside it.
+Commit 2 edits `fs/store/data.rs` and the store's table handling, where the orphan change is working. It should start from that work, not beside it.
 
 ## What other designs do
 
 Details and links are in [references.md](references.md#step-8-follow-up-shared-file-mappings). No code was copied.
 
-- **gVisor's tmpfs** is the TmpFs half of this design: a regular file's data lives in the sentry's memory file, `read`/`write` and mappings translate to the same pages, a shrink invalidates the mappings of the pages wholly beyond the new end and only then releases them, and a translation beyond the page-rounded size is a bus error.
-- **gVisor's gofer**, in the mode where the sentry caches file data itself, is the StoreFs half, with two differences that make ours smaller: it also has writable mappings, so it tracks dirty ranges and writes back; and it keeps, per file, the set of address ranges that map it, so it can invalidate exactly those. We keep no such set because the only invalidation we have is rare enough to stop everyone.
-- **Linux** is the behaviour being matched: the documented `SIGBUS` beyond the end, the zero tail of the last page, `EACCES` for write access to a read-only file, and truncation that removes the pages beyond the new size from every mapping while keeping the page that straddles it.
+- **gVisor's tmpfs** is the TmpFs half of this design: a regular file's data lives in the sentry's memory file, and `read`/`write` and mappings translate to the same pages. On a shrink it invalidates the mappings of the pages wholly beyond the new end and only then releases them, and a translation beyond the page-rounded size is a bus error. We take the shared pages and the bus error for a first touch; after U1 we do not invalidate, and keep a mapped page as zeros instead of releasing it.
+- **gVisor's gofer**, in the mode where the sentry caches file data itself, is the StoreFs half, with two differences that make ours smaller: it also has writable mappings, so it tracks dirty ranges and writes back; and it keeps, per file, the set of address ranges that map it, so it can invalidate exactly those. We keep no such set because we never invalidate.
+- **Linux** is the behaviour being matched, except in the one row of §3: the documented `SIGBUS` beyond the end, the zero tail of the last page, `EACCES` for write access to a read-only file. Its truncation also removes the pages beyond the new size from every mapping; that is the part U1 leaves out.
 - **FEX-Emu and Box64** hand a guest `mmap` of a file to the host's `mmap`, so the host's page cache does this job. design.md §2 rejected host mappings of store files for pi-linux (a host `SIGBUS` inside the app's process, and host mappings whose lifetime every TLB entry would have to follow), so they are not a model here.
 
 ## Rejected
 
+- **`SIGBUS` for touched pages after a shrink, through a stop of every space** (the first version's default; U1 decided against it). Kept here in enough detail to build later. A handler that would shrink below a mapped frame returns an internal restart code before changing anything, as `RETRY_COPY_OUT` does. The task loop then stops every space in ascending `SpaceId` (new spaces only get larger ids, so a fork during the wait is reached; ascending order keeps two such stoppers from deadlocking; the single-task shortcut of `revoke` holds only for the caller's own space), runs the handler again with the kernel lock held, removes from every live `Vma` the entries at or beyond the page-rounded end of its file, flushes the TLBs of the spaces that lost entries, and resumes. With that sweep, step 3 of §3 removes mapped frames from the index instead of zeroing them. Not built because no goal program shrinks a file under a mapping that is still read, and the stop would be new concurrency machinery for that case alone.
+- **Stopping only the spaces that map the file**, with a list of mappers per file. A refinement of the previous point and rejected with it. It is also the first thing an eviction of mapped pages (U4) would need.
 - **Make the frames the truth and write them back** (Linux's page cache). `read()` and `write()` would go through frames; the store would be written at sync time. It spends pool frames on every file that is read, moves the data-before-metadata order into a write-back path that the kill test would have to cover again, and holds unsaved data in a process Android may kill. Nothing here needs it while mappings are read-only.
 - **Read the affected pages back from the object after each write.** It needs no rule about which bytes to copy, but costs one host call per resident page per write. The rule of §2 is one line and uses bytes that are already in hand.
 - **Use the host object's length as the end of file.** No `size` to keep, but it trusts object lengths that a clean reopen no longer checks, and TmpFs has no host object.
 - **One cache for private and shared mappings.** §5.
-- **A list of mappers per file, stopping only those spaces.** Fewer tasks disturbed on a shrink. It needs the list kept across `mmap`, `munmap`, `mremap`, fork and exit, or a scan of every `Vma` plus a way to keep a space that is not yet stopped from mapping the tail meanwhile. Not worth it for a path that should not run; it is the first step of the U4 upgrade if that is ever built.
-- **Keep unmapped live frames after the last mapping is gone.** The next mapper would skip some reads. It would make every StoreFs write look in the pool index whether or not the file is mapped, and leave frames of deleted files in the pool until pressure removes them, which would distort the pool peaks that the step reports compare.
-- **Zeros instead of `SIGBUS`** (the other answer to U1). The smallest design. Rejected as the default because a program that reads zeros where Linux stops it continues with wrong data, and the comparison against the VM is the project's test method.
+- **Keep unmapped live frames after the last mapping is gone.** The next mapper would skip some reads. It would make every StoreFs write look in the pool index whether or not the file is mapped, and leave frames of deleted files in the pool until pressure removes them, which would distort the pool peaks that the step reports compare. With orphan reclamation it would also leave frames keyed by an inode the store has forgotten.
 
 ## Unsure
 
-- Where Go's import archives live in a real run (U2). Read from Go's source, not seen in a trace.
+- Where Go's import archives live in a real run (the reason for U2). Read from Go's source, not seen in a trace.
 - How many live frames `go build` keeps mapped at its peak (U4). The failing `go build` and `go test` runs peaked at 88 and 107 MiB of pool (*measured*, step 8) with a 312 MiB cap; the smallest default pool is 256 MiB.
 - Whether any goal program calls `msync`, `mincore` or `MAP_POPULATE` on such a mapping. None is implemented.
-- The all-stop's cost with many spaces. Estimated from single stops; the fixture's case g will measure it.
+- The exact point at which the orphan change checks for a mapping reference, and whether it counts a private mapping's open handle as one (§4). That code does not exist in the repository yet; §4 states what this design needs from it, not how it does it.
 - Kernel-lock hold time for publishing a 16 MiB write into a fully resident file. One `memcpy` of at most 16 MiB (a few milliseconds, estimate) on top of the `pwrite` that is already under the lock.
 
 ## Deviations from Linux this design adds or keeps
 
+- **After a file shrinks, a page beyond the new end that a process had already touched through a shared mapping reads as zeros instead of raising `SIGBUS`** (U1). A page it had not touched raises `SIGBUS` as on Linux. Revisit when a goal program relies on `SIGBUS` after a concurrent shrink; the mechanism is under Rejected.
 - A shared file mapping cannot be made writable or executable; `mmap` and `mprotect` refuse (table in §5).
 - A private mapping keeps its snapshot across a later `write()` and across a shrink (kept from step 4).
 - A mapped clean page is never evicted; a process that touches more shared file pages than the pool holds is killed (U4).
