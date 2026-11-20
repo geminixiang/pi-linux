@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 mod census;
 
-const USAGE: &str = "usage: pilinux run [--root DIR | --store DIR [--raw-store] [--dns IP]...] [--interp PATH] [--strace] [--log FILE] [--stats] [--regprof] [--] /PROGRAM [ARGS...]\n       pilinux census ELF...\n       pilinux fsck STORE";
+const USAGE: &str = "usage: pilinux run [--root DIR | --store DIR [--raw-store] [--dns IP]...] [--interp PATH] [--strace] [--log FILE] [--stats] [--regprof] [--] /PROGRAM [ARGS...]\n       pilinux census [--unknown-words] ELF...\n       pilinux fsck STORE";
 
 fn drive(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
     match args.next().as_deref().and_then(|a| a.to_str()) {

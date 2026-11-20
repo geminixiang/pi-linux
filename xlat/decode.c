@@ -52,6 +52,7 @@ static const Leaf leaves[] = {
     // FP/ASIMD leaves are separate so no extension is accepted by prefix alone.
     #include "fp-leaves.inc"
 
+    R(0xff000000,0xd8000000,XL_HINT), // PRFM literal
     {0xffe00c00,0xf8a00800,XL_HINT,0,INDEX}, // PRFM register offset
     R(0xffc00000,0xf9800000,XL_HINT), // PRFM (unsigned immediate): no guest memory access
     {0xbf200000,0x0c000000,XL_STRUCT,0,STRUCT}, // AdvSIMD multiple structures

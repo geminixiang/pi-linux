@@ -15,9 +15,10 @@ struct Census {
     words: usize,
     illegal: usize,
     unknown: BTreeMap<u32, (usize, u32)>,
+    locations: Vec<(u64, u32)>,
 }
 
-fn scan(bytes: &[u8]) -> Option<Census> {
+fn scan(bytes: &[u8], details: bool) -> Option<Census> {
     if bytes.get(..7)? != b"\x7fELF\x02\x01\x01" || u16at(bytes, 18)? != 183 || u16at(bytes, 58)? != 64 {
         return None;
     }
@@ -33,11 +34,15 @@ fn scan(bytes: &[u8]) -> Option<Census> {
         let start = usize::try_from(u64at(sh, 24)?).ok()?;
         let len = usize::try_from(u64at(sh, 32)?).ok()?;
         if start % 4 != 0 || len % 4 != 0 { return None; }
-        for chunk in bytes.get(start..start.checked_add(len)?)?.chunks_exact(4) {
+        let address = u64at(sh, 16)?;
+        for (i, chunk) in bytes.get(start..start.checked_add(len)?)?.chunks_exact(4).enumerate() {
             let word = u32::from_le_bytes(chunk.try_into().unwrap());
             result.words += 1;
             match classify(word) {
-                0 => result.unknown.entry(word >> 25 & 15).or_insert((0, word)).0 += 1,
+                0 => {
+                    result.unknown.entry(word >> 25 & 15).or_insert((0, word)).0 += 1;
+                    if details { result.locations.push((address.checked_add((i * 4) as u64)?, word)); }
+                }
                 XL_ILLEGAL => result.illegal += 1,
                 _ => {}
             }
@@ -47,14 +52,18 @@ fn scan(bytes: &[u8]) -> Option<Census> {
 }
 
 pub fn run(mut files: impl Iterator<Item = OsString>) -> Result<u8, String> {
-    let first = files.next().ok_or("usage: pilinux census ELF...")?;
+    let usage = "usage: pilinux census [--unknown-words] ELF...";
+    let mut first = files.next().ok_or(usage)?;
+    let details = first == "--unknown-words";
+    if details { first = files.next().ok_or(usage)?; }
     let mut outside_fp = false;
     for file in std::iter::once(first).chain(files) {
         let path = Path::new(&file);
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let result = scan(&bytes).ok_or_else(|| format!("{}: invalid AArch64 ELF section table", path.display()))?;
+        let result = scan(&bytes, details).ok_or_else(|| format!("{}: invalid AArch64 ELF section table", path.display()))?;
         let unknown: usize = result.unknown.values().map(|e| e.0).sum();
         println!("{}: words={} unknown={} intentional_sigill={}", path.display(), result.words, unknown, result.illegal);
+        for (addr, word) in result.locations { println!("unknown-word {addr:016x} {word:08x}"); }
         for (group, (count, example)) in result.unknown {
             let fp = group == 7 || group == 15;
             outside_fp |= !fp;

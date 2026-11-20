@@ -124,7 +124,9 @@ V(SIMD, 0x7ee08bff, D|N, 0), V(SIMD, 0x7e21da10, D|N, 0), // CMGE #0/UCVTF
 V(SIMD, 0x0ea12bde, D|N, 0), V(SIMD, 0x0f0c87de, D|N, 0), // XTN/SHRN
 V(SIMD, 0x4f210631, D|N, 0), V(SIMD, 0x4f10a7ff, D|N, 0), // SSHR/SSHLL2
 V(SIMD, 0x6f08a7de, D|N, 0), V(SIMD, 0x2f07779b, D, 0), // USHLL2/BIC immediate
-V(HINT, 0xf8b168e0, 0, 0), // PRFM [x7,x17]
+V(SIMD, 0x4ee09ad9, D|N, 0), V(SIMD, 0x4efc3fff, D|N|M, 0), // CMEQ #0/CMGE
+V(SIMD, 0x4ef6bed6, D|N|M, 0), V(SIMD, 0x5ee09bff, D|N, 0), // ADDP, scalar CMEQ
+V(HINT, 0xd8002000, 0, 0), V(HINT, 0xf8b168e0, 0, 0), // PRFM literal and register
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
 T(ORDERED, 0x08dffd81, D, D, 1, 0, 0), // ldarb w,[x12]
