@@ -35,6 +35,8 @@ struct pl_config {
     int log_fd;
     const struct pl_mount *mounts;
     size_t nmounts;
+    /* Numeric IPv4/IPv6 nameservers (up to 16); requires writable /etc.
+       Zero entries leave /etc/resolv.conf unchanged. */
     const char *const *dns;
     size_t ndns;
     uint32_t flags;

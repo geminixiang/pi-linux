@@ -153,6 +153,28 @@ static void selftest(const char *dir, const char *elf, const char *memfd) {
     puts("Writable C ABI: bytes, mounts, reentrant readdir, script exec, orphan and reopen");
 }
 
+static void dns_test(const char *dir) {
+    pl_instance *inst = open_store(dir);
+    OK(pl_mkdir(inst, "/etc", 0755));
+    OK(pl_close(inst));
+    const char *servers[] = {"127.0.0.1", "fe80::1%4"};
+    struct pl_config cfg = { .abi = PL_ABI_VERSION, .store_dir = dir, .log_fd = 2,
+                             .dns = servers, .ndns = 2 };
+    OK(pl_open(&cfg, &inst));
+    OK(pl_close(inst));
+    servers[0] = "::1\noptions ignore";
+    verify(pl_open(&cfg, &inst) == PL_E_ARG && inst == NULL, "reject DNS directive injection");
+    inst = open_store(dir);
+    pl_file *f;
+    OK(pl_file_open(inst, "/etc/resolv.conf", PL_O_RDONLY, 0, &f));
+    char contents[128];
+    const char expected[] = "nameserver 127.0.0.1\nnameserver fe80::1%4\n";
+    verify(pl_file_read(f, contents, sizeof contents, 0) == sizeof expected - 1 &&
+           !memcmp(contents, expected, sizeof expected - 1), "read configured nameservers after reopen");
+    OK(pl_file_close(f));
+    OK(pl_close(inst));
+}
+
 static void install(const char *dir, const char *tar, const char *box, const char *musl) {
     pl_instance *inst = open_store_mode(dir, PL_STORE_BOOTSTRAP);
     OK(pl_mkdir(inst, "/bin", 0755));
@@ -169,7 +191,10 @@ static void install(const char *dir, const char *tar, const char *box, const cha
 static int status_exit(int status) { return status & 0x7f ? 128 + (status & 0x7f) : status >> 8; }
 
 int main(int argc, char **argv) {
-    if (argc == 5 && strcmp(argv[1], "--selftest") == 0) selftest(argv[2], argv[3], argv[4]);
+    if (argc == 5 && strcmp(argv[1], "--selftest") == 0) {
+        selftest(argv[2], argv[3], argv[4]);
+        dns_test(argv[2]);
+    }
     else if (argc == 6 && strcmp(argv[1], "--install") == 0) install(argv[2], argv[3], argv[4], argv[5]);
     else if (argc == 5 && strcmp(argv[1], "--copy") == 0) {
         pl_instance *inst = open_store(argv[2]);

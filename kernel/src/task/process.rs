@@ -23,7 +23,7 @@ pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
         MMAP => args[3] & u64::from(MAP_FIXED) != 0 || args[2] & 4 != 0,
         BRK | MUNMAP | MPROTECT | MADVISE | MREMAP | EXECVE | WAIT4 | RT_SIGACTION | RT_SIGPROCMASK
         | SIGALTSTACK | PIPE2 | SYS_READ | READV | PREAD64 | PPOLL | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT
-        | STATFS | FSTATFS | CLOCK_GETTIME | GETTIMEOFDAY | UNAME => true,
+        | STATFS | FSTATFS | CLOCK_GETTIME | GETTIMEOFDAY | UNAME | GETRANDOM => true,
         FCNTL => args[1] as u32 == F_GETLK,
         PRCTL => args[0] == control::PR_GET_NAME,
         PRLIMIT64 => args[3] != 0,

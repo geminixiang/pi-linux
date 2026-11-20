@@ -31,6 +31,7 @@ pub struct Options<'a> {
     pub root: &'a Path,
     pub store: Option<&'a Path>,
     pub raw_store: bool,
+    pub dns: &'a [&'a [u8]],
     pub interpreter: Option<&'a [u8]>,
     pub trace: bool,
     pub regprof: bool,
@@ -144,7 +145,9 @@ pub(crate) struct Instance {
 
 pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i32> {
     let start = Instant::now();
-    let fs = match opts.store { Some(path) => Vfs::open_store(path)?.0, None => Vfs::open_root(opts.root)? };
+    let resolv = crate::fs::dns::resolv_conf(opts.dns.iter().copied())?;
+    let mut fs = match opts.store { Some(path) => Vfs::open_store(path)?.0, None => Vfs::open_root(opts.root)? };
+    fs.write_resolv_conf(&resolv)?;
     let inst = Instance::new(fs, opts.store.is_some() && !opts.raw_store, opts.interpreter, opts.trace, opts.regprof, Config::default(), None)?;
     let proc = inst.spawn(argv, env, None, [0, 1, 2], false, false)?;
     let status = proc.wait(None)?;

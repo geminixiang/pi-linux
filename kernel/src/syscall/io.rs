@@ -129,6 +129,15 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
     }
 }
 
+pub(super) fn getrandom(mm: &mut Mm, [addr, count, flags, ..]: [u64; 6]) -> Result<(u64, Change), i32> {
+    if flags as u32 & !7 != 0 || flags as u32 & 6 == 6 { return Err(EINVAL); }
+    let count = count.min(READ_CAP as u64);
+    if count == 0 { return Ok((0, Change::default())); }
+    let mut data = buffer(count as usize)?;
+    crate::host::pool::random_bytes(&mut data).map_err(crate::host::map_error)?;
+    Ok((count, mm.copy_out(addr, &data)?))
+}
+
 fn buffer(len: usize) -> Result<Vec<u8>, i32> {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;

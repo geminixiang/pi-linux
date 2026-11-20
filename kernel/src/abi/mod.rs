@@ -130,6 +130,7 @@ pub(crate) const MPROTECT: u64 = 226;
 pub(crate) const MADVISE: u64 = 233;
 pub(crate) const WAIT4: u64 = 260;
 pub(crate) const RENAMEAT2: u64 = 276;
+pub(crate) const GETRANDOM: u64 = 278;
 pub(crate) const MEMFD_CREATE: u64 = 279;
 pub(crate) const FACCESSAT2: u64 = 439;
 

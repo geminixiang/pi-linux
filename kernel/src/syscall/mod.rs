@@ -118,6 +118,7 @@ impl Syscalls {
             EPOLL_CREATE1 | EPOLL_CTL | EPOLL_PWAIT | EPOLL_PWAIT2 => return self.epoll(files, mm, nr, args).into(),
             FLOCK => return self.flock(files, args[0], args[1] as u32).into(),
             MEMFD_CREATE => self.memfd(files, mm, fs, args[0], args[1]),
+            GETRANDOM => io::getrandom(mm, args),
             PPOLL => return self.ppoll(files, mm, args).into(),
             NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
             CLOCK_GETTIME | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),

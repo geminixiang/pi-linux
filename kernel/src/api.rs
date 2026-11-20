@@ -19,7 +19,7 @@ pub struct Mount { host: *const c_char, guest: *const c_char, flags: u32 }
 #[repr(C)]
 pub struct Open {
     abi: u32, store: *const c_char, ram: u64, max_tasks: u32, cpus: u32, log: i32,
-    mounts: *const Mount, nmounts: usize, _dns: *const *const c_char, ndns: usize, flags: u32,
+    mounts: *const Mount, nmounts: usize, dns: *const *const c_char, ndns: usize, flags: u32,
 }
 #[repr(C)]
 pub struct Spawn {
@@ -85,9 +85,13 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         if cfg.is_null() { return Err(ARG); }
         if cfg.cast::<u32>().read() != 1 { return Err(ABI); }
         let cfg = &*cfg;
-        if cfg.nmounts > 64 || cfg.nmounts != 0 && cfg.mounts.is_null() || cfg.ndns != 0 || cfg.flags & !7 != 0 || cfg.log < -1 {
+        if cfg.nmounts > 64 || cfg.nmounts != 0 && cfg.mounts.is_null() || cfg.ndns > crate::fs::dns::MAX_SERVERS
+            || cfg.ndns != 0 && cfg.dns.is_null() || cfg.flags & !7 != 0 || cfg.log < -1 {
             return Err(ARG);
         }
+        let dns = if cfg.ndns == 0 { &[] } else { std::slice::from_raw_parts(cfg.dns, cfg.ndns) };
+        let dns = dns.iter().map(|p| bytes(*p)).collect::<Result<Vec<_>, _>>()?;
+        let resolv = crate::fs::dns::resolv_conf(dns).map_err(|_| ARG)?;
         let store = Path::new(OsStr::from_bytes(bytes(cfg.store)?));
         let mounts = if cfg.nmounts == 0 { &[] } else { std::slice::from_raw_parts(cfg.mounts, cfg.nmounts) };
         let (mut fs, recovery) = match mounts {
@@ -124,6 +128,7 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
             }
         }
         let log = if cfg.log == -1 { None } else { Some(host::dup_file(cfg.log)?) };
+        fs.write_resolv_conf(&resolv)?;
         let inst = Instance::new(fs, recovery.is_some() && cfg.flags & 4 == 0, None, false, false, config, log)?;
         if let Some(r) = recovery {
             if r.journal_tail != 0 || r.garbage != 0 || !r.torn.is_empty() || !r.missing.is_empty() {
