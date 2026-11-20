@@ -43,7 +43,7 @@ struct Task {
 
 // Only used by Process::running while the kernel lock is held. The Task
 // withdraws the pointer before it can drop State; xl_kick only writes C's atomic.
-struct Lease(*mut xl::Cpu, usize, Instant);
+struct Lease(*mut xl::Cpu);
 unsafe impl Send for Lease {}
 
 struct Completion {
@@ -77,7 +77,7 @@ impl Process {
     }
 
     fn kick(&self) {
-        if let Some(Lease(cpu, _, _)) = self.running { unsafe { xl::xl_kick(cpu); } }
+        if let Some(Lease(cpu)) = self.running { unsafe { xl::xl_kick(cpu); } }
         if let Some(wake) = &self.host_wait { wake.notify(); }
     }
 }
@@ -173,9 +173,7 @@ impl Instance {
             blocked = false;
             if signals.stopped() { k = self.wait_lock(k); continue; }
 
-            k = { let _phase = profile::scope(profile::LEASE); self.lease(k, pid, &task) };
-            if k.stopping { break i32::from(signal::SIGKILL); }
-            if k.procs[&pid].running.is_none() { continue; }
+            k.procs.get_mut(&pid).unwrap().running = Some(Lease(cpu));
             drop(k);
             let event = {
                 let _phase = profile::scope(profile::CODE);
@@ -185,7 +183,7 @@ impl Instance {
                 }
             };
             k = self.lock();
-            self.unlease(&mut k, pid);
+            k.procs.get_mut(&pid).unwrap().running = None;
             if k.stopping { break i32::from(signal::SIGKILL); }
             if event == xl::SYSCALL {
                 let nr = unsafe { (*cpu).x[8] };

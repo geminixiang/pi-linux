@@ -337,10 +337,11 @@ enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
         }
         Pos pos = xl_lookup(cache, guest->pc);
         if (!pos) {
-            if (phase) phase(1);
+            if (phase) phase(2);
             xl_test_hook(cache, XL_LOCK_MISS);
             int error = pthread_mutex_lock(&cache->translator);
             if (error) { cpu->error = error; return XL_HOST_ERROR; }
+            if (phase) phase(1);
             pos = xl_lookup(cache, guest->pc);
             enum XlExit translated = pos ? XL_DISPATCH : translate(cpu, &pos);
             pthread_mutex_unlock(&cache->translator);

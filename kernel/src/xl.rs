@@ -66,8 +66,8 @@ pub(crate) struct State {
 }
 
 pub(crate) struct CacheOwner(NonNull<Cache>);
-// Access to the C arena (including stats/flush) requires the instance lock
-// and no outstanding lease, or the sole arena run lease outside that lock.
+// Concurrent xl_run calls share published blocks and lock on a miss. All
+// other arena operations require exclusive access or immutable metadata.
 unsafe impl Send for CacheOwner {}
 unsafe impl Sync for CacheOwner {}
 impl CacheOwner {
