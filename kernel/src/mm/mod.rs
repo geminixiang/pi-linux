@@ -2,6 +2,7 @@ mod file;
 #[cfg(feature = "xlat")]
 pub(crate) mod futex;
 pub(crate) mod leases;
+mod live;
 mod owned;
 mod pt;
 mod remap;
@@ -13,6 +14,8 @@ mod tests;
 
 pub(crate) use file::{FileId, FileSource, Reader as FileReader};
 pub(crate) use owned::PoolFrames;
+#[allow(unused_imports)] // Used by the StoreFs integration.
+pub(crate) use live::LiveFile;
 use owned::OwnedPage;
 pub(crate) use tmp::TmpObject;
 use file::Backing;
@@ -30,6 +33,8 @@ const CODE: u64 = 8;
 const PERMS: u8 = READ | WRITE | EXEC;
 // Internal retry, outside Linux's errno range; never returned to a guest.
 pub(crate) const RETRY_COPY_OUT: i32 = 4096;
+// A read fault wholly beyond EOF; guest copies convert this to EFAULT.
+pub(crate) const FILE_BUS: i32 = 4097;
 const MMAP_TOP: u64 = 0x6f_ffff_f000;
 const STACK_END: u64 = 0x7f_ffff_0000;
 const STACK_LIMIT: u64 = 8 << 20;
@@ -174,18 +179,25 @@ impl Mm {
             MAP_SHARED if prot & EXEC == 0 => Some(shared::Shared::default()),
             _ => return Err(errno::EINVAL),
         };
-        self.map_range(addr, len, flags & MAP_FIXED != 0, Vma { end: 0, prot, file: None, shared })
+        self.map_range(addr, len, flags & MAP_FIXED != 0, Vma { end: 0, prot, file: None, shared, live: None })
     }
 
     pub(crate) fn mmap_file(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Arc<FileSource>, offset: u64) -> Result<(u64, Change), i32> {
         if offset % PAGE != 0 { return Err(errno::EINVAL); }
-        self.map_range(addr, len, fixed, Vma { end: 0, prot, file: Some(Backing { file, offset }), shared: None })
+        self.map_range(addr, len, fixed, Vma { end: 0, prot, file: Some(Backing { file, offset }), shared: None, live: None })
+    }
+
+    #[cfg(test)] // No guest entry point until the filesystem publishes writes.
+    pub(crate) fn mmap_live(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Arc<LiveFile>, offset: u64) -> Result<(u64, Change), i32> {
+        if offset % PAGE != 0 || prot & (WRITE | EXEC) != 0 { return Err(errno::EINVAL); }
+        let live = live::LiveBacking { file, offset };
+        self.map_range(addr, len, fixed, Vma { end: 0, prot, file: None, shared: None, live: Some(live) })
     }
 
     fn map_range(&mut self, addr: u64, len: u64, fixed: bool, mut vma: Vma) -> Result<(u64, Change), i32> {
         if vma.prot & !PERMS != 0 || len == 0 { return Err(errno::EINVAL); }
         let len = page_up(len).ok_or(errno::ENOMEM)?;
-        if vma.file.as_ref().is_some_and(|f| f.offset.checked_add(len).is_none_or(|n| n > i64::MAX as u64)) { return Err(errno::EINVAL); }
+        if vma.file_offset().is_some_and(|off| off.checked_add(len).is_none_or(|n| n > i64::MAX as u64)) { return Err(errno::EINVAL); }
         let mut change = Change::default();
         let start = if fixed {
             let end = range(addr, len)?;
@@ -211,8 +223,8 @@ impl Mm {
 
     fn remove(&mut self, start: u64, end: u64) -> Change {
         let executable = self.code_shared && self.vmas.executable(start, end);
-        self.vmas.remove(start, end);
         let mut change = self.remove_ptes(start, end);
+        self.vmas.remove(start, end);
         change.flush_code |= executable;
         change
     }
@@ -233,7 +245,8 @@ impl Mm {
         let end = range(addr, page_up(len).ok_or(errno::ENOMEM)?)?;
         if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
         let spans = self.vmas.slice(addr, end);
-        if prot & EXEC != 0 && spans.iter().any(|(_, vma)| vma.shared.is_some()) { return Err(errno::EINVAL); }
+        if prot & EXEC != 0 && spans.iter().any(|(_, vma)| vma.shared.is_some() || vma.live.is_some()) { return Err(errno::EINVAL); }
+        if prot & WRITE != 0 && spans.iter().any(|(_, vma)| vma.live.is_some()) { return Err(crate::abi::EACCES); }
         self.vmas.remove(addr, end);
         let mut change = Change::default();
         let mut weakens = false;
@@ -318,6 +331,12 @@ impl Mm {
     fn ensure(&mut self, addr: u64, prot: u8) -> Result<u64, i32> {
         if let Some((start, v)) = self.vmas.get(addr) {
             if let Some(backing) = &v.file { return self.pt.ensure_file(addr, prot, backing, addr - start); }
+            if let Some(backing) = &v.live {
+                let pte = self.pt.get(addr);
+                if pte != 0 { return Ok(pte); }
+                let frame = backing.file.frame(backing.offset + addr - start)?;
+                return self.pt.ensure_shared(addr, prot, frame.addr());
+            }
             if let Some(backing) = &v.shared {
                 let pte = self.pt.get(addr);
                 if pte != 0 { return Ok(pte); }

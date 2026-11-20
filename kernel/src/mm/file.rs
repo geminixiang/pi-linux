@@ -64,16 +64,22 @@ impl FileSource {
 
     pub(super) fn load(&self, key: PageKey) -> Result<[u8; PAGE as usize], i32> {
         if key.offset >= key.size { return Err(abi::EFAULT); }
-        let mut data = [0; PAGE as usize];
-        let len = (key.size - key.offset).min(PAGE) as usize;
-        let mut offset = 0;
-        while offset < len {
-            let n = self.read_at(&mut data[offset..len], key.offset + offset as u64)?;
-            if n == 0 { break; } // object truncated since the mapping was created
-            offset += n;
-        }
-        Ok(data)
+        read_page(key.offset, key.size, |buf, at| self.read_at(buf, at))
     }
+}
+
+pub(super) fn read_page(off: u64, size: u64, read: impl Fn(&mut [u8], u64) -> Result<usize, i32>)
+    -> Result<[u8; PAGE as usize], i32>
+{
+    let mut data = [0; PAGE as usize];
+    let len = (size - off).min(PAGE) as usize;
+    let mut done = 0;
+    while done < len {
+        let n = read(&mut data[done..len], off + done as u64)?;
+        if n == 0 { break; } // a short object leaves zeros
+        done += n;
+    }
+    Ok(data)
 }
 
 #[derive(Clone)]

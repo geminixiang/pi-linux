@@ -499,8 +499,11 @@ impl Instance {
                         }
                         Err(e) => {
                             let _ = writeln!(k.log, "fault pc={:#x} addr={:#x} access={} errno={e}", regs.pc, regs.fault_addr, regs.fault_access);
-                            if e == ENOMEM { Event::simple(signal::SIGKILL) }
-                            else { Event::fault(signal::SIGSEGV, 1, regs.fault_addr) }
+                            match e {
+                                ENOMEM => Event::simple(signal::SIGKILL),
+                                crate::mm::FILE_BUS => Event::fault(signal::SIGBUS, 2, regs.fault_addr), // BUS_ADRERR
+                                _ => Event::fault(signal::SIGSEGV, 1, regs.fault_addr),
+                            }
                         }
                     }
                 }

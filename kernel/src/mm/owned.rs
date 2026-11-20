@@ -5,6 +5,10 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct OwnedPage { pool: Arc<Mutex<FramePool>>, frame: u64 }
 
 impl OwnedPage {
+    pub(super) fn from_retained(pool: &Arc<Mutex<FramePool>>, frame: u64) -> Self {
+        Self { pool: pool.clone(), frame }
+    }
+
     fn new(pool: &Arc<Mutex<FramePool>>) -> Result<Self, i32> {
         let frame = pool.lock().unwrap().alloc()?;
         Ok(Self { pool: pool.clone(), frame })
@@ -38,7 +42,7 @@ impl Drop for OwnedPage {
 }
 
 #[derive(Clone)]
-pub(crate) struct PoolFrames(Arc<Mutex<FramePool>>);
+pub(crate) struct PoolFrames(pub(super) Arc<Mutex<FramePool>>);
 impl PoolFrames {
     pub(crate) fn alloc(&self) -> Result<OwnedPage, i32> { OwnedPage::new(&self.0) }
 }

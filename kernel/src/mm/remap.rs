@@ -25,7 +25,7 @@ impl Mm {
             return Ok((from, change));
         }
         let mut span = self.vmas.slice(from, old_end).pop().unwrap().1;
-        if span.file.as_ref().is_some_and(|f| f.offset.checked_add(len).is_none_or(|n| n > i64::MAX as u64)) ||
+        if span.file_offset().is_some_and(|off| off.checked_add(len).is_none_or(|n| n > i64::MAX as u64)) ||
             span.shared.as_ref().is_some_and(|s| s.offset.checked_add(len).is_none()) {
             return Err(errno::EINVAL);
         }

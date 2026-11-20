@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, Release}
 
 use crate::host::pool::Mapping;
 
-use super::{errno, CODE, LIMIT, PAGE, WRITE, file::{Backing, PageKey}};
+use super::{errno, CODE, LIMIT, PAGE, WRITE, file::{Backing, PageKey}, live::LiveKey};
 
 pub(super) const FLAGS: u64 = PAGE - 1;
 const SHARED: u64 = 1 << 4;
@@ -15,6 +15,7 @@ pub(super) struct FramePool {
     mapping: Mapping,
     refs: Vec<u32>,
     free: BinaryHeap<Reverse<usize>>,
+    pub(super) live: BTreeMap<LiveKey, u64>,
     file: BTreeMap<PageKey, u64>,
 }
 
@@ -33,7 +34,7 @@ impl FramePool {
         if mapping.base.as_ptr().addr() & FLAGS as usize != 0 {
             return Err(errno::ENOMEM);
         }
-        Ok(Self { mapping, refs: Vec::new(), free: BinaryHeap::new(), file: BTreeMap::new() })
+        Ok(Self { mapping, refs: Vec::new(), free: BinaryHeap::new(), live: BTreeMap::new(), file: BTreeMap::new() })
     }
 
     fn available(&self) -> usize {
@@ -41,6 +42,13 @@ impl FramePool {
     }
 
     fn reclaim(&mut self, n: usize) {
+        if self.available() >= n { return; }
+        let keys = self.live.iter().filter(|(_, frame)| !self.shared(**frame))
+            .map(|(key, _)| *key).take(n - self.available()).collect::<Vec<_>>();
+        for key in keys {
+            let frame = self.live.remove(&key).unwrap();
+            self.release(frame);
+        }
         if self.available() >= n { return; }
         let keys = self.file.iter().filter(|(_, frame)| !self.shared(**frame))
             .map(|(key, _)| *key).take(n - self.available()).collect::<Vec<_>>();
@@ -82,7 +90,12 @@ impl FramePool {
         if self.refs[index] == 0 { self.free.push(Reverse(index)); }
     }
 
-    fn shared(&self, pte: u64) -> bool { self.refs[self.index(pte)] > 1 }
+    pub(super) fn shared(&self, pte: u64) -> bool { self.refs[self.index(pte)] > 1 }
+
+    #[cfg(test)]
+    pub(super) fn ref_count(&self, pte: u64) -> u32 { self.refs[self.index(pte)] }
+    #[cfg(test)]
+    pub(super) fn snapshot_count(&self) -> usize { self.file.len() }
 
     fn copy_frame(&mut self, old: u64) -> Result<u64, i32> {
         let frame = self.alloc()?;
@@ -135,9 +148,10 @@ impl PageTable {
         self.pool.lock().unwrap().refs.len() * PAGE as usize
     }
 
-    #[cfg(feature = "xlat")]
+    #[cfg(any(test, feature = "xlat"))]
     pub(super) fn audit_idle(&self) -> Result<usize, i32> {
         let pool = self.pool.lock().unwrap();
+        if !pool.live.is_empty() { return Err(errno::EIO); } // no live file survives its last VMA
         let mut expected = vec![0; pool.refs.len()];
         expected[pool.index(self.root)] = 1;
         for &frame in pool.file.values() { expected[pool.index(frame)] += 1; }
