@@ -20,7 +20,13 @@ impl Caches {
 
     pub fn save(&mut self, task: &Task, space: &space::Space) {
         if !space.exclusive_arena() { return; }
-        if unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) } == 0 { return; }
+        let saved = unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) };
+        if let Some(trace) = space.arena.memory_trace() {
+            let cache = space.arena.as_ptr();
+            let pages = unsafe { xl::xl_cache_saved_pages(cache, std::ptr::null_mut(), 0) };
+            trace.record(format_args!("snapshot\t{cache:p}\t{saved}\t{pages}"));
+        }
+        if saved == 0 { return; }
         let id = key(&task.image);
         self.idle.retain(|(other, _)| *other != id);
         if self.idle.len() == 8 { self.idle.pop_front(); }
@@ -43,12 +49,14 @@ impl space::Space {
         let mut pages = vec![0; len];
         unsafe { xl::xl_cache_saved_pages(cache, pages.as_mut_ptr(), pages.len()); }
         for va in pages { let _ = self.mm.fault(va, crate::mm::EXEC); }
-        unsafe { xl::xl_cache_reuse(task.state.cpu.as_ptr()); }
+        let hit = unsafe { xl::xl_cache_reuse(task.state.cpu.as_ptr()) };
+        if let Some(trace) = self.arena.memory_trace() { trace.record(format_args!("reuse\t{cache:p}\t{hit}")); }
     }
 }
 
-pub(super) fn fresh(dual: bool, profile: bool) -> Result<Arena, i32> {
-    let arena = Arc::new(xl::CacheOwner::new(dual)?);
+pub(super) fn fresh(dual: bool, profile: bool, trace: Option<&Arc<profile::memory::MemoryTrace>>) -> Result<Arena, i32> {
+    let mut arena = xl::CacheOwner::new(dual)?;
     unsafe { xl::xl_cache_set_regprof(arena.as_ptr(), profile.into()); }
-    Ok(arena)
+    if let Some(trace) = trace { arena.watch(trace); }
+    Ok(Arc::new(arena))
 }

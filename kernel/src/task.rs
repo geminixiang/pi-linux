@@ -140,6 +140,7 @@ pub(crate) struct Instance {
     regprof: bool,
     config: Config,
     profiler: Option<Arc<profile::Profiler>>,
+    memory: Option<Arc<profile::memory::MemoryTrace>>,
     log_fd: Mutex<Option<std::fs::File>>,
 }
 

@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Summarize PL_MEMORY_PROFILE events; shared and idle arenas count once in the total."""
+import argparse
+import json
+import os
+from pathlib import Path
+
+
+def summarize(path, page):
+    arenas = {}  # id -> (reserved, metadata, emitted, slots, highest offset written)
+    bindings = {}  # (space, tid) -> (pid, arena)
+    peaks = [0] * 6
+    processes = {}
+    images = {}
+    hits = misses = 0
+    snapshot_rejections = []
+    pool = None
+    with path.open() as stream:
+        for line in stream:
+            assert pool is None, 'events after pool summary'
+            op, *args = line.rstrip('\n').split('\t')
+            if op == 'alloc':
+                arena, reserve, metadata = args
+                assert arena not in arenas
+                arenas[arena] = (int(reserve), int(metadata), 0, 0, 0)
+            elif op == 'use':
+                arena, size, slots = args
+                reserve, metadata, _, _, touched = arenas[arena]
+                size, slots = int(size), int(slots)
+                arenas[arena] = (reserve, metadata, size, slots, max(size, touched))
+            elif op == 'free':
+                arena, = args
+                assert all(a != arena for _, a in bindings.values())
+                del arenas[arena]
+            elif op == 'bind':
+                space, tid, pid, arena = args
+                assert (space, tid) not in bindings and arena in arenas
+                bindings[space, tid] = (pid, arena)
+            elif op == 'move':
+                space, arena = args
+                assert arena in arenas
+                for key, (pid, _) in bindings.items():
+                    if key[0] == space:
+                        bindings[key] = (pid, arena)
+            elif op == 'unbind':
+                del bindings[tuple(args)]
+            elif op == 'image':
+                pid, image = args
+                images.setdefault(pid, []).append(image)
+            elif op == 'fork':
+                pid, parent = args
+                images[pid] = images[parent][-1:]
+            elif op == 'snapshot':
+                arena, ok, saved_pages = args
+                assert arena in arenas and ok in ('0', '1')
+                if ok == '0':
+                    snapshot_rejections.append(int(saved_pages))
+            elif op == 'reuse':
+                arena, hit = args
+                assert arena in arenas and hit in ('0', '1')
+                hits += hit == '1'
+                misses += hit == '0'
+            elif op == 'pool':
+                pool, = map(int, args)
+            else:
+                raise ValueError(f'unknown event: {line!r}')
+
+            summed = [sum(a[i] for a in arenas.values()) for i in range(4)]
+            touched = sum((a[4] + page - 1) // page * page for a in arenas.values())
+            peaks = list(map(max, zip(peaks, [*summed, touched, len(arenas)])))
+            by_process = {}
+            for pid, arena in bindings.values():
+                by_process.setdefault(pid, set()).add(arena)
+            for pid, ids in by_process.items():
+                current = [sum(arenas[i][field] for i in ids) for field in (2, 3)]
+                processes[pid] = list(map(max, zip(processes.get(pid, [0, 0]), current)))
+
+    assert pool is not None and not arenas and not bindings, 'incomplete memory profile'
+    return {
+        'instance_peaks': dict(zip(('arena_bytes_reserved', 'arena_metadata_bytes', 'arena_bytes_used',
+                                    'slots_used', 'code_pages_touched_bytes', 'arenas'), peaks)),
+        'guest_pool_peak_bytes': pool,
+        'image_cache_hits': hits,
+        'image_cache_validation_misses': misses,
+        'image_cache_rejected_snapshot_page_counts': snapshot_rejections,
+        'process_peaks': {
+            pid: {'arena_bytes_used': size, 'slots_used': slots, 'images': images.get(pid, [])}
+            for pid, (size, slots) in processes.items()
+        },
+    }
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('trace', type=Path)
+    cli.add_argument('--host-page-bytes', type=int, default=os.sysconf('SC_PAGE_SIZE'))
+    args = cli.parse_args()
+    print(json.dumps(summarize(args.trace, args.host_page_bytes), indent=2))

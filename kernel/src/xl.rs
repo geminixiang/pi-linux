@@ -1,6 +1,10 @@
 use std::ffi::{c_int, c_void};
 use std::mem::{align_of, offset_of, size_of};
 use std::ptr::NonNull;
+use std::sync::Arc;
+use crate::profile::memory::{self, MemoryTrace};
+
+const ARENA_BYTES: usize = 32 << 20;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
@@ -55,6 +59,7 @@ unsafe extern "C" {
     pub fn xl_cache_saved_pages(cache: *const Cache, out: *mut u64, cap: usize) -> usize;
     pub fn xl_cache_reuse(cpu: *mut Cpu) -> c_int;
     pub fn xl_cache_stats(cache: *const Cache, out: *mut u64);
+    fn xl_cache_observe(cache: *mut Cache, cb: extern "C" fn(*const c_void, *const Cache, usize, usize), ctx: *const c_void) -> usize;
     pub fn xl_regprof(cache: *const Cache, out: *mut u64);
     pub fn xl_classify(word: u32) -> c_int;
     pub fn xl_guest_hwcap() -> u64;
@@ -64,7 +69,7 @@ pub(crate) struct State {
     pub cpu: NonNull<Cpu>,
 }
 
-pub(crate) struct CacheOwner(NonNull<Cache>);
+pub(crate) struct CacheOwner(NonNull<Cache>, Option<Arc<MemoryTrace>>);
 // Concurrent xl_run calls share published blocks and lock on a miss. All
 // other arena operations require exclusive access or immutable metadata.
 unsafe impl Send for CacheOwner {}
@@ -72,8 +77,8 @@ unsafe impl Sync for CacheOwner {}
 impl CacheOwner {
     pub fn new(dual: bool) -> Result<Self, i32> {
         let mut error = 0;
-        let p = unsafe { xl_cache_new_mode(32 << 20, dual.into(), &mut error) };
-        NonNull::new(p).map(Self).ok_or_else(|| {
+        let p = unsafe { xl_cache_new_mode(ARENA_BYTES, dual.into(), &mut error) };
+        NonNull::new(p).map(|p| Self(p, None)).ok_or_else(|| {
             // The Android and guest errno ABIs are both Linux aarch64. Keep the
             // original policy denial errno, including values not used by guest syscalls.
             #[cfg(target_os = "android")]
@@ -83,9 +88,20 @@ impl CacheOwner {
         })
     }
     pub fn as_ptr(&self) -> *mut Cache { self.0.as_ptr() }
+    pub fn memory_trace(&self) -> Option<&Arc<MemoryTrace>> { self.1.as_ref() }
+    pub fn watch(&mut self, trace: &Arc<MemoryTrace>) {
+        let ptr = self.as_ptr();
+        let bytes = unsafe { xl_cache_observe(ptr, memory::arena, Arc::as_ptr(trace).cast()) };
+        trace.record(format_args!("alloc\t{ptr:p}\t{ARENA_BYTES}\t{bytes}"));
+        self.1 = Some(trace.clone());
+    }
 }
 impl Drop for CacheOwner {
-    fn drop(&mut self) { unsafe { xl_cache_free(self.as_ptr()); } }
+    fn drop(&mut self) {
+        let ptr = self.as_ptr();
+        if let Some(trace) = self.memory_trace() { trace.record(format_args!("free\t{ptr:p}")); }
+        unsafe { xl_cache_free(ptr); }
+    }
 }
 // The worker owns execution. The kernel shares ownership of the allocation
 // so it can kick a running CPU, or bind/flush it only when it isn't running.

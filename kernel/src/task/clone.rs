@@ -54,7 +54,7 @@ impl Instance {
                 invalidation_failed |= space.flush(change, self.config.dual, false).is_err();
             }
         }
-        space.attach(child, &task.state, regs);
+        space.attach(child, pid, &task.state, regs);
         let signals = k.threads[&tid].signals.fork(true);
         k.threads.insert(child, Thread::new(pid, child, task, signals, k.threads[&tid].comm));
         k.procs.get_mut(&pid).unwrap().tids.insert(child);

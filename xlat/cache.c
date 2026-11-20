@@ -156,12 +156,21 @@ void xl_cache_stats(const XlCache *cache, uint64_t out[2]) {
     out[0] = cache->nblocks;
     out[1] = cache->nbytes;
 }
+size_t xl_cache_observe(XlCache *cache, void (*observe)(const void *, const XlCache *, size_t, size_t), const void *ctx) {
+    cache->observer = observe;
+    cache->observer_ctx = ctx;
+    return sizeof(*cache);
+}
+static void usage(const XlCache *cache) {
+    if (cache->observer) cache->observer(cache->observer_ctx, cache, 4u * cache->end, cache->nslots);
+}
 void xl_cache_flush(XlCache *cache) {
     collect(cache, cache->regs);
     cache->generation++;
     cache->nsaved = 0;
     cache->end = cache->nslots = cache->nlinks = 0;
     memset(cache->blocks, 0, sizeof(cache->blocks));
+    usage(cache);
 }
 void xl_cache_free(XlCache *cache) {
     if (!cache) return;
@@ -302,6 +311,7 @@ static enum XlExit translate(Cpu *cpu, Pos *pos) {
     block->pending = 0;
     cache->nblocks++;
     cache->nbytes += 4 * (cache->end - start);
+    usage(cache);
     return XL_DISPATCH;
 }
 void xl_cpu_set_guard(XlCpu *guest, int enabled) { ((Cpu *)guest)->guard = enabled != 0; }

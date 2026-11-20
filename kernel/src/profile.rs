@@ -1,4 +1,6 @@
 //! Opt-in wall sampler. Each live worker publishes its innermost activity.
+pub(crate) mod memory;
+
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -53,7 +55,10 @@ struct Metrics {
     lock_wait_ns: AtomicU64,
     revocation_ns: AtomicU64,
     drain_ns: AtomicU64,
+    drain_max_ns: AtomicU64,
+    revocation_max_ns: AtomicU64,
     revocations: AtomicU64,
+    with_runner: AtomicU64,
 }
 
 impl Profiler {
@@ -61,10 +66,15 @@ impl Profiler {
         self.metrics.lock_wait_ns.fetch_add(elapsed.as_nanos() as u64, Relaxed);
     }
 
-    pub(crate) fn revocation(&self, elapsed: Duration, drain: Duration) {
-        self.metrics.revocation_ns.fetch_add(elapsed.as_nanos() as u64, Relaxed);
-        self.metrics.drain_ns.fetch_add(drain.as_nanos() as u64, Relaxed);
+    pub(crate) fn revocation(&self, elapsed: Duration, drain: Duration, with_runner: bool) {
+        let elapsed = elapsed.as_nanos() as u64;
+        let drain = drain.as_nanos() as u64;
+        self.metrics.revocation_ns.fetch_add(elapsed, Relaxed);
+        self.metrics.drain_ns.fetch_add(drain, Relaxed);
+        self.metrics.revocation_max_ns.fetch_max(elapsed, Relaxed);
+        self.metrics.drain_max_ns.fetch_max(drain, Relaxed);
         self.metrics.revocations.fetch_add(1, Relaxed);
+        self.metrics.with_runner.fetch_add(u64::from(with_runner), Relaxed);
     }
 
     pub(crate) fn start(tasks: usize) -> Option<std::sync::Arc<Self>> {
@@ -101,7 +111,10 @@ impl Profiler {
                 let _ = writeln!(f, "kernel_contended_wait_sum\t{:.9}", totals.lock_wait_ns.load(Relaxed) as f64 / 1e9);
                 let _ = writeln!(f, "mm_revocation_sum\t{:.9}", totals.revocation_ns.load(Relaxed) as f64 / 1e9);
                 let _ = writeln!(f, "mm_drain_sum\t{:.9}", totals.drain_ns.load(Relaxed) as f64 / 1e9);
-                let _ = writeln!(f, "mm_revocation_count\t{}",  totals.revocations.load(Relaxed));
+                let _ = writeln!(f, "mm_revocation_max\t{:.9}", totals.revocation_max_ns.load(Relaxed) as f64 / 1e9);
+                let _ = writeln!(f, "mm_drain_max\t{:.9}", totals.drain_max_ns.load(Relaxed) as f64 / 1e9);
+                let _ = writeln!(f, "mm_revocation_count\t{}", totals.revocations.load(Relaxed));
+                let _ = writeln!(f, "mm_revocation_with_runner_count\t{}", totals.with_runner.load(Relaxed));
                 for (id, seconds) in times.iter().enumerate().filter(|(_, t)| **t > 0.0) {
                     let name = match id {
                         WAIT => "no_active_worker", OTHER => "kernel_other", CODE => "translated_code",

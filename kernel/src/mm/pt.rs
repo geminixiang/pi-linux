@@ -129,6 +129,13 @@ impl PageTable {
     }
 
     #[cfg(feature = "xlat")]
+    pub(super) fn peak_pool_bytes(&self) -> usize {
+        // alloc grows refs only when the free heap is empty, so every index
+        // was simultaneously owned at least once, including tables and cache.
+        self.pool.lock().unwrap().refs.len() * PAGE as usize
+    }
+
+    #[cfg(feature = "xlat")]
     pub(super) fn audit_idle(&self) -> Result<usize, i32> {
         let pool = self.pool.lock().unwrap();
         let mut expected = vec![0; pool.refs.len()];

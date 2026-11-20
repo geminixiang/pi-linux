@@ -58,6 +58,8 @@ int xl_cache_snapshot(XlCpu *);
 size_t xl_cache_saved_pages(const XlCache *, uint64_t *out, size_t cap);
 int xl_cache_reuse(XlCpu *);
 void xl_cache_stats(const XlCache *, uint64_t out[2]);
+// Set on a fresh cache. Observers run under the translator lock or during a stopped flush.
+size_t xl_cache_observe(XlCache *, void (*)(const void *, const XlCache *, size_t, size_t), const void *);
 /* Only before translation. Disabling is for single-task benchmarks. */
 void xl_cache_set_poll(XlCache *, int enable);
 void xl_clear_exclusive(XlCpu *);

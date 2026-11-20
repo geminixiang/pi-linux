@@ -21,6 +21,8 @@ enum { REUSE_PAGES = 64 };
 typedef struct { uint64_t va; uint8_t bytes[GUEST_PAGE_SIZE]; } SavedPage;
 struct XlCache {
     SavedPage *snapshot;
+    void (*observer)(const void *, const XlCache *, size_t, size_t);
+    const void *observer_ctx;
     unsigned nsaved;
     uint32_t *code, *exec;
     pthread_mutex_t translator;

@@ -35,11 +35,12 @@ impl Instance {
         let pool = crate::mm::Mm::new(config.ram_bytes)?;
         if system { fs.attach_system(&pool, config.ram_bytes)?; }
         let profiler = profile::Profiler::start(config.max_tasks as usize);
+        let memory = profile::memory::MemoryTrace::start().map_err(crate::host::map_error)?;
         let inst = Arc::new(Self {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
                 next_pid: REAPER_PID + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
                 futexes: futex::Futexes::default() }),
-            wake: Condvar::new(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, log_fd: Mutex::new(log_fd),
+            wake: Condvar::new(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, memory, log_fd: Mutex::new(log_fd),
         });
         inst.init_timer_worker()?;
         Ok(inst)
@@ -61,7 +62,7 @@ impl Instance {
         signal::map_trampoline(&mut image.mm)?;
         let cached = k.caches.take(&image);
         let reuse = cached.is_some();
-        let arena = match cached { Some(arena) => arena, None => cache::fresh(self.config.dual, self.regprof)? };
+        let arena = match cached { Some(arena) => arena, None => cache::fresh(self.config.dual, self.regprof, self.memory.as_ref())? };
         let state = Arc::new(xl::State::new(self.config.fault_guard)?);
         let mut syscalls = Syscalls::with_stdio(&mut k.files, fds, strict)?;
         syscalls.cwd = cwd;
@@ -76,7 +77,8 @@ impl Instance {
         let image = image.map_mm(|mm| k.spaces.insert(mm, arena));
         let task = Task { image, state, deadline: None, clear_child_tid: 0 };
         let space = &mut k.spaces[task.image.mm];
-        space.attach(id, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        if let Some(trace) = &self.memory { trace.record(format_args!("image\t{id}\t{:?}", String::from_utf8_lossy(path))); }
+        space.attach(id, id, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
         if reuse { space.reuse(&task); }
         let done = Arc::new(Completion {
             status: AtomicI32::new(RUNNING),
@@ -115,6 +117,9 @@ impl Instance {
         drop(k);
         if let Some(worker) = self.timer_worker.lock().unwrap().take() { let _ = worker.join(); }
         if let Some(profiler) = &self.profiler { profiler.finish(); }
+        if let Some(trace) = &self.memory {
+            trace.finish(self.lock().pool.peak_pool_bytes()).map_err(crate::host::map_error)?;
+        }
         result
     }
 
@@ -267,7 +272,7 @@ impl Instance {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
                 1 => panic!("injected Linux-layer panic"),
                 2 => {
-                    let arena = cache::fresh(inst.config.dual, false)?;
+                    let arena = cache::fresh(inst.config.dual, false, None)?;
                     let state = xl::State::new(inst.config.fault_guard)?;
                     unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), std::ptr::null(), arena.as_ptr()); }
                     let mut detail = 0;

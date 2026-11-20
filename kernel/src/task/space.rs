@@ -8,6 +8,7 @@ use std::ops::{Index, IndexMut};
 pub(super) struct SpaceId(pub(super) u64);
 
 pub(super) struct Space {
+    id: SpaceId,
     pub mm: Mm,
     pub arena: cache::Arena,
     pub cpus: BTreeMap<u32, Arc<xl::State>>,
@@ -25,7 +26,7 @@ impl Spaces {
     pub fn insert(&mut self, mm: Mm, arena: cache::Arena) -> SpaceId {
         let id = SpaceId(self.next);
         self.next = self.next.checked_add(1).unwrap();
-        self.by_id.insert(id, Space { mm, arena, cpus: BTreeMap::new(), leases: Leases::default(), membarrier: false });
+        self.by_id.insert(id, Space { id, mm, arena, cpus: BTreeMap::new(), leases: Leases::default(), membarrier: false });
         id
     }
 
@@ -33,6 +34,7 @@ impl Spaces {
         let space = &mut self[id];
         space.leases.leave(tid);
         space.cpus.remove(&tid).unwrap();
+        if let Some(trace) = space.arena.memory_trace() { trace.record(format_args!("unbind\t{}\t{tid}", id.0)); }
         if space.cpus.is_empty() { self.by_id.remove(&id); }
     }
 
@@ -53,7 +55,7 @@ impl IndexMut<SpaceId> for Spaces {
 }
 
 impl Space {
-    pub fn attach(&mut self, tid: u32, state: &Arc<xl::State>, regs: xl::Cpu) {
+    pub fn attach(&mut self, tid: u32, pid: u32, state: &Arc<xl::State>, regs: xl::Cpu) {
         let cpu = state.cpu.as_ptr();
         let (base, len) = self.mm.pool_bounds();
         unsafe {
@@ -62,17 +64,21 @@ impl Space {
             xl::xl_cpu_bind(cpu, self.mm.root(), self.arena.as_ptr());
         }
         assert!(self.cpus.insert(tid, state.clone()).is_none());
+        if let Some(trace) = self.arena.memory_trace() {
+            trace.record(format_args!("bind\t{}\t{tid}\t{pid}\t{:p}", self.id.0, self.arena.as_ptr()));
+        }
     }
 
     pub fn flush(&mut self, change: Change, dual: bool, profile: bool) -> Result<(), i32> {
         if !change.flush_code && !change.flush_tlb { return Ok(()); }
         assert!(self.leases.drained());
         if change.flush_code && Arc::strong_count(&self.arena) > 1 {
-            let next = cache::fresh(dual, profile)?;
+            let next = cache::fresh(dual, profile, self.arena.memory_trace())?;
             for state in self.cpus.values() {
                 unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), self.mm.root(), next.as_ptr()); }
             }
             self.mm.share_code(false);
+            if let Some(trace) = next.memory_trace() { trace.record(format_args!("move\t{}\t{:p}", self.id.0, next.as_ptr())); }
             self.arena = next;
         } else {
             if change.flush_tlb {
@@ -87,6 +93,7 @@ impl Space {
 pub(super) struct Stop {
     started: Instant,
     drained: Instant,
+    with_runner: bool,
 }
 
 impl Instance {
@@ -102,18 +109,19 @@ impl Instance {
         if k.spaces[id].cpus.len() == 1 { return (k, None); }
         let start = Instant::now();
         let space = &mut k.spaces[id];
+        let with_runner = !space.leases.drained();
         for runner in space.leases.stop(tid) {
             unsafe { xl::xl_kick(space.cpus[&runner].cpu.as_ptr()); }
         }
         while !k.spaces[id].leases.drained() { k = self.wait_lock(k); }
-        (k, Some(Stop { started: start, drained: Instant::now() }))
+        (k, Some(Stop { started: start, drained: Instant::now(), with_runner }))
     }
 
     pub(super) fn resume(&self, k: &mut Kernel, id: SpaceId, tid: u32, stop: Option<Stop>) {
         if let Some(stop) = stop {
             k.spaces[id].leases.resume(tid);
             if let Some(profiler) = &self.profiler {
-                profiler.revocation(stop.started.elapsed(), stop.drained.duration_since(stop.started));
+                profiler.revocation(stop.started.elapsed(), stop.drained.duration_since(stop.started), stop.with_runner);
             }
             self.wake.notify_all();
         }
@@ -132,14 +140,14 @@ mod tests {
         mm.fault(a, EXEC).unwrap();
         mm.protect_code(a).unwrap();
         let fork_mm = mm.fork().unwrap();
-        let arena = cache::fresh(false, false).unwrap();
+        let arena = cache::fresh(false, false, None).unwrap();
         let addr = arena.as_ptr();
         let mut spaces = Spaces::default();
         let id = spaces.insert(mm, arena.clone());
         let sibling = spaces.insert(fork_mm, arena);
         for (space, tid) in [(id, 1), (id, 2), (id, 3), (sibling, 4), (id, 5)] {
             let state = Arc::new(xl::State::new(false).unwrap());
-            spaces[space].attach(tid, &state, xl::Cpu { x: [u64::from(tid); 31], ..xl::Cpu::default() });
+            spaces[space].attach(tid, tid, &state, xl::Cpu { x: [u64::from(tid); 31], ..xl::Cpu::default() });
         }
         // vfork attaches to the same mm without interrupting another runner.
         assert!(spaces[id].leases.take(2));

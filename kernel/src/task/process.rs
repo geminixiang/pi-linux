@@ -150,7 +150,7 @@ impl Instance {
         let fork_mm = if vfork { None } else {
             let space = &mut k.spaces[parent_space];
             let share = !self.regprof;
-            let arena = if share { space.arena.clone() } else { cache::fresh(self.config.dual, self.regprof)? };
+            let arena = if share { space.arena.clone() } else { cache::fresh(self.config.dual, self.regprof, self.memory.as_ref())? };
             let mut mm = space.mm.fork()?;
             // The parent lost W even if the host-thread allocation below fails.
             space.flush(Change { flush_tlb: true, flush_code: false }, self.config.dual, self.regprof)?;
@@ -169,7 +169,8 @@ impl Instance {
         let mut image = task.image.clone();
         image.mm = fork_mm.map_or(parent_space, |(mm, arena)| k.spaces.insert(mm, arena));
         let child_task = Task { image, state, deadline: None, clear_child_tid: 0 };
-        k.spaces[child_task.image.mm].attach(child, &child_task.state, regs);
+        if let Some(trace) = &self.memory { trace.record(format_args!("fork\t{child}\t{tgid}")); }
+        k.spaces[child_task.image.mm].attach(child, child, &child_task.state, regs);
         let parent = &k.procs[&tgid];
         let mut p = Process::new(child, tgid, group, session, &child_task, parent.comm.clone(), syscalls, None);
         p.actions = parent.actions.clone();
@@ -207,7 +208,7 @@ impl Instance {
         let arena = match saved {
             Some(arena) => arena,
             None if same => space.arena.clone(),
-            None => cache::fresh(self.config.dual, self.regprof)?,
+            None => cache::fresh(self.config.dual, self.regprof, self.memory.as_ref())?,
         };
         if alone { account(&mut k.stats, &mut k.regprof, &k.spaces[prior].arena, self.regprof); }
         if !same { k.caches.save(task, &k.spaces[prior]); }
@@ -234,7 +235,8 @@ impl Instance {
         thread.comm = control::name_bytes(&proc.comm);
         k.update_proc(tgid);
         let space = &mut k.spaces[task.image.mm];
-        space.attach(pid, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        if let Some(trace) = &self.memory { trace.record(format_args!("image\t{tgid}\t{:?}", String::from_utf8_lossy(&task.image.path))); }
+        space.attach(pid, tgid, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
         if reuse { space.reuse(task); }
         k.spaces.remove_task(prior, pid);
         k.procs.get_mut(&tgid).unwrap().vfork_parent = None;

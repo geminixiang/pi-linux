@@ -88,6 +88,8 @@ impl Mm {
 
     #[cfg(feature = "xlat")]
     pub(crate) fn audit_idle_pool(&self) -> Result<usize, i32> { self.pt.audit_idle() }
+    #[cfg(feature = "xlat")]
+    pub(crate) fn peak_pool_bytes(&self) -> usize { self.pt.peak_pool_bytes() }
 
     pub(crate) fn root(&self) -> *mut u64 { self.pt.root() }
     pub(crate) fn pool_bounds(&self) -> (*mut u8, usize) { self.pt.bounds() }
