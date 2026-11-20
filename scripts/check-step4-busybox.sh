@@ -6,6 +6,7 @@ archive=${1:?usage: check-step4-busybox.sh ALPINE_ARCHIVE BUSYBOX_SOURCE BUSYBOX
 source=${2:?BusyBox 1.37.0 source tarball required}
 config=${3:?Alpine BusyBox configuration required}
 out=${4:-build/step4/busybox-check}
+printf '4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de  %s\n' "$archive" | shasum -a 256 -c -
 printf '65b29f6085cd79ab5f032d7e4299534a86c3efad240e78c16186a19bf847fcca  %s\n' "$config" | shasum -a 256 -c -
 printf '3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4  %s\n' "$source" | shasum -a 256 -c -
 mkdir -p "$out"
@@ -46,9 +47,13 @@ docker run --pull=never --rm --mount type=bind,source=/proc,target=/native/proc,
 /usr/bin/time -p build/store-embed --run "$run/store" / /bin/busybox sh -c "$suite" >"$run/guest.out" 2>"$run/guest.err" && guest=0 || guest=$?
 printf 'native=%d guest=%d\n' "$native" "$guest" | tee "$run/status.txt"
 for arm in native guest; do
-    awk '/^FAIL: /' "$run/$arm.out" | LC_ALL=C sort > "$run/$arm.fail"
+    awk '/^FAIL: /' "$run/$arm.out" | LC_ALL=C sort -u > "$run/$arm.fail"
+    printf '%s unique failures=%s real_seconds=%s\n' "$arm" "$(wc -l < "$run/$arm.fail" | tr -d ' ')" \
+        "$(awk '/^real / { print $2 }' "$run/$arm.err" | tail -1)"
 done
 printf 'BusyBox logs: %s\n' "$run"
+awk '/^real / { if (NR == FNR) native=$2; else guest=$2 }
+     END { if (native > 0 && guest > 0) printf "Guest / native: %.2fx\n", guest/native }' "$run/native.err" "$run/guest.err"
 diff -u "$run/native.fail" "$run/guest.fail"
 test "$native" -le 1 && test "$guest" -le 1
 for arm in native guest; do grep -q '^PASS:' "$run/$arm.out"; done
