@@ -58,7 +58,7 @@ mod tests {
         assert!(leases.drained() && leases.stopped());
         let change = mm.munmap(va, PAGE).unwrap();
         if change.flush_tlb { tlbs.fill(None); }
-        if change.flush_code { cache = None; }
+        if change.code.any() { cache = None; }
         assert_eq!(mm.pt.get(va), 0);
         assert_eq!(tlbs, [None; 3]);
         assert_eq!(cache, None);

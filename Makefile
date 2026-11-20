@@ -31,7 +31,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 
 .PHONY: check check-local
 check: build/step8-shared-map build/vdso-counter build/vdso-clock
-check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout
+check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
 	./build/t1-mac
@@ -51,6 +51,11 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 	./build/pilinux-mac run --root . /build/step5-notify
 	./build/pilinux-mac run --root . /build/step5-thread-exec
 	./build/pilinux-mac run --root . /build/step5-thread-code
+	./build/pilinux-mac run --root . /build/code-pages
+	@profile=$$(mktemp); trap 'rm -f "$$profile"' EXIT; \
+		PL_XLAT_PROFILE="$$profile" ./build/pilinux-mac run --root . /build/code-pages sibling && \
+		awk '$$1 == "block" && length($$4) < 8 { n++; if (seen[$$2 FS $$3 FS $$4]++) again++ } \
+			END { print "code pages: " n " image blocks, " again + 0 " published again"; exit !n || again }' "$$profile"
 	./build/pilinux-mac run --root . /build/step5-futex-keys
 	./build/pilinux-mac run --root . /build/step6-network
 	@profile=$$(mktemp); trap 'rm -f "$$profile"' EXIT; \
@@ -102,6 +107,9 @@ build/step8-copyout: tests/step8-copyout.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
 build/step8-shared-map: tests/step8-shared-map.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
+
+build/code-pages: tests/code-pages.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
 build/step5-thread-exec: tests/step5-thread-exec.S | build

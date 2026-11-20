@@ -48,6 +48,18 @@ pub(crate) struct Counts {
     pub indirect_full_exits: u64,
 }
 
+/// What one `xl_cache_invalidate` call retired before it returned.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Retired {
+    pub pages: u64,
+    pub blocks: u64,
+    pub bytes: u64,
+}
+
+/// `xl_cache_invalidate` results other than zero: the whole arena was flushed.
+pub(crate) const FLUSHED_BOUND: c_int = 1;
+
 unsafe extern "C" {
     fn xl_cpu_new() -> *mut Cpu;
     fn xl_cpu_free(cpu: *mut Cpu);
@@ -61,6 +73,7 @@ unsafe extern "C" {
     pub fn xl_cpu_bind(cpu: *mut Cpu, root: *const u64, cache: *mut Cache);
     pub fn xl_tlb_flush(cpu: *mut Cpu);
     pub fn xl_cache_flush(cache: *mut Cache);
+    pub fn xl_cache_invalidate(cache: *mut Cache, start: u64, len: u64, retired: *mut Retired) -> c_int;
     pub fn xl_run(cpu: *mut Cpu) -> c_int;
     pub fn xl_run_profile(cpu: *mut Cpu, phase: extern "C" fn(c_int)) -> c_int;
     pub fn xl_cache_enable_counts(cache: *mut Cache);

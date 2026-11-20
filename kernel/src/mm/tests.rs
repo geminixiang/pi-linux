@@ -1,4 +1,4 @@
-use super::{Change, EXEC, FLAGS, FLOOR, FileReader, FileSource, MAP_ANON, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, Mm, PAGE, READ, WRITE, errno};
+use super::{Change, Code, EXEC, FLAGS, FLOOR, FileReader, FileSource, MAP_ANON, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, Mm, PAGE, READ, WRITE, errno};
 
 #[cfg(feature = "xlat")]
 #[test]
@@ -27,7 +27,7 @@ fn additive_vm_changes_preserve_ptes_and_shared_arena_rules() {
     assert!(!mm.mmap_preserves_access(addr + PAGE, PAGE, EXEC, false));
     mm.mmap(addr + PAGE, PAGE, READ, MAP_PRIVATE | MAP_ANON | MAP_FIXED).unwrap();
     assert!(!mm.mprotect_preserves_access(addr + PAGE, PAGE, READ | EXEC));
-    assert!(mm.mprotect(addr + PAGE, PAGE, READ | EXEC).unwrap().flush_code);
+    assert_eq!(mm.mprotect(addr + PAGE, PAGE, READ | EXEC).unwrap().code, Code::All);
 }
 
 #[test]
@@ -151,8 +151,73 @@ fn writable_code_requires_invalidation_before_store() {
     assert_eq!(mm.fault(a, EXEC), Ok(Change::default()));
     assert!(mm.protect_code(a).unwrap().flush_tlb);
     let change = mm.copy_out(a, &[4]).unwrap();
-    assert!(change.flush_tlb && change.flush_code);
-    assert!(!mm.copy_out(a, &[5]).unwrap().flush_code);
+    assert!(change.flush_tlb && change.code == pages(a, a + PAGE));
+    assert!(!mm.copy_out(a, &[5]).unwrap().code.any());
+}
+
+fn pages(start: u64, end: u64) -> Code {
+    let mut code = Code::Keep;
+    code.pages(start, end);
+    code
+}
+
+/// Six pages with CODE at 0, 1, 3 and 5; W is still allowed by the mapping.
+#[cfg(feature = "xlat")]
+fn code_pages() -> (Mm, u64) {
+    let mut mm = Mm::new(64 * PAGE as usize).unwrap();
+    let (a, _) = mm.mmap(0, 6 * PAGE, READ | WRITE | EXEC, MAP_ANON | MAP_PRIVATE).unwrap();
+    for i in [0, 1, 3, 5] {
+        mm.fault(a + i * PAGE, EXEC).unwrap();
+        mm.protect_code(a + i * PAGE).unwrap();
+    }
+    (mm, a)
+}
+
+#[cfg(feature = "xlat")]
+#[test]
+fn a_sole_space_names_the_pages_whose_code_is_gone() {
+    // A write fault names its page; the other marks survive.
+    let (mut mm, a) = code_pages();
+    assert_eq!(mm.fault(a + PAGE + 8, WRITE).unwrap(), Change { flush_tlb: true, code: pages(a + PAGE, a + 2 * PAGE) });
+    assert!(!mm.code_write_fault(a + PAGE, WRITE));
+    for i in [0, 3, 5] { assert!(mm.code_write_fault(a + i * PAGE, WRITE)); }
+    assert!(!mm.fault(a + 2 * PAGE, WRITE).unwrap().code.any());
+    // A copy across three pages names only the one that had the mark.
+    let change = mm.copy_out(a + 3 * PAGE - 1, &[0; PAGE as usize + 2]).unwrap();
+    assert_eq!(change.code, pages(a + 3 * PAGE, a + 4 * PAGE));
+    assert!(mm.code_write_fault(a, WRITE) && mm.code_write_fault(a + 5 * PAGE, WRITE));
+    // Two marked pages in a row are one range.
+    let (mut mm, a) = code_pages();
+    assert_eq!(mm.copy_out(a + PAGE - 1, &[0; 2]).unwrap().code, pages(a, a + 2 * PAGE));
+
+    // Unmapping, discarding and losing PROT_EXEC name the range of the call.
+    let (mut mm, a) = code_pages();
+    assert_eq!(mm.munmap(a + 4 * PAGE, 2 * PAGE).unwrap().code, pages(a + 4 * PAGE, a + 6 * PAGE));
+    assert!(!mm.munmap(a + 2 * PAGE, PAGE).unwrap().code.any());
+    assert_eq!(mm.madvise(a + PAGE, PAGE, 4).unwrap().code, pages(a + PAGE, a + 2 * PAGE));
+    assert_eq!(mm.mprotect(a, 2 * PAGE, READ | WRITE).unwrap().code, pages(a, a + 2 * PAGE));
+    assert!(!mm.mprotect(a, 2 * PAGE, READ).unwrap().code.any());
+    assert!(mm.code_write_fault(a + 3 * PAGE, WRITE));
+    // Replacing a mapping names the replaced range.
+    let (_, change) = mm.mmap(a + 3 * PAGE, PAGE, READ, MAP_ANON | MAP_PRIVATE | MAP_FIXED).unwrap();
+    assert_eq!(change.code, pages(a + 3 * PAGE, a + 4 * PAGE));
+
+    // A move names the old addresses; the entries arrive without the mark.
+    let (mut mm, a) = code_pages();
+    let (to, change) = mm.mremap(a, 2 * PAGE, 4 * PAGE, 1, 0).unwrap();
+    assert!(to != a && change.flush_tlb && change.code == pages(a, a + 2 * PAGE));
+    assert!(!mm.code_write_fault(to, WRITE) && mm.code_write_fault(a + 3 * PAGE, WRITE));
+    // A move onto code names the destination as well.
+    let (to, change) = mm.mremap(a + 5 * PAGE, PAGE, PAGE, 3, a + 3 * PAGE).unwrap();
+    let mut both = pages(a + 3 * PAGE, a + 4 * PAGE);
+    both.pages(a + 5 * PAGE, a + 6 * PAGE);
+    assert!(to == a + 3 * PAGE && change.code == both);
+
+    // In the shared state the same events give up everything.
+    let (mut mm, a) = code_pages();
+    mm.share_code(true);
+    assert_eq!(mm.fault(a + 2 * PAGE, WRITE).unwrap().code, Code::All);
+    assert_eq!(mm.munmap(a + 4 * PAGE, PAGE).unwrap().code, Code::All);
 }
 
 #[test]
@@ -190,14 +255,14 @@ fn fork_shares_present_frames_and_splits_only_on_write() {
     // The parent's write fault replaces its frame and invalidates its code;
     // the child still sees the original and has no inherited code bit.
     let change = parent.fault(a, WRITE).unwrap();
-    assert!(change.flush_tlb && change.flush_code);
+    assert!(change.flush_tlb && change.code.any());
     parent.copy_out(a, b"new").unwrap();
     let mut data = [0; 6];
     child.copy_in(a, &mut data).unwrap();
     assert_eq!(&data, b"parent");
     assert_ne!(parent.pt.get(a) & !FLAGS, child.pt.get(a) & !FLAGS);
     let change = child.copy_out(a, b"child!").unwrap();
-    assert!(change.flush_tlb && !change.flush_code);
+    assert!(change.flush_tlb && !change.code.any());
     assert_eq!(child.pt.get(a) & !FLAGS, old & !FLAGS);
     parent.copy_in(a, &mut data).unwrap();
     assert_eq!(&data, b"newent");
@@ -242,5 +307,5 @@ fn out_of_memory_across_cow_boundary_changes_neither_pte() {
     parent.copy_in(split, &mut data).unwrap();
     assert_eq!(&data, b"AB");
     drop(child);
-    assert!(parent.copy_out(split, b"XY").unwrap().flush_code);
+    assert_eq!(parent.copy_out(split, b"XY").unwrap().code, pages(super::page_down(split), super::page_down(split) + PAGE));
 }

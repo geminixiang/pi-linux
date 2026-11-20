@@ -1,5 +1,5 @@
 use super::*;
-use crate::mm::{Mm, leases::Leases};
+use crate::mm::{Code, Mm, leases::Leases};
 use std::sync::MutexGuard;
 use profile::stops::Cause;
 use std::ops::{Index, IndexMut};
@@ -70,12 +70,25 @@ impl Space {
         }
     }
 
+    /// Called under the stop, or under the kernel lock by the only task.
+    /// A space that alone owns its arena retires the blocks of the pages a
+    /// change names. Any other space gives up all of them: it detaches from
+    /// an arena that has another owner, or flushes in place the arena it kept
+    /// after a fork sibling left. Both end the shared state.
     pub fn flush(&mut self, change: Change, dual: bool, profile: bool, cause: Cause) -> Result<(), i32> {
-        if !change.flush_code && !change.flush_tlb { return Ok(()); }
+        if !change.code.any() && !change.flush_tlb { return Ok(()); }
         assert!(self.leases.drained());
-        let detach = change.flush_code && Arc::strong_count(&self.arena) > 1;
         let shared = self.mm.code_shared();
+        let owners = Arc::strong_count(&self.arena);
+        let whole = match change.code {
+            Code::Keep => false,
+            Code::Pages(_) => shared || owners > 1,
+            Code::All => true,
+        };
+        let detach = whole && owners > 1;
         let previous = self.arena.as_ptr();
+        let mut mode = if detach { "detach" } else { "in_place" };
+        let mut flushed = whole;
         if detach {
             let next = cache::fresh(dual, profile, self.arena.memory_trace(), self.arena.counted())?;
             for state in self.cpus.values() {
@@ -87,13 +100,30 @@ impl Space {
             if change.flush_tlb {
                 for state in self.cpus.values() { unsafe { xl::xl_tlb_flush(state.cpu.as_ptr()); } }
             }
-            if change.flush_code { unsafe { xl::xl_cache_flush(self.arena.as_ptr()); } }
+            if whole { unsafe { xl::xl_cache_flush(previous); } }
+            else if let Code::Pages(ranges) = change.code {
+                for &(start, end) in ranges.as_slice() {
+                    let mut retired = xl::Retired::default();
+                    let result = unsafe { xl::xl_cache_invalidate(previous, start, end - start, &mut retired) };
+                    if let Some(trace) = self.arena.memory_trace() {
+                        let xl::Retired { pages, blocks, bytes } = retired;
+                        trace.record(format_args!("code_invalidate\t{}\t{previous:p}\t{}\t{pages}\t{blocks}\t{bytes}", self.id.0, cause.label()));
+                    }
+                    // The translator flushed everything instead: the bound on
+                    // retired code, or it could not record a retirement.
+                    if result != 0 {
+                        mode = if result == xl::FLUSHED_BOUND { "bound" } else { "error" };
+                        flushed = true;
+                        break;
+                    }
+                }
+            }
         }
-        if change.flush_code {
+        if flushed {
             if let Some(trace) = self.arena.memory_trace() {
-                let mode = if detach { "detach" } else { "in_place" };
                 trace.record(format_args!("code_flush\t{}\t{previous:p}\t{}\t{mode}\t{}", self.id.0, cause.label(), u8::from(shared)));
             }
+            // No block is left in the arena this space is bound to now.
             self.mm.retire_code();
         }
         Ok(())
@@ -166,10 +196,10 @@ mod tests {
         let id = spaces.insert(mm, arena.clone());
         let sibling = spaces.insert(fork_mm, arena);
         assert!(spaces[id].mm.code_write_fault(a, WRITE));
-        let drop_code = Change { flush_code: true, flush_tlb: false };
+        let drop_code = Change::ALL_CODE;
         spaces[id].flush(drop_code, false, false, Cause::WriteFault).unwrap();
         assert!(!spaces[id].mm.code_write_fault(a, WRITE));
-        assert!(!spaces[id].mm.fault(a, WRITE).unwrap().flush_code);
+        assert!(!spaces[id].mm.fault(a, WRITE).unwrap().code.any());
         assert!(spaces[sibling].mm.code_write_fault(a, WRITE));
         spaces[sibling].flush(drop_code, false, false, Cause::WriteFault).unwrap();
         assert!(!spaces[sibling].mm.code_write_fault(a, WRITE));
@@ -190,12 +220,125 @@ mod tests {
         spaces[child].attach(2, 2, &Arc::new(xl::State::new(false).unwrap()), xl::Cpu::default());
         spaces.remove_task(child, 2);
 
+        // The first code event gives up everything, in the arena it kept.
         let space = &mut spaces[parent];
+        for page in [a, a + PAGE] {
+            space.mm.fault(page, EXEC).unwrap();
+            space.mm.protect_code(page).unwrap();
+        }
         let first = space.mm.fault(a, WRITE).unwrap();
-        assert!(first.flush_code);
+        assert_eq!(first.code, Code::All);
         space.flush(first, false, false, Cause::WriteFault).unwrap();
         assert_eq!(space.arena.as_ptr(), addr);
-        assert!(!space.mm.fault(a + PAGE, WRITE).unwrap().flush_code);
+        assert!(!space.mm.code_write_fault(a + PAGE, WRITE));
+        // From then on a write names its page.
+        space.mm.protect_code(a + PAGE).unwrap();
+        assert_eq!(space.mm.fault(a + PAGE, WRITE).unwrap().code, pages(a + PAGE, a + 2 * PAGE));
+    }
+
+    fn pages(start: u64, end: u64) -> Code {
+        let mut code = Code::Keep;
+        code.pages(start, end);
+        code
+    }
+
+    /// `mov x0, #value; svc #0`
+    fn returns(value: u32) -> [u8; 8] {
+        let mut code = [0; 8];
+        code[..4].copy_from_slice(&(0xd280_0000 | value << 5).to_le_bytes());
+        code[4..].copy_from_slice(&0xd400_0001u32.to_le_bytes());
+        code
+    }
+
+    /// Runs the task to its next system call as the task loop would, and
+    /// returns the guest's x0.
+    fn run(space: &mut Space, tid: u32, pc: u64) -> u64 {
+        let cpu = space.cpus[&tid].cpu.as_ptr();
+        unsafe { (*cpu).pc = pc; }
+        loop {
+            let event = unsafe { xl::xl_run(cpu) };
+            let (addr, access) = unsafe { ((*cpu).fault_addr, (*cpu).fault_access as u8) };
+            let change = match event {
+                xl::SYSCALL => return unsafe { (*cpu).x[0] },
+                xl::FAULT => space.mm.fault(addr, access).unwrap(),
+                xl::CODE_WRITABLE => space.mm.protect_code(addr).unwrap(),
+                _ => panic!("translator exit {event}"),
+            };
+            space.flush(change, false, false, Cause::WriteFault).unwrap();
+        }
+    }
+
+    fn published(space: &Space) -> u64 {
+        let mut stats = [0; 2];
+        unsafe { xl::xl_cache_stats(space.arena.as_ptr(), stats.as_mut_ptr()); }
+        stats[0]
+    }
+
+    fn sole_space(mm: Mm) -> (Spaces, SpaceId) {
+        let mut spaces = Spaces::default();
+        let id = spaces.insert(mm, cache::fresh(false, false, None, false).unwrap());
+        spaces[id].attach(1, 1, &Arc::new(xl::State::new(false).unwrap()), xl::Cpu::default());
+        (spaces, id)
+    }
+
+    #[test]
+    fn a_write_to_code_in_a_sole_space_retires_that_page_only() {
+        let mut mm = Mm::new((64 * PAGE) as usize).unwrap();
+        let (a, _) = mm.mmap(FLOOR, 2 * PAGE, READ | EXEC | WRITE, MAP_PRIVATE | MAP_ANON).unwrap();
+        mm.copy_out(a, &returns(1)).unwrap();
+        mm.copy_out(a + PAGE, &returns(2)).unwrap();
+        let (mut spaces, id) = sole_space(mm);
+        let space = &mut spaces[id];
+        let arena = space.arena.as_ptr();
+        assert_eq!((run(space, 1, a), run(space, 1, a + PAGE)), (1, 2));
+        let blocks = published(space);
+
+        let change = space.mm.copy_out(a, &returns(3)).unwrap();
+        assert_eq!(change.code, pages(a, a + PAGE));
+        space.flush(change, false, false, Cause::WriteFault).unwrap();
+        assert_eq!(space.arena.as_ptr(), arena);
+        // The other page keeps its mark and its block.
+        assert!(space.mm.code_write_fault(a + PAGE, WRITE));
+        assert_eq!((run(space, 1, a + PAGE), published(space)), (2, blocks));
+        assert_eq!((run(space, 1, a), published(space)), (3, blocks + 1));
+
+        // Unmapping and mapping the same address again runs the new code.
+        let change = space.mm.munmap(a, PAGE).unwrap();
+        assert_eq!(change.code, pages(a, a + PAGE));
+        space.flush(change, false, false, Cause::Syscall(abi::MUNMAP)).unwrap();
+        space.mm.mmap(a, PAGE, READ | EXEC | WRITE, MAP_PRIVATE | MAP_ANON | crate::mm::MAP_FIXED).unwrap();
+        space.mm.copy_out(a, &returns(4)).unwrap();
+        assert_eq!((run(space, 1, a), published(space)), (4, blocks + 2));
+        assert_eq!((run(space, 1, a + PAGE), published(space)), (2, blocks + 2));
+    }
+
+    #[test]
+    fn a_flush_reported_by_the_translator_retires_every_code_mark() {
+        const INSNS: usize = PAGE as usize / 4;
+        let mut mm = Mm::new((64 * PAGE) as usize).unwrap();
+        let (a, _) = mm.mmap(FLOOR, 3 * PAGE, READ | EXEC | WRITE, MAP_PRIVATE | MAP_ANON).unwrap();
+        // A page of loads is about 100 KiB of host code each time it is translated.
+        let mut code: Vec<u8> = std::iter::repeat_n(0xf940_0041u32.to_le_bytes(), INSNS - 1).flatten().collect(); // ldr x1, [x2]
+        code.extend(0xd400_0001u32.to_le_bytes());
+        mm.copy_out(a, &code).unwrap();
+        mm.copy_out(a + PAGE, &returns(2)).unwrap();
+        mm.copy_out(a + 2 * PAGE, &[0; 8]).unwrap();
+        let (mut spaces, id) = sole_space(mm);
+        let space = &mut spaces[id];
+        unsafe { (*space.cpus[&1].cpu.as_ptr()).x[2] = a + 2 * PAGE; }
+        assert_eq!(run(space, 1, a + PAGE), 2);
+        let mut rounds = 0;
+        while space.mm.code_write_fault(a + PAGE, WRITE) {
+            rounds += 1;
+            run(space, 1, a);
+            assert_eq!(published(space), 1 + 16 * rounds);
+            let change = space.mm.copy_out(a, &code[..4]).unwrap();
+            assert_eq!(change.code, pages(a, a + PAGE));
+            space.flush(change, false, false, Cause::WriteFault).unwrap();
+        }
+        // More than 1 MiB was retired; the untouched page lost its block too.
+        assert!((8..32).contains(&rounds), "{rounds}");
+        assert_eq!((run(space, 1, a + PAGE), published(space)), (2, 2 + 16 * rounds));
     }
 
     #[test]
@@ -226,7 +369,8 @@ mod tests {
         spaces.remove_task(id, 5);
         let space = &mut spaces[id];
         let change = space.mm.munmap(a, PAGE).unwrap();
-        assert!(change.flush_tlb && change.flush_code);
+        assert!(change.flush_tlb && change.code == pages(a, a + PAGE));
+        // A page is named, but the arena has another owner: detach.
         space.flush(change, false, false, Cause::Syscall(abi::MUNMAP)).unwrap();
         assert_ne!(space.arena.as_ptr(), addr);
         for (&tid, state) in &space.cpus {

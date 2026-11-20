@@ -158,7 +158,7 @@ pub(super) fn copy_outputs<'a>(mm: &mut Mm, output: impl Iterator<Item = (u64, &
     let mut change = Change::default();
     for (addr, data) in output {
         match mm.copy_out(addr, data) {
-            Ok(c) => { change.flush_code |= c.flush_code; change.flush_tlb |= c.flush_tlb; }
+            Ok(c) => change.merge(c),
             Err(e) => return Err(IoError::Copy(e, change)),
         }
     }

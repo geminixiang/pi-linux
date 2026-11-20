@@ -32,9 +32,10 @@ impl Mm {
         if !fixed && from.checked_add(len).is_some_and(|end| end <= LIMIT && self.vmas.free(old_end, end)) {
             self.vmas.remove(from, old_end);
             span.end = from + len;
-            let flush_code = self.code_shared && span.prot & EXEC != 0;
+            let mut change = Change::default();
+            if self.code_shared && span.prot & EXEC != 0 { change.code.all(); }
             self.vmas.insert_vma(from, span);
-            return Ok((from, Change { flush_tlb: false, flush_code }));
+            return Ok((from, change));
         }
         if flags & MAYMOVE == 0 { return Err(errno::ENOMEM); }
         let dst = if fixed {
@@ -43,12 +44,14 @@ impl Mm {
             to
         } else { self.vmas.top_down(len, MMAP_TOP).ok_or(errno::ENOMEM)? };
         self.pt.prepare_move(from, from + keep, dst)?;
-        let dst_change = self.remove(dst, dst + len);
-        let code = self.pt.move_present(from, from + keep, dst);
-        let src_change = self.remove(from, old_end);
+        let mut change = self.remove(dst, dst + len);
+        // Moved entries arrive without CODE: the old addresses lose their blocks.
+        if self.pt.move_present(from, from + keep, dst) { change.code.pages(from, from + keep); }
+        change.merge(self.remove(from, old_end));
+        change.flush_tlb = true;
         span.end = dst + len;
         self.vmas.insert_vma(dst, span);
-        Ok((dst, Change { flush_tlb: true, flush_code: code || dst_change.flush_code || src_change.flush_code }))
+        Ok((dst, change))
     }
 
     pub(crate) fn madvise(&mut self, addr: u64, len: u64, advice: u32) -> Result<Change, i32> {
@@ -60,7 +63,7 @@ impl Mm {
             0..=3 | 8 | 16 | 17 => Ok(Change::default()), // hints do not change guest-visible bytes
             4 => { // MADV_DONTNEED keeps the backing VMA
                 let mut change = self.remove_ptes(addr, end);
-                change.flush_code |= self.code_shared && self.vmas.executable(addr, end);
+                if self.code_shared && self.vmas.executable(addr, end) { change.code.all(); }
                 Ok(change)
             }
             _ => Err(errno::EINVAL),

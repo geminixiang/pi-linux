@@ -1,3 +1,4 @@
+mod change;
 mod file;
 #[cfg(feature = "xlat")]
 pub(crate) mod futex;
@@ -14,6 +15,7 @@ mod vvar;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use change::{Change, Code};
 pub(crate) use file::{FileId, FileSource, Reader as FileReader};
 pub(crate) use owned::PoolFrames;
 pub(crate) use live::LiveFile;
@@ -52,12 +54,6 @@ pub(crate) mod errno {
     pub(crate) const ENOMEM: i32 = 12;
     pub(crate) const EFAULT: i32 = 14;
     pub(crate) const EINVAL: i32 = 22;
-}
-
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Change {
-    pub(crate) flush_tlb: bool,
-    pub(crate) flush_code: bool,
 }
 
 pub(crate) struct Mm {
@@ -235,7 +231,7 @@ impl Mm {
             }
         };
         vma.end = start + len;
-        change.flush_code |= self.code_shared && vma.prot & EXEC != 0;
+        if self.code_shared && vma.prot & EXEC != 0 { change.code.all(); }
         self.vmas.insert_vma(start, vma);
         Ok((start, change))
     }
@@ -249,17 +245,21 @@ impl Mm {
         let executable = self.code_shared && self.vmas.executable(start, end);
         let mut change = self.remove_ptes(start, end);
         self.vmas.remove(start, end);
-        change.flush_code |= executable;
+        if executable { change.code.all(); }
         change
     }
 
+    /// Every page of the range loses its entry, so the range is exactly the
+    /// pages whose blocks must go.
     fn remove_ptes(&mut self, start: u64, end: u64) -> Change {
         let mut change = Change::default();
+        let mut code = false;
         self.pt.change_range(start, end, |old| {
             change.flush_tlb = true;
-            change.flush_code |= old & CODE != 0;
+            code |= old & CODE != 0;
             0
         });
+        if code { change.code.pages(start, end); }
         change
     }
 
@@ -276,23 +276,26 @@ impl Mm {
         let mut weakens = false;
         for (base, mut vma) in spans {
             weakens |= vma.prot & !prot != 0;
-            change.flush_code |= self.code_shared && (vma.prot ^ prot) & EXEC != 0;
+            if self.code_shared && (vma.prot ^ prot) & EXEC != 0 { change.code.all(); }
             vma.prot = prot;
             self.vmas.insert_vma(base, vma);
         }
         // Do not even write an unchanged PTE: a runner is allowed to mark
         // CODE while this VMA-only path holds the kernel lock.
         if !weakens { return Ok(change); }
+        let mut code = false;
         self.pt.change_range(addr, end, |old| {
             // Keep the backing frame across PROT_NONE. Permission additions are lazy.
             let mut new = old & !(u64::from(PERMS & !prot));
             if prot & EXEC == 0 && old & CODE != 0 {
                 new &= !CODE;
-                change.flush_code = true;
+                code = true;
             }
             change.flush_tlb |= new != old;
             new
         });
+        // No page of the range can be executed any more.
+        if code { change.code.pages(addr, end); }
         Ok(change)
     }
 
@@ -344,7 +347,8 @@ impl Mm {
         if !matches!(access, READ | WRITE | EXEC) { return Err(errno::EINVAL); }
         let prot = self.check(addr, access)?;
         let pte = self.ensure(addr, prot)?;
-        let mut change = Change { flush_tlb: false, flush_code: self.code_shared && access == WRITE && prot & EXEC != 0 };
+        let mut change = Change::default();
+        if self.code_shared && access == WRITE && prot & EXEC != 0 { change.code.all(); }
         if pte & u64::from(access) == 0 {
             if access == WRITE {
                 self.pt.make_private(page_down(addr), page_down(addr) + PAGE)?;
@@ -362,7 +366,7 @@ impl Mm {
         self.check(addr, EXEC)?;
         if self.pt.get(addr) == 0 { return Err(errno::EFAULT); }
         self.pt.change(addr, |old| (old | CODE) & !u64::from(WRITE));
-        Ok(Change { flush_tlb: true, flush_code: false })
+        Ok(Change::TLB)
     }
 
     fn ensure(&mut self, addr: u64, prot: u8) -> Result<u64, i32> {
@@ -430,11 +434,13 @@ impl Mm {
     }
 
     fn enable_write(&mut self, addr: u64, change: &mut Change) {
+        let mut code = false;
         self.pt.change(addr, |old| {
             change.flush_tlb |= old & u64::from(WRITE) == 0;
-            change.flush_code |= old & CODE != 0;
+            code |= old & CODE != 0;
             (old | u64::from(WRITE)) & !CODE
         });
+        if code { change.code.pages(page_down(addr), page_down(addr) + PAGE); }
     }
 
     #[cfg(feature = "xlat")]
@@ -469,7 +475,7 @@ impl Mm {
         self.pt.make_private(page_down(addr), page_up(addr + bytes.len() as u64).unwrap())?;
         let mut change = Change::default();
         for (a, offset, n) in Self::segments(addr, bytes.len())? {
-            change.flush_code |= self.code_shared && self.vmas.prot(a).is_some_and(|p| p & EXEC != 0);
+            if self.code_shared && self.vmas.prot(a).is_some_and(|p| p & EXEC != 0) { change.code.all(); }
             self.enable_write(a, &mut change);
             let dst = self.host_addr(a);
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), dst, n) };

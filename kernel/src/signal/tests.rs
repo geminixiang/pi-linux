@@ -88,7 +88,7 @@ fn aarch64_frame_round_trip_restores_guest_edits_and_syscall_restart_pc() {
     mm.fault(a + PAGE, crate::mm::WRITE).unwrap();
     mm.set_try_copy_out(true);
     assert!(matches!(s.deliver(&mut actions, &mut mm, cpu, true), Delivery::Handler(change)
-        if !change.flush_code && !change.flush_tlb));
+        if change == crate::mm::Change::default()));
     mm.set_try_copy_out(false);
     assert_eq!((cpu.pc, cpu.x[0], cpu.x[1], cpu.x[2]), (0x300, 17, cpu.sp, cpu.sp + 128));
     assert!((a..a + 2 * PAGE).contains(&cpu.sp));

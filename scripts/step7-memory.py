@@ -9,8 +9,10 @@ from pathlib import Path
 MAPPING_CALLS = {'munmap', 'mremap', 'mprotect', 'madvise', 'mmap', 'brk'}
 
 
-def flush_bucket(cause, shared):
-    """The four causes of a whole-arena flush in docs/code-invalidation.md §6."""
+def flush_bucket(cause, mode, shared):
+    """The causes of a whole-arena flush in docs/code-invalidation.md §6."""
+    if mode in ('bound', 'error'):
+        return 'retired_' + mode
     if shared == '1':
         return 'shared'
     if cause == 'cache_full':
@@ -30,6 +32,7 @@ def summarize(path, page):
     snapshot_rejections = []
     live = {}
     flushes = {'total': 0, 'detached': 0, 'by_bucket': {}, 'by_cause': {}}
+    retired = {'calls': 0, 'calls_that_retired': 0, 'pages': 0, 'blocks': 0, 'bytes': 0, 'by_cause': {}}
     reuse_faults = []
     pool = None
     with path.open() as stream:
@@ -85,11 +88,20 @@ def summarize(path, page):
                 misses += hit == '0'
             elif op == 'code_flush':
                 _space, arena, cause, mode, shared = args
-                assert mode in ('detach', 'in_place') and shared in ('0', '1')
+                assert mode in ('detach', 'in_place', 'bound', 'error') and shared in ('0', '1')
                 flushes['total'] += 1
                 flushes['detached'] += mode == 'detach'
-                for table, key in (('by_bucket', flush_bucket(cause, shared)), ('by_cause', cause)):
+                for table, key in (('by_bucket', flush_bucket(cause, mode, shared)), ('by_cause', cause)):
                     flushes[table][key] = flushes[table].get(key, 0) + 1
+            elif op == 'code_invalidate':
+                _space, arena, cause, pages, blocks, size = args
+                assert arena in arenas
+                retired['calls'] += 1
+                retired['calls_that_retired'] += blocks != '0'
+                by_cause = retired['by_cause'].setdefault(cause, [0, 0, 0])
+                for i, (key, value) in enumerate(zip(('pages', 'blocks', 'bytes'), map(int, (pages, blocks, size)))):
+                    retired[key] += value
+                    by_cause[i] += value
             elif op.startswith('live_'):
                 live[op], = map(int, args)
             elif op == 'pool':
@@ -104,8 +116,8 @@ def summarize(path, page):
             for pid, arena in bindings.values():
                 by_process.setdefault(pid, set()).add(arena)
             for pid, ids in by_process.items():
-                current = [sum(arenas[i][field] for i in ids) for field in (2, 3)]
-                processes[pid] = list(map(max, zip(processes.get(pid, [0, 0]), current)))
+                current = [sum(arenas[i][field] for i in ids) for field in (2, 3, 1)]
+                processes[pid] = list(map(max, zip(processes.get(pid, [0, 0, 0]), current)))
 
     assert pool is not None and not arenas and not bindings, 'incomplete memory profile'
     return {
@@ -114,13 +126,15 @@ def summarize(path, page):
         'guest_pool_peak_bytes': pool,
         'live_file_frames': live,
         'whole_arena_flushes': flushes,
+        'invalidations_by_page': retired,
         'image_cache_hits': hits,
         'image_cache_validation_misses': misses,
         'image_cache_validation_faults': reuse_faults,
         'image_cache_rejected_snapshot_page_counts': snapshot_rejections,
         'process_peaks': {
-            pid: {'arena_bytes_used': size, 'slots_used': slots, 'images': images.get(pid, [])}
-            for pid, (size, slots) in processes.items()
+            pid: {'arena_bytes_used': size, 'arena_metadata_bytes': metadata, 'slots_used': slots,
+                  'images': images.get(pid, [])}
+            for pid, (size, slots, metadata) in processes.items()
         },
     }
 

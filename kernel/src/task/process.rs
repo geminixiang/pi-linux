@@ -173,7 +173,7 @@ impl Instance {
             let arena = if share { space.arena.clone() } else { cache::fresh(self.config.dual, self.regprof, self.memory.as_ref(), self.xlat_trace.is_some())? };
             let mut mm = space.mm.fork()?;
             // The parent lost W even if the host-thread allocation below fails.
-            space.flush(Change { flush_tlb: true, flush_code: false }, self.config.dual, self.regprof, profile::stops::Cause::Syscall(abi::CLONE))?;
+            space.flush(Change::TLB, self.config.dual, self.regprof, profile::stops::Cause::Syscall(abi::CLONE))?;
             if share { space.mm.share_code(true); mm.share_code(true); }
             Some((mm, arena))
         };
@@ -425,7 +425,7 @@ impl Kernel {
         for (addr, data) in outputs {
             if addr == 0 { continue; }
             match mm.copy_out(addr, data) {
-                Ok(next) => { change.flush_tlb |= next.flush_tlb; change.flush_code |= next.flush_code; }
+                Ok(next) => change.merge(next),
                 Err(e) => return Call::Io(Outcome::Return(neg(e), change)),
             }
         }
@@ -522,7 +522,7 @@ impl Instance {
                 Event::fault(if event == xl::UNDEF { signal::SIGILL } else { signal::SIGTRAP }, 1, regs.pc)
             }
             xl::CACHE_FULL => {
-                if k.spaces[task.image.mm].flush(Change { flush_code: true, flush_tlb: false }, self.config.dual, self.regprof, profile::stops::Cause::CacheFull).is_err() {
+                if k.spaces[task.image.mm].flush(Change::ALL_CODE, self.config.dual, self.regprof, profile::stops::Cause::CacheFull).is_err() {
                     self.fail_locked(k, "failed to reset a full code arena".into());
                 }
                 return;
