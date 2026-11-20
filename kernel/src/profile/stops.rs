@@ -15,6 +15,17 @@ const NON_SYSCALL: usize = 5;
 const NR_LIMIT: usize = 513;
 
 impl Cause {
+    pub(crate) fn label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Signal => "signal".into(),
+            Self::ClearTid => "clear_tid".into(),
+            Self::WriteFault => "write_fault".into(),
+            Self::CodePrepare => "code_prepare".into(),
+            Self::CacheFull => "cache_full".into(),
+            Self::Syscall(nr) => format!("syscall:{nr}:{}", crate::syscall::name(nr)).into(),
+        }
+    }
+
     fn index(self) -> usize {
         match self {
             Self::Signal => 0, Self::ClearTid => 1, Self::WriteFault => 2,
@@ -43,14 +54,12 @@ impl Causes {
     }
 
     pub(super) fn write(&self, out: &mut impl Write) -> std::io::Result<()> {
-        let labels = ["signal", "clear_tid", "write_fault", "code_prepare", "cache_full"];
+        let causes = [Cause::Signal, Cause::ClearTid, Cause::WriteFault, Cause::CodePrepare, Cause::CacheFull];
         for (i, row) in self.0.iter().enumerate() {
             let n = row.count.load(Relaxed);
             if n == 0 { continue; }
-            let label = if let Some(&label) = labels.get(i) { label.to_owned() } else {
-                let nr = (i - NON_SYSCALL) as u64;
-                format!("syscall:{nr}:{}", crate::syscall::name(nr))
-            };
+            let cause = causes.get(i).copied().unwrap_or_else(|| Cause::Syscall((i - NON_SYSCALL) as u64));
+            let label = cause.label();
             writeln!(out, "stop_count:{label}\t{n}")?;
             writeln!(out, "stop_with_runner:{label}\t{}", row.with_runner.load(Relaxed))?;
             writeln!(out, "stop_elapsed:{label}\t{:.9}", row.elapsed_ns.load(Relaxed) as f64 / 1e9)?;

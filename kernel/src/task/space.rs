@@ -1,6 +1,7 @@
 use super::*;
 use crate::mm::{Mm, leases::Leases};
 use std::sync::MutexGuard;
+use profile::stops::Cause;
 use std::ops::{Index, IndexMut};
 
 /// Stable across vfork and independent of the process and the arena.
@@ -69,15 +70,17 @@ impl Space {
         }
     }
 
-    pub fn flush(&mut self, change: Change, dual: bool, profile: bool) -> Result<(), i32> {
+    pub fn flush(&mut self, change: Change, dual: bool, profile: bool, cause: Cause) -> Result<(), i32> {
         if !change.flush_code && !change.flush_tlb { return Ok(()); }
         assert!(self.leases.drained());
-        if change.flush_code && Arc::strong_count(&self.arena) > 1 {
+        let detach = change.flush_code && Arc::strong_count(&self.arena) > 1;
+        let shared = self.mm.code_shared();
+        let previous = self.arena.as_ptr();
+        if detach {
             let next = cache::fresh(dual, profile, self.arena.memory_trace(), self.arena.counted())?;
             for state in self.cpus.values() {
                 unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), self.mm.root(), next.as_ptr()); }
             }
-            self.mm.share_code(false);
             if let Some(trace) = next.memory_trace() { trace.record(format_args!("move\t{}\t{:p}", self.id.0, next.as_ptr())); }
             self.arena = next;
         } else {
@@ -86,7 +89,13 @@ impl Space {
             }
             if change.flush_code { unsafe { xl::xl_cache_flush(self.arena.as_ptr()); } }
         }
-        if change.flush_code { self.mm.retire_code(); }
+        if change.flush_code {
+            if let Some(trace) = self.arena.memory_trace() {
+                let mode = if detach { "detach" } else { "in_place" };
+                trace.record(format_args!("code_flush\t{}\t{previous:p}\t{}\t{mode}\t{}", self.id.0, cause.label(), u8::from(shared)));
+            }
+            self.mm.retire_code();
+        }
         Ok(())
     }
 }
@@ -158,12 +167,35 @@ mod tests {
         let sibling = spaces.insert(fork_mm, arena);
         assert!(spaces[id].mm.code_write_fault(a, WRITE));
         let drop_code = Change { flush_code: true, flush_tlb: false };
-        spaces[id].flush(drop_code, false, false).unwrap();
+        spaces[id].flush(drop_code, false, false, Cause::WriteFault).unwrap();
         assert!(!spaces[id].mm.code_write_fault(a, WRITE));
         assert!(!spaces[id].mm.fault(a, WRITE).unwrap().flush_code);
         assert!(spaces[sibling].mm.code_write_fault(a, WRITE));
-        spaces[sibling].flush(drop_code, false, false).unwrap();
+        spaces[sibling].flush(drop_code, false, false, Cause::WriteFault).unwrap();
         assert!(!spaces[sibling].mm.code_write_fault(a, WRITE));
+    }
+
+    #[test]
+    fn sole_survivor_leaves_shared_mode_after_first_flush_in_place() {
+        let mut mm = Mm::new((64 * PAGE) as usize).unwrap();
+        let (a, _) = mm.mmap(FLOOR, 2 * PAGE, READ | EXEC | WRITE, MAP_PRIVATE | MAP_ANON).unwrap();
+        let mut fork_mm = mm.fork().unwrap();
+        mm.share_code(true);
+        fork_mm.share_code(true);
+        let arena = cache::fresh(false, false, None, false).unwrap();
+        let addr = arena.as_ptr();
+        let mut spaces = Spaces::default();
+        let parent = spaces.insert(mm, arena.clone());
+        let child = spaces.insert(fork_mm, arena);
+        spaces[child].attach(2, 2, &Arc::new(xl::State::new(false).unwrap()), xl::Cpu::default());
+        spaces.remove_task(child, 2);
+
+        let space = &mut spaces[parent];
+        let first = space.mm.fault(a, WRITE).unwrap();
+        assert!(first.flush_code);
+        space.flush(first, false, false, Cause::WriteFault).unwrap();
+        assert_eq!(space.arena.as_ptr(), addr);
+        assert!(!space.mm.fault(a + PAGE, WRITE).unwrap().flush_code);
     }
 
     #[test]
@@ -195,7 +227,7 @@ mod tests {
         let space = &mut spaces[id];
         let change = space.mm.munmap(a, PAGE).unwrap();
         assert!(change.flush_tlb && change.flush_code);
-        space.flush(change, false, false).unwrap();
+        space.flush(change, false, false, Cause::Syscall(abi::MUNMAP)).unwrap();
         assert_ne!(space.arena.as_ptr(), addr);
         for (&tid, state) in &space.cpus {
             assert_eq!(unsafe { (*state.cpu.as_ptr()).x[0] }, u64::from(tid));

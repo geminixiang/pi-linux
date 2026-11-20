@@ -51,7 +51,7 @@ impl Instance {
         for ptr in [if flags & CLONE_PARENT_SETTID != 0 { ptid } else { 0 }, if flags & CLONE_CHILD_SETTID != 0 { ctid } else { 0 }] {
             if ptr == 0 { continue; }
             if let Ok(change) = space.mm.futex_store(ptr, child) {
-                invalidation_failed |= space.flush(change, self.config.dual, false).is_err();
+                invalidation_failed |= space.flush(change, self.config.dual, false, profile::stops::Cause::Syscall(abi::CLONE)).is_err();
             }
         }
         space.attach(child, pid, &task.state, regs);
@@ -72,7 +72,7 @@ impl Instance {
         let space = &mut k.spaces[id];
         if addr == 0 || space.cpus.len() == 1 { return; }
         let Ok(change) = space.mm.futex_store(addr, 0) else { return; };
-        if space.flush(change, self.config.dual, self.regprof).is_err() {
+        if space.flush(change, self.config.dual, self.regprof, profile::stops::Cause::ClearTid).is_err() {
             self.fail_locked(k, "failed to invalidate code after clearing a clone TID".into());
             return;
         }

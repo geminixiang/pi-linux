@@ -6,6 +6,20 @@ import os
 from pathlib import Path
 
 
+MAPPING_CALLS = {'munmap', 'mremap', 'mprotect', 'madvise', 'mmap', 'brk'}
+
+
+def flush_bucket(cause, shared):
+    """The four causes of a whole-arena flush in docs/code-invalidation.md §6."""
+    if shared == '1':
+        return 'shared'
+    if cause == 'cache_full':
+        return 'arena_full'
+    if cause.startswith('syscall:') and cause.split(':')[2] in MAPPING_CALLS:
+        return 'unmap_remap_protect'
+    return 'code_write'
+
+
 def summarize(path, page):
     arenas = {}  # id -> (reserved, metadata, emitted, slots, highest offset written)
     bindings = {}  # (space, tid) -> (pid, arena)
@@ -14,6 +28,8 @@ def summarize(path, page):
     images = {}
     hits = misses = 0
     snapshot_rejections = []
+    live = {}
+    flushes = {'total': 0, 'detached': 0, 'by_bucket': {}, 'by_cause': {}}
     reuse_faults = []
     pool = None
     with path.open() as stream:
@@ -67,6 +83,15 @@ def summarize(path, page):
                 assert arena in arenas and hit in ('0', '1')
                 hits += hit == '1'
                 misses += hit == '0'
+            elif op == 'code_flush':
+                _space, arena, cause, mode, shared = args
+                assert mode in ('detach', 'in_place') and shared in ('0', '1')
+                flushes['total'] += 1
+                flushes['detached'] += mode == 'detach'
+                for table, key in (('by_bucket', flush_bucket(cause, shared)), ('by_cause', cause)):
+                    flushes[table][key] = flushes[table].get(key, 0) + 1
+            elif op.startswith('live_'):
+                live[op], = map(int, args)
             elif op == 'pool':
                 pool, = map(int, args)
             else:
@@ -87,6 +112,8 @@ def summarize(path, page):
         'instance_peaks': dict(zip(('arena_bytes_reserved', 'arena_metadata_bytes', 'arena_bytes_used',
                                     'slots_used', 'code_pages_touched_bytes', 'arenas'), peaks)),
         'guest_pool_peak_bytes': pool,
+        'live_file_frames': live,
+        'whole_arena_flushes': flushes,
         'image_cache_hits': hits,
         'image_cache_validation_misses': misses,
         'image_cache_validation_faults': reuse_faults,

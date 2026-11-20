@@ -98,6 +98,9 @@ impl Mm {
     pub(crate) fn share_code(&mut self, active: bool) { self.code_shared = active; }
 
     #[cfg(feature = "xlat")]
+    pub(crate) fn code_shared(&self) -> bool { self.code_shared }
+
+    #[cfg(feature = "xlat")]
     pub(crate) fn audit_idle_pool(&self, vvar: Option<&OwnedPage>) -> Result<usize, i32> {
         self.pt.audit_idle(vvar.map(|page| (page.addr(), 2)))
     }
@@ -317,7 +320,10 @@ impl Mm {
     }
 
     #[cfg(feature = "xlat")]
-    pub(crate) fn retire_code(&mut self) { self.pt.retire_code(); }
+    pub(crate) fn retire_code(&mut self) {
+        self.code_shared = false;
+        self.pt.retire_code();
+    }
 
     #[cfg(feature = "xlat")]
     pub(crate) fn code_write_fault(&self, addr: u64, access: u8) -> bool {

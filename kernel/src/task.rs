@@ -216,7 +216,7 @@ impl Instance {
                 };
                 if let Delivery::Handler(change) = delivery {
                     unsafe { xl::xl_clear_exclusive(cpu); }
-                    if k.spaces[space_id].flush(change, self.config.dual, self.regprof).is_err() {
+                    if k.spaces[space_id].flush(change, self.config.dual, self.regprof, profile::stops::Cause::Signal).is_err() {
                         self.fail_locked(&mut k, "failed to invalidate code on signal delivery".into());
                     }
                 }
@@ -300,7 +300,7 @@ impl Instance {
                     }
                     stopped_for_copy = false;
                     if let Call::Io(Outcome::Return(_, change)) = outcome {
-                        if k.spaces[space_id].flush(change, self.config.dual, self.regprof).is_err() {
+                        if k.spaces[space_id].flush(change, self.config.dual, self.regprof, profile::stops::Cause::Syscall(nr)).is_err() {
                             self.fail_locked(&mut k, "failed to invalidate code after syscall".into());
                         }
                     }
