@@ -162,9 +162,23 @@ Two cold 889 MiB profiles on the retained indirect path: kernel-lock acquisition
 
 **Do not split the lock on this evidence.** Nearly 48% of sampled acquisition wait is for `clock_gettime`; all three fault kinds account for another 37%. That does not identify long lock holders or prove that fault handling can be separated from frame allocation and leases. `clock_gettime` service itself sampled only .133–.135 s. First identify clock IDs and measure how many could avoid a kernel entry with a guest vDSO while retaining a syscall fallback. Treat the ~2.9 s waiter bucket as an opportunity, not a speedup estimate. No lock split or clock fast path implemented. Evidence: `build/perf/followup-lock/profile/` (`lock_caller_*` rows).
 
-## Quiet rerun status
+## Quiet rerun of the close, signal and indirect-exit changes
 
-The unrelated `elegant_meitner` libc-test job was still active at the end of the profiles; it was not stopped or paused. No new quiet Mac/Alpine comparison is claimed. The resumption check waits for the container to exit, not just for a brief dip in CPU use.
+Three retained serial pairs on the frozen **pre-vDSO** runners, after `elegant_meitner` exited. The initial round was excluded because `spindump` was busy at the host checkpoint; rounds 2–4 are below. Profilers were off, no emulator was detected, and the outputs matched (ignoring npm's reported duration). These are not a same-session comparison with the later vDSO or page-invalidation arms.
+
+- One-byte overwrite before the CLI: median `jq` close **23.33 → 14.52 ms**; median `go version` close **34.30 → 15.63 ms**. This isolates the close change; the ordinary read-only CLI times below do not include the overwrite.
+- Cold `go build` + run at 889 MiB, Mac medians [ranges]: after the close change **35.826 [35.422–35.937] s**, then with the signal change **35.286 [35.210–35.618] s**, then with the shallow indirect probe **33.980 [33.729–34.141] s**. The first two ranges overlap; the signal profile's reduction in stops is stronger evidence than this small wall delta.
+
+| Final pre-vDSO runner | Native AArch64 Alpine median (s) | Mac median (s) | Mac ÷ VM |
+| --- | ---: | ---: | ---: |
+| `npm install` | .4522 | 7.8938 | 17.46× |
+| Cold `go build` + run | 3.7633 | 33.9803 | 9.03× |
+| Cold `cargo build` + run | .1830 | 2.0753 | 11.34× |
+| `go version` | .0070 | .0977 | 13.93× |
+| `jq` filter | .0042 | .0137 | 3.29× |
+| `node -e` | .0479 | .2417 | 5.04× |
+
+Mac includes open and close; Alpine includes `chroot` but not Docker RPC. Ratios use unrounded medians. Evidence: `build/perf/quiet-followup-1795211935/`.
 
 ## Baseline proposals — retained for context
 
