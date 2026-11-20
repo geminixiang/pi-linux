@@ -1,9 +1,6 @@
 # Step 4 results
 
-**Open decision: must recovery restore file contents to the last complete journal record, or may it expose data from an interrupted syscall?** [Design §4](design.md#4-the-file-system) stores live bytes in plain inode files and journals metadata only. [§6 T3](design.md#t3-the-kernel-alone) asks for the tree to match the model at the last complete record; [§6 T4](design.md#t4-real-commands-against-native-linux) includes contents in a tree comparison. Those requirements conflict for in-place writes and truncates. The implementation is paused before choosing a recovery contract.
-
-- **Exact contents at the last complete record:** keep old bytes until commit, for example with versioned objects and a journal record selecting the committed version. This changes the store layout and commit protocol.
-- **Metadata recovery with in-place contents (recommended for step 4):** retain the §4 layout. Compare metadata to the last complete record, while allowing interrupted writes and truncates to be visible. Define which size replay reports when object length differs from journaled size, and check the relaxed content contract separately from metadata replay. The clean-install hash still compares the entire tree, including contents.
+**Recovery decision (resolved):** keep file contents in place and replay metadata strictly. The journal determines file size, and recovery repairs and reports torn objects. See [design §4](design.md#4-the-file-system) for write and sync order, and [§6 T3](design.md#t3-the-kernel-alone) for the cut-test oracle. The clean-install hash still compares every file's bytes.
 
 ## Evidence
 

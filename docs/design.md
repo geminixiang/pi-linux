@@ -371,10 +371,12 @@ enum Kind { File, Dir(BTreeMap<Box<[u8]>, u64>), Symlink(Box<[u8]>), Fifo, Sock,
 
 - The whole table is in memory. A lookup, `stat` or `readdir` makes no host call. Estimate: about 150 bytes per inode; the final system of §8 has 2,273 inodes (*measured*), a large Python environment perhaps 100,000, which is 15 MiB. If that becomes a problem, cold directories move out of memory; the on-disk format does not change.
 - Journal records: create, link, unlink, rename, set-attributes, symlink, set-size, orphan. Each carries a length and a CRC. A record is written with one `write` before the system call returns.
-- Durability. Android may kill the app at any instruction. Data that reached `write` survives a process kill, so nothing acknowledged is lost in that case. `fsync` is called on guest `fsync`/`sync` and once a second, so a power loss can lose the last second. Replay stops at the first record whose length or CRC is wrong and truncates there.
-- Order for a new file: create the object file, then append the create record. An object without an inode is garbage and is removed at mount; an inode without an object is an empty file and is reported.
-- Unlinked but open: the inode gets an orphan record and its object stays until the last close; orphans are removed at mount.
-- Snapshot when the journal passes 8 MiB and at `pl_close`: write a new snapshot file, `fsync`, rename over the old one, truncate the journal.
+- Durability. Android may kill the app at any instruction. Replay stops at the first record whose length or CRC is wrong and truncates there. Names, renames, links, modes, owners, times and sizes follow the last complete record. File bytes are not journaled; interrupted in-place writes and truncates may tear. A replacement written to a temporary file and fsynced before a rename must recover as either the old or the new file, not a mixture.
+- Order for a new file: create the object file, then append the create record. An object without an inode is garbage and is removed at mount; a missing object for a live inode is reported.
+- Extension (including append): write or extend the object first, then append the size record. Shrinking truncate: append the new size first, then shrink the object. On replay, trim bytes beyond the journaled size; zero-extend a shorter object and report it as torn, not as an `fsck` error.
+- Guest `fsync`, `fdatasync` and `sync` flush the affected object data and any required directory entries before the journal. Periodic sync (about once a second) limits power-loss exposure. A process kill does not itself discard the host's dirty data.
+- Unlinked but open: the inode becomes an orphan and retains its object through the last close. Do not reclaim the object while journal rollback could still refer to it. Replay removes durable orphans and unreferenced objects.
+- Snapshot when the journal passes 8 MiB and at `pl_close`: sync the live contents and journal, write and `fsync` a new snapshot, rename over the old one, sync the metadata directory, then truncate the journal. The snapshot records the last included record number so replay can skip that prefix if a kill occurs before truncation.
 - Hard links, chown, mknod, FIFOs, set-uid bits, any byte string as a name, case sensitivity: table operations, identical on every host.
 
 ### VFS
@@ -552,7 +554,7 @@ Small static programs in `tests/guest/` (assembly and freestanding C, like `test
 
 `Kernel::syscall` is a state transition that never blocks (§3), so tests drive it directly: create an instance with a `TmpFs` root, create tasks, call system calls with arguments placed in guest memory through `copy_out`, and step tasks in a chosen order from one thread. No translator, no host threads, no timing. This is where path resolution, descriptor semantics, pipe wake-up order, `wait4`, signal masks and queues, the fault table of §2, fork's reference counts and the lease protocol (with scripted interleavings) are tested. Runs under `cargo test`; the modules without `unsafe` also run under Miri.
 
-Store tests belong here too: apply a random sequence of operations to `StoreFs` and to an in-memory model; cut the journal at every byte offset of the last record and at random earlier points; remount; `pilinux fsck` must pass and the tree must equal the model as of the last complete record.
+Store tests belong here too: apply a random sequence of operations to `StoreFs` and to an in-memory model; cut the journal at every byte offset of the last record and at random earlier points; remount and run `pilinux fsck`. Compare the entire metadata tree to the model at the last complete record. Compare contents only for files whose last change was followed by a completed `fsync`, or that were not written after the last snapshot. Test size repair and torn-file reporting separately. The clean-install tree hash (T4) still includes every file's bytes.
 
 ### T4. Real commands against native Linux
 
