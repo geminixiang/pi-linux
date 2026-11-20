@@ -18,6 +18,10 @@ pub(super) enum Fd {
     Epoll(epoll::Epoll),
 }
 
+impl Fd {
+    pub(super) fn host_polled(&self) -> bool { matches!(self, Fd::Host(..) | Fd::Inet(_)) }
+}
+
 struct Open {
     refs: usize,
     kind: Fd,

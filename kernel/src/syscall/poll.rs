@@ -72,7 +72,7 @@ impl Syscalls {
     }
 }
 
-fn poll_ready(ready: u64, host: bool, deadline: Option<Instant>) -> Result<(), IoError> {
+pub(super) fn poll_ready(ready: u64, host: bool, deadline: Option<Instant>) -> Result<(), IoError> {
     let now = Instant::now();
     if ready != 0 || deadline.is_some_and(|d| d <= now) { return Ok(()); }
     // External readiness may change without a guest notification. Waits may
@@ -114,21 +114,17 @@ pub(crate) fn poll_mask(mm: &mut Mm, nr: u64, args: [u64; 6]) -> Result<Option<u
 
 impl Files {
     pub(super) fn poll_kind(&self, fd: &Fd, events: u16) -> Result<(u16, bool), i32> {
-        let mut host = false;
         let ready = match fd {
             Fd::File(_) => events & 5,
-            Fd::Host(s, pending) => {
-                host = true;
-                s.ready(events)? | u16::from(!pending.is_empty() && events & 1 != 0)
-            }
-            Fd::Inet(s) => { host = true; s.ready(events)? },
+            Fd::Host(s, pending) => s.ready(events)? | u16::from(!pending.is_empty() && events & 1 != 0),
+            Fd::Inet(s) => s.ready(events)?,
             Fd::Local(s) => s.ready(events),
             Fd::Pipe { id, write, .. } => self.pipes[*id].as_ref().unwrap().poll(*write, events),
             Fd::Event(e) => e.poll() & events,
             Fd::Timer(t) => u16::from(t.timer.expirations != 0) & events,
             Fd::Epoll(e) => u16::from(e.readable()) & events,
         };
-        Ok((ready, host))
+        Ok((ready, fd.host_polled()))
     }
 }
 

@@ -7,10 +7,10 @@ shift
 container=${STEP8_VM:-pi-linux-step8}
 reps=${STEP8_REPS:-3}
 pool=${STEP8_MIB:-312}
-runner=$out/run
+runner=${STEP8_RUNNER:-$out/run}
 mode=${STEP8_MODE:-quiet}
 [[ $mode = quiet || $mode = profile ]]
-results=$out/$mode-$pool
+results=${STEP8_RESULTS:-$out/$mode-$pool}
 mkdir -p "$results"
 quiet() {
     [[ $mode = quiet ]] || return 0

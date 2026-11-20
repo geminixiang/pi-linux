@@ -69,6 +69,29 @@ fn pipe_fixture() -> (Syscalls, Files, Vfs, Mm, u64) {
 }
 
 #[test]
+fn epoll_rechecks_an_idle_inet_watch_without_a_guest_notification() {
+    let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();
+    let mut event = [0; 16];
+    event[..4].copy_from_slice(&0x80000001u32.to_le_bytes()); // EPOLLIN | EPOLLET
+    mm.copy_out(a, &event).unwrap();
+    let ep = {
+        let mut call = |nr, args| sys.call(&mut files, &mut mm, &mut fs, nr, args);
+        let inet = ret(call(SOCKET, [2, 2, 0, 0, 0, 0])) as u64;
+        let ep = ret(call(EPOLL_CREATE1, [0; 6])) as u64;
+        assert_eq!(ret(call(EPOLL_CTL, [ep, 1, inet, a, 0, 0])), 0);
+        assert!(matches!(call(EPOLL_PWAIT, [ep, a + 16, 1, u64::MAX, 0, 0]), Outcome::Until(_)));
+        assert_eq!(ret(call(EPOLL_CTL, [ep, 2, inet, 0, 0, 0])), 0);
+        assert_eq!(ret(call(PIPE2, [a + 16, 0, 0, 0, 0, 0])), 0);
+        ep
+    };
+    let mut pipe = [0; 4];
+    mm.copy_in(a + 16, &mut pipe).unwrap();
+    let read = u32::from_le_bytes(pipe) as u64;
+    assert_eq!(ret(sys.call(&mut files, &mut mm, &mut fs, EPOLL_CTL, [ep, 1, read, a, 0, 0])), 0);
+    assert!(matches!(sys.call(&mut files, &mut mm, &mut fs, EPOLL_PWAIT, [ep, a + 16, 1, u64::MAX, 0, 0]), Outcome::Block));
+}
+
+#[test]
 fn pipe_ioctls_update_descriptor_and_open_description_flags() {
     let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();
     mm.copy_out(a+8, &1_i32.to_le_bytes()).unwrap();

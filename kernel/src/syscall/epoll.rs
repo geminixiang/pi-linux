@@ -91,7 +91,6 @@ impl Syscalls {
         };
         files.refresh_epoll()?;
         let Fd::Epoll(e) = files.kind(ep) else { unreachable!() };
-        let host = e.watches.keys().any(|&(_, id)| matches!(files.kind_at(id), Some(Fd::Host(..))));
         let mut ready = e.watches.iter().filter(|(_, w)| w.enabled && w.pending != 0).collect::<Vec<_>>();
         if let Some(previous) = e.previous {
             let next = ready.partition_point(|&(&k, _)| k <= previous);
@@ -99,10 +98,9 @@ impl Syscalls {
         }
         ready.truncate(num as usize);
         if ready.is_empty() {
-            let now = Instant::now();
-            if due.is_some_and(|d| d <= now) { return Ok((0, Change::default())); }
-            let next = now + Duration::from_millis(2);
-            return Err(if host { IoError::Until(due.map_or(next, |d| d.min(next))) } else { due.map_or(IoError::Block, IoError::Until) });
+            let host = e.watches.iter().any(|(&(_, id), w)| w.enabled && files.kind_at(id).is_some_and(Fd::host_polled));
+            super::poll::poll_ready(0, host, due)?;
+            return Ok((0, Change::default()));
         }
         let mut wire = Vec::with_capacity(16 * ready.len());
         let mut delivered = Vec::with_capacity(ready.len());
