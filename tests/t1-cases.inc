@@ -142,6 +142,8 @@ V(SIMD, 0x6e22ac20, D|N|M, 0), V(SIMD, 0x2e62ac20, D|N|M, 0), // UMINP
 V(SIMD, 0x4e71ba98, D|N, 0), V(SIMD, 0x0e71ba98, D|N, 0), // ADDV h
 V(SIMD, 0x0f015500, D, 0), V(SIMD, 0x4f0757e0, D, 0), // ORR immediate .2s/.4s
 V(SIMD, 0x5ea1b800, D|N, 0), V(SIMD, 0x7ea1b820, D|N, 0), // scalar FCVTZS/ZU s
+V(SIMD, 0x5f6007ff, D|N, 0), V(SIMD, 0x5f400420, D|N, 0), // scalar SSHR d
+V(SIMD, 0x0e243400, D|N|M, 0), V(SIMD, 0x4ee43400, D|N|M, 0), // CMGT vector
 V(HINT, 0xd8002000, 0, 0), V(HINT, 0xf8b168e0, 0, 0), // PRFM literal and register
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
