@@ -117,6 +117,7 @@ V(SIMD, 0x4ebe33ff, D|N|M, 0), V(SIMD, 0x6ea6c213, D|N|M, 0), // SSUBW2/UMULL2
 V(SIMD, 0x6ea081d3, D|N|M, 0), V(SIMD, 0x2f802386, D|N|M, 0), // UMLAL2/by-element
 V(SIMD, 0x6f616978, D|N|M, 0), V(SIMD, 0x2f87a9d7, D|N|M, 0), // UMLSL2/UMULL by element
 V(SIMD, 0x4e047281, D|N|M, 0), V(SIMD, 0x6e791fdf, D|N|M, 0), // TBX/BSL
+V(SIMD, 0x2ebf1c20, D|N|M, 0), V(SIMD, 0x6ea21c20, D|N|M, 0), // BIT .8b/.16b
 V(SIMD, 0x4e200a73, D|N, 0), V(SIMD, 0x6e600a73, D|N, 0), // REV64/REV32
 V(SIMD, 0x6e605908, D|N, 0), V(SIMD, 0x6ea04bd6, D|N, 0), // RBIT/CLZ
 V(SIMD, 0x4ee0b81f, D|N, 0), V(SIMD, 0x2ea0bbf6, D|N, 0), // ABS/NEG
@@ -126,6 +127,10 @@ V(SIMD, 0x0ea12bde, D|N, 0), V(SIMD, 0x0f0c87de, D|N, 0), // XTN/SHRN
 V(SIMD, 0x4f210631, D|N, 0), V(SIMD, 0x4f10a7ff, D|N, 0), // SSHR/SSHLL2
 V(SIMD, 0x6f08a7de, D|N, 0), V(SIMD, 0x2f07779b, D, 0), // USHLL2/BIC immediate
 V(SIMD, 0x4ee09ad9, D|N, 0), V(SIMD, 0x4efc3fff, D|N|M, 0), // CMEQ #0/CMGE
+V(SIMD, 0x6e202bff, D|N, 0), V(SIMD, 0x2ea02841, D|N, 0), // UADDLP .16b/.2s
+V(SIMD, 0x0ebf13de, D|N|M, 0), V(SIMD, 0x7ee0d7fd, D|N|M, 0), // SADDW, scalar FABD
+V(SIMD, 0x0e616bff, D|N, 0), V(SIMD, 0x4e616841, D|N, 0), // FCVTN/FCVTN2
+V(SIMD, 0x0e012f80, D|N, D), V(SIMD, 0x4e042c41, D|N, D), // SMOV w from b, x from s
 V(SIMD, 0x4ef6bed6, D|N|M, 0), V(SIMD, 0x5ee09bff, D|N, 0), // ADDP, scalar CMEQ
 V(HINT, 0xd8002000, 0, 0), V(HINT, 0xf8b168e0, 0, 0), // PRFM literal and register
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]

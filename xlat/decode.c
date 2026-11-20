@@ -182,6 +182,7 @@ static int valid(const Leaf *l, uint32_t w) {
         if (w & (1u << 29)) return !(bits(w,11,4) & ((1u << size) - 1));
         if (kind <= 1) return size != 3 || q;
         if (kind == 3) return q;
+        if (kind == 5) return size < (q ? 3u : 2u); // SMOV
         return q ? size == 3 : size < 3;
     }
     case SIMD_DUP_SCALAR: return (bits(w, 16, 5) & 15) != 0;
