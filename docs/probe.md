@@ -53,4 +53,11 @@ Keep their arrays in `.bss` or a static region, so no `mmap` is needed.
 
 ## Clean-room rule
 
-Do not read, search, or copy source code of Appine, iSH, QEMU, Box64, FEX-Emu, dynarmic, Unicorn, Valgrind or other emulators or binary translators. Allowed: the Arm Architecture Reference Manual, Linux and Android documentation (syscall ABI, ELF, auxv, bionic notes), compiler documentation, and general literature on dynamic binary translation. The code is MIT-licensed and must stay that way.
+Updated 2026-11-20 at the user's request: design decisions may refer to how other open-source projects solve the same problem.
+
+- **Permissively licensed projects** (for example FEX-Emu and Box64, MIT; dynarmic, 0BSD; gVisor, Apache-2.0; Fuchsia Starnix, BSD): their documentation, papers and source code may be read to understand an approach. A design decision that draws on one names it in docs/references.md. Code is never copied; we write our own.
+- **GPL projects** (for example QEMU, iSH, Valgrind, proot): documentation, design notes and papers only, not their source code.
+- **Appine (AGPL)**: not read at all. pi-linux started from its idea, so we keep the distance.
+- Not /tmp/research (it holds Appine's source).
+
+The code of pi-linux is MIT-licensed and must stay that way.
