@@ -139,6 +139,7 @@ pub(crate) const F_SETLK: u32 = 6;
 pub(crate) const F_SETLKW: u32 = 7;
 pub(crate) const F_DUPFD_CLOEXEC: u32 = 1030;
 pub(crate) const TIOCGWINSZ: u32 = 0x5413;
+pub(crate) const MAP_SHARED: u32 = 0x01;
 pub(crate) const MAP_PRIVATE: u32 = 0x02;
 pub(crate) const MAP_FIXED: u32 = 0x10;
 pub(crate) const MAP_ANONYMOUS: u32 = 0x20;

@@ -1,4 +1,28 @@
-use super::{Change, EXEC, FLAGS, FileReader, FileSource, MAP_ANON, MAP_FIXED, MAP_PRIVATE, Mm, PAGE, READ, WRITE};
+use super::{Change, EXEC, FLAGS, FLOOR, FileReader, FileSource, MAP_ANON, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, Mm, PAGE, READ, WRITE, errno};
+
+#[test]
+fn anonymous_shared_pages_keep_identity_across_lazy_faults_and_vma_splits() {
+    let mut parent = Mm::new(64 * PAGE as usize).unwrap();
+    let flags = MAP_ANON | MAP_SHARED;
+    assert_eq!(parent.mmap(FLOOR, PAGE, READ | EXEC, flags), Err(errno::EINVAL));
+    let (base, _) = parent.mmap(FLOOR, 2 * PAGE, READ | WRITE, flags).unwrap();
+    parent.copy_out(base, b"parent").unwrap();
+    let mut child = parent.fork().unwrap();
+    assert_eq!(child.pt.get(base) & !FLAGS, parent.pt.get(base) & !FLAGS);
+    assert_eq!(child.pt.get(base + PAGE), 0);
+    child.mprotect(base, PAGE, READ).unwrap();
+    assert_eq!(child.mprotect(base, 2 * PAGE, READ | EXEC), Err(errno::EINVAL));
+    assert_eq!(child.vmas.prot(base), Some(READ));
+    assert_eq!(child.vmas.prot(base + PAGE), Some(READ | WRITE));
+    child.copy_out(base + PAGE, b"child!").unwrap();
+    let mut buf = [0; 6];
+    parent.copy_in(base + PAGE, &mut buf).unwrap();
+    assert_eq!(&buf, b"child!");
+    assert_eq!(child.pt.get(base + PAGE) & !FLAGS, parent.pt.get(base + PAGE) & !FLAGS);
+    child.munmap(base + PAGE, PAGE).unwrap();
+    parent.copy_in(base + PAGE, &mut buf).unwrap();
+    assert_eq!(&buf, b"child!");
+}
 
 #[test]
 fn private_file_mapping_shares_clean_frames_and_remaps_without_copying() {

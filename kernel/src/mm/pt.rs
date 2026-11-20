@@ -9,6 +9,7 @@ use crate::host::pool::Mapping;
 use super::{errno, CODE, LIMIT, PAGE, WRITE, file::{Backing, PageKey}};
 
 pub(super) const FLAGS: u64 = PAGE - 1;
+const SHARED: u64 = 1 << 4;
 
 pub(super) struct FramePool {
     mapping: Mapping,
@@ -116,11 +117,12 @@ impl PageTable {
         visit(self.root, 0, LIMIT, |va, _, old| {
             let table = path(child.root, va, &mut pool)?;
             pool.retain(old);
-            slot(table, va >> 12).store(old & !(u64::from(WRITE) | CODE), Relaxed);
+            let keep_write = if old & SHARED != 0 { old } else { old & !u64::from(WRITE) };
+            slot(table, va >> 12).store(keep_write & !CODE, Relaxed);
             Ok(())
         })?;
         visit(self.root, 0, LIMIT, |_, pte, old| {
-            pte.store(old & !u64::from(WRITE), Relaxed);
+            if old & SHARED == 0 { pte.store(old & !u64::from(WRITE), Relaxed); }
             Ok(())
         })?;
         Ok(child)
@@ -153,6 +155,15 @@ impl PageTable {
         let new = pool.alloc()? | u64::from(perms);
         slot(l2, va >> 12).store(new, Release);
         Ok(new)
+    }
+
+    pub(super) fn ensure_shared(&mut self, va: u64, perms: u8, frame: u64) -> Result<u64, i32> {
+        let mut pool = self.pool.lock().unwrap();
+        let l2 = path(self.root, va, &mut pool)?;
+        pool.retain(frame);
+        let pte = frame | SHARED | u64::from(perms);
+        slot(l2, va >> 12).store(pte, Release);
+        Ok(pte)
     }
 
     pub(super) fn ensure_file(&mut self, va: u64, perms: u8, backing: &Backing, delta: u64) -> Result<u64, i32> {
@@ -204,14 +215,14 @@ impl PageTable {
         if end - start > PAGE {
             let mut needed = 0;
             visit(self.root, start, end, |_, _, old| {
-                needed += usize::from(pool.shared(old));
+                needed += usize::from(old & SHARED == 0 && pool.shared(old));
                 Ok(())
             })?;
             pool.reclaim(needed);
             if needed > pool.available() { return Err(errno::ENOMEM); }
         }
         visit(self.root, start, end, |_, pte, old| {
-            if pool.shared(old) { pte.store(pool.copy_frame(old)?, Relaxed); }
+            if old & SHARED == 0 && pool.shared(old) { pte.store(pool.copy_frame(old)?, Relaxed); }
             Ok(())
         })
     }

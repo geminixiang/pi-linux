@@ -441,7 +441,7 @@ A short C probe mapped 1 MiB twice and ran the patch stress of test 1 for 20 s: 
 
 ### Futex and time
 
-`FUTEX_WAIT`, `WAKE`, `REQUEUE`, `CMP_REQUEUE` and the `BITSET` forms, keyed by (mm, address) for private and (frame, offset) for shared futexes. The value is read and the task queued under the kernel lock; the waker changes the value in translated code with a real host atomic operation and then calls `FUTEX_WAKE`, which takes the same lock, so no wake is lost. Robust lists and priority inheritance return `ENOSYS`. Timeouts use `Condvar::wait_timeout`. One timer thread per instance serves `alarm`, interval timers and `timerfd`.
+`FUTEX_WAIT`, `WAKE`, `REQUEUE`, `CMP_REQUEUE` and the `BITSET` forms. `FUTEX_PRIVATE_FLAG` always selects `(mm, address)`. Without the flag, private anonymous memory still uses `(mm, address)` so a fork followed by copy-on-write does not strand waiters. Anonymous `MAP_SHARED` has a shared backing object that survives fork; waiters use `(frame, offset)` and retain the frame for the lifetime of the wait. The value is read and the task queued under the kernel lock; the waker changes the value in translated code with a real host atomic operation and then calls `FUTEX_WAKE`, which takes the same lock, so no wake is lost. Robust lists and priority inheritance return `ENOSYS`. Timeouts use `Condvar::wait_timeout`. One timer thread per instance serves `alarm`, interval timers and `timerfd`.
 
 ### Step 2 uses less
 
@@ -889,6 +889,7 @@ Shared writable file mappings and truncation semantics; permission checks for no
 - No address randomisation; 39-bit addresses; no vDSO.
 - An exclusive store succeeds if the value is the same as at the exclusive load, even if it changed in between.
 - Existing `MAP_PRIVATE` mappings can keep older cached pages after a file `write()`. POSIX leaves that visibility unspecified. Revisit if a program in the goal corpus privately maps a file and expects to see another process's `write()` to it.
+- Anonymous `MAP_SHARED` works for data and futexes, but `mmap` and `mprotect` reject `PROT_EXEC` on shared mappings with `EINVAL`. A write through another mm's alias cannot invalidate translated code with a stop confined to the writer's mm. Revisit for a guest JIT that maps the same memory writable and executable through shared aliases (as some JavaScript engines do); none of python3, git, curl, apk or BusyBox does this.
 - Truncating a mapped file leaves existing mappings with the old pages.
 - A block that overwrites its own later instructions finishes with the old ones.
 - An unaligned SP used as a base does not raise `SIGBUS`.

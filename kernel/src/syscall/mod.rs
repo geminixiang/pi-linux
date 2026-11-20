@@ -197,10 +197,10 @@ impl Syscalls {
         if off % PAGE != 0 { return Err(EINVAL); }
         let flags = flags as u32;
         let prot = protection(prot)?;
-        if flags & !(MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE | 0x800 | 0x1000 | 0x20000) != 0
-            || flags & MAP_PRIVATE == 0 { return Err(EINVAL); }
-        let known = flags & (MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE);
+        if flags & !(MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE | MAP_SHARED | 0x800 | 0x1000 | 0x20000) != 0 { return Err(EINVAL); }
+        let known = flags & (MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE | MAP_SHARED);
         if flags & MAP_ANONYMOUS != 0 { return mm.mmap(addr, len, prot, u64::from(known)); }
+        if flags & (MAP_PRIVATE | MAP_SHARED) != MAP_PRIVATE { return Err(EINVAL); }
         let Fd::File(file) = files.kind(self.fd(fd)?) else { return Err(EACCES); };
         mm.mmap_file(addr, len, prot, flags & MAP_FIXED != 0, file.map_file(fs)?, off)
     }

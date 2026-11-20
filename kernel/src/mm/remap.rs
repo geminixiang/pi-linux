@@ -11,14 +11,14 @@ impl Mm {
         let old_end = range(from, page_up(old_len).ok_or(errno::EINVAL)?)?;
         let len = page_up(new_len).ok_or(errno::ENOMEM)?;
         let keep = (old_end - from).min(len);
-        let (_, old) = self.vmas.get(from).filter(|(_, v)| v.end >= old_end).ok_or(errno::EFAULT)?;
-        let _ = old;
+        self.vmas.get(from).filter(|(_, v)| v.end >= old_end).ok_or(errno::EFAULT)?;
         if !fixed && len <= old_end - from {
             let change = if from + len < old_end { self.remove(from + len, old_end) } else { Change::default() };
             return Ok((from, change));
         }
         let mut span = self.vmas.slice(from, old_end).pop().unwrap().1;
-        if span.file.as_ref().is_some_and(|f| f.offset.checked_add(len).is_none_or(|n| n > i64::MAX as u64)) {
+        if span.file.as_ref().is_some_and(|f| f.offset.checked_add(len).is_none_or(|n| n > i64::MAX as u64)) ||
+            span.shared.as_ref().is_some_and(|s| s.offset.checked_add(len).is_none()) {
             return Err(errno::EINVAL);
         }
         if !fixed && from.checked_add(len).is_some_and(|end| end <= LIMIT && self.vmas.free(old_end, end)) {

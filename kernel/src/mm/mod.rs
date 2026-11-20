@@ -3,6 +3,7 @@ pub(crate) mod leases;
 mod owned;
 mod pt;
 mod remap;
+mod shared;
 mod tmp;
 mod vma;
 #[cfg(test)]
@@ -28,6 +29,7 @@ const PERMS: u8 = READ | WRITE | EXEC;
 const MMAP_TOP: u64 = 0x6f_ffff_f000;
 const STACK_END: u64 = 0x7f_ffff_0000;
 const STACK_LIMIT: u64 = 8 << 20;
+pub(crate) const MAP_SHARED: u64 = 1;
 pub(crate) const MAP_PRIVATE: u64 = 2;
 pub(crate) const MAP_FIXED: u64 = 0x10;
 pub(crate) const MAP_ANON: u64 = 0x20;
@@ -110,21 +112,26 @@ impl Mm {
     }
 
     pub(crate) fn mmap(&mut self, addr: u64, len: u64, prot: u8, flags: u64) -> Result<(u64, Change), i32> {
-        if prot & !PERMS != 0 || flags & !MAP_FIXED != MAP_PRIVATE | MAP_ANON || len == 0 {
+        if flags & !(MAP_PRIVATE | MAP_SHARED | MAP_FIXED | MAP_ANON) != 0 || flags & MAP_ANON == 0 {
             return Err(errno::EINVAL);
         }
-        self.map_range(addr, len, prot, flags & MAP_FIXED != 0, None)
+        let shared = match flags & (MAP_PRIVATE | MAP_SHARED) {
+            MAP_PRIVATE => None,
+            MAP_SHARED if prot & EXEC == 0 => Some(shared::Shared::default()),
+            _ => return Err(errno::EINVAL),
+        };
+        self.map_range(addr, len, flags & MAP_FIXED != 0, Vma { end: 0, prot, file: None, shared })
     }
 
     pub(crate) fn mmap_file(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Arc<FileSource>, offset: u64) -> Result<(u64, Change), i32> {
         if offset % PAGE != 0 { return Err(errno::EINVAL); }
-        self.map_range(addr, len, prot, fixed, Some(Backing { file, offset }))
+        self.map_range(addr, len, fixed, Vma { end: 0, prot, file: Some(Backing { file, offset }), shared: None })
     }
 
-    fn map_range(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Option<Backing>) -> Result<(u64, Change), i32> {
-        if prot & !PERMS != 0 || len == 0 { return Err(errno::EINVAL); }
+    fn map_range(&mut self, addr: u64, len: u64, fixed: bool, mut vma: Vma) -> Result<(u64, Change), i32> {
+        if vma.prot & !PERMS != 0 || len == 0 { return Err(errno::EINVAL); }
         let len = page_up(len).ok_or(errno::ENOMEM)?;
-        if file.as_ref().is_some_and(|f| f.offset.checked_add(len).is_none_or(|n| n > i64::MAX as u64)) { return Err(errno::EINVAL); }
+        if vma.file.as_ref().is_some_and(|f| f.offset.checked_add(len).is_none_or(|n| n > i64::MAX as u64)) { return Err(errno::EINVAL); }
         let mut change = Change::default();
         let start = if fixed {
             let end = range(addr, len)?;
@@ -137,8 +144,9 @@ impl Mm {
                 _ => self.vmas.top_down(len, MMAP_TOP).ok_or(errno::ENOMEM)?,
             }
         };
-        self.vmas.insert_vma(start, Vma { end: start + len, prot, file });
-        change.flush_code |= self.code_shared && prot & EXEC != 0;
+        vma.end = start + len;
+        change.flush_code |= self.code_shared && vma.prot & EXEC != 0;
+        self.vmas.insert_vma(start, vma);
         Ok((start, change))
     }
 
@@ -171,6 +179,7 @@ impl Mm {
         let end = range(addr, page_up(len).ok_or(errno::ENOMEM)?)?;
         if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
         let spans = self.vmas.slice(addr, end);
+        if prot & EXEC != 0 && spans.iter().any(|(_, vma)| vma.shared.is_some()) { return Err(errno::EINVAL); }
         self.vmas.remove(addr, end);
         let mut change = Change::default();
         for (base, mut vma) in spans {
@@ -234,6 +243,12 @@ impl Mm {
     fn ensure(&mut self, addr: u64, prot: u8) -> Result<u64, i32> {
         if let Some((start, v)) = self.vmas.get(addr) {
             if let Some(backing) = &v.file { return self.pt.ensure_file(addr, prot, backing, addr - start); }
+            if let Some(backing) = &v.shared {
+                let pte = self.pt.get(addr);
+                if pte != 0 { return Ok(pte); }
+                let frame = backing.frame(&self.pool_frames(), addr - start)?;
+                return self.pt.ensure_shared(addr, prot, frame);
+            }
         }
         self.pt.ensure(addr, prot)
     }

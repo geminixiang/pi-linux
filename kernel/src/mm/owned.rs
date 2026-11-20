@@ -1,7 +1,7 @@
 use super::{PAGE, pt::FramePool};
 use std::sync::{Arc, Mutex};
 
-// A pool frame owned by a sparse TmpFs file, never installed in a guest page table.
+// An owning frame reference independent of any guest page-table entry.
 pub(crate) struct OwnedPage { pool: Arc<Mutex<FramePool>>, frame: u64 }
 
 impl OwnedPage {
@@ -9,6 +9,8 @@ impl OwnedPage {
         let frame = pool.lock().unwrap().alloc()?;
         Ok(Self { pool: pool.clone(), frame })
     }
+
+    pub(super) fn addr(&self) -> u64 { self.frame }
 
     pub(crate) fn read(&self, offset: usize, out: &mut [u8]) {
         assert!(offset + out.len() <= PAGE as usize);

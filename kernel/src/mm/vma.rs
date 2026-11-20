@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use super::{FLOOR, PAGE, file::Backing};
+use super::{FLOOR, PAGE, file::Backing, shared::Shared};
 
 #[derive(Clone)]
 pub(super) struct Vma {
     pub end: u64,
     pub prot: u8,
     pub file: Option<Backing>,
+    pub shared: Option<Shared>,
 }
 
 impl Vma {
@@ -13,6 +14,7 @@ impl Vma {
         let mut v = self.clone();
         v.end = end;
         if let Some(f) = &mut v.file { f.offset += start - base; }
+        if let Some(s) = &mut v.shared { s.offset += start - base; }
         v
     }
 }
@@ -51,22 +53,22 @@ impl Vmas {
     }
 
     pub(super) fn insert(&mut self, start: u64, end: u64, prot: u8) {
-        self.insert_vma(start, Vma { end, prot, file: None });
+        self.insert_vma(start, Vma { end, prot, file: None, shared: None });
     }
 
     pub(super) fn insert_vma(&mut self, mut start: u64, mut vma: Vma) {
         let end = vma.end;
         debug_assert!(start < end && start % PAGE == 0 && end % PAGE == 0);
         debug_assert!(self.free(start, end));
-        if vma.file.is_none() {
+        if vma.file.is_none() && vma.shared.is_none() {
             if let Some((&prev, v)) = self.0.range(..start).next_back() {
-                if v.end == start && v.prot == vma.prot && v.file.is_none() {
+                if v.end == start && v.prot == vma.prot && v.file.is_none() && v.shared.is_none() {
                     start = prev;
                     self.0.remove(&prev);
                 }
             }
             if let Some(v) = self.0.get(&end) {
-                if v.prot == vma.prot && v.file.is_none() {
+                if v.prot == vma.prot && v.file.is_none() && v.shared.is_none() {
                     vma.end = v.end;
                     self.0.remove(&end);
                 }
