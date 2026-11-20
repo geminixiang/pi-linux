@@ -1,5 +1,6 @@
 mod fs;
 mod stdio;
+pub(crate) mod socket;
 pub(crate) mod pool;
 pub(crate) use stdio::{HostWait, Stdio};
 #[cfg(feature = "xlat")]
@@ -39,6 +40,29 @@ pub(crate) fn map_error(err: io::Error) -> i32 {
         Some(libc::ENOSYS) => abi::ENOSYS,
         Some(libc::ENOTSUP) => abi::ENOTSUP,
         Some(libc::EOVERFLOW) => abi::EOVERFLOW,
+        Some(libc::ENOTSOCK) => abi::ENOTSOCK,
+        Some(libc::EDESTADDRREQ) => abi::EDESTADDRREQ,
+        Some(libc::EMSGSIZE) => abi::EMSGSIZE,
+        Some(libc::EPROTOTYPE) => abi::EPROTOTYPE,
+        Some(libc::ENOPROTOOPT) => abi::ENOPROTOOPT,
+        Some(libc::EPROTONOSUPPORT) => abi::EPROTONOSUPPORT,
+        Some(libc::ESOCKTNOSUPPORT) => abi::ESOCKTNOSUPPORT,
+        Some(libc::EAFNOSUPPORT) => abi::EAFNOSUPPORT,
+        Some(libc::EADDRINUSE) => abi::EADDRINUSE,
+        Some(libc::EADDRNOTAVAIL) => abi::EADDRNOTAVAIL,
+        Some(libc::ENETDOWN) => abi::ENETDOWN,
+        Some(libc::ENETUNREACH) => abi::ENETUNREACH,
+        Some(libc::ENETRESET) => abi::ENETRESET,
+        Some(libc::ECONNABORTED) => abi::ECONNABORTED,
+        Some(libc::ECONNRESET) => abi::ECONNRESET,
+        Some(libc::ENOBUFS) => abi::ENOBUFS,
+        Some(libc::EISCONN) => abi::EISCONN,
+        Some(libc::ENOTCONN) => abi::ENOTCONN,
+        Some(libc::ETIMEDOUT) => abi::ETIMEDOUT,
+        Some(libc::ECONNREFUSED) => abi::ECONNREFUSED,
+        Some(libc::EHOSTUNREACH) => abi::EHOSTUNREACH,
+        Some(libc::EALREADY) => abi::EALREADY,
+        Some(libc::EINPROGRESS) => abi::EINPROGRESS,
         _ => abi::EIO,
     }
 }

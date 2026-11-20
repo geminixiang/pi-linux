@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 pub(crate) struct Stdio(File, bool, i32);
 
-fn status_flags(fd: i32) -> Result<i32, i32> {
+pub(super) fn status_flags(fd: i32) -> Result<i32, i32> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 { Err(errno()) } else { Ok(flags) }
 }
 
-fn nonblocking(fd: i32, flags: i32) -> Result<bool, i32> {
+pub(super) fn nonblocking(fd: i32, flags: i32) -> Result<bool, i32> {
     if flags & libc::O_NONBLOCK != 0 { return Ok(false); }
     if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(errno());
@@ -58,21 +58,9 @@ impl Stdio {
         if r < 0 { Err(errno()) } else { Ok(r as usize) }
     }
 
-    pub(crate) fn ready(&self, guest: u16) -> Result<u16, i32> {
-        let mut events = 0;
-        for (bit, host) in [(1, libc::POLLIN), (2, libc::POLLPRI), (4, libc::POLLOUT)] {
-            if guest & bit != 0 { events |= host; }
-        }
-        let mut fd = libc::pollfd { fd: self.0.as_raw_fd(), events, revents: 0 };
-        if unsafe { libc::poll(&mut fd, 1, 0) } < 0 { return Err(errno()); }
-        Ok([(1, libc::POLLIN), (2, libc::POLLPRI), (4, libc::POLLOUT),
-            (8, libc::POLLERR), (16, libc::POLLHUP), (32, libc::POLLNVAL)]
-            .into_iter().fold(0, |n, (bit, flag)| n | if fd.revents & flag != 0 { bit } else { 0 }))
-    }
+    pub(crate) fn ready(&self, guest: u16) -> Result<u16, i32> { ready(self.as_raw_fd(), guest) }
 
-    pub(crate) fn wait_for(self: &Arc<Self>, write: bool) -> HostWait {
-        HostWait(self.clone(), if write { libc::POLLOUT } else { libc::POLLIN })
-    }
+    pub(crate) fn wait_for(self: &Arc<Self>, write: bool) -> HostWait { HostWait::new(self.clone(), write) }
 
     pub(crate) fn writev(&self, data: &[Vec<u8>]) -> Result<usize, i32> {
         if data.is_empty() { return Ok(0); }
@@ -84,13 +72,36 @@ impl Stdio {
     }
 }
 
+impl AsRawFd for Stdio {
+    fn as_raw_fd(&self) -> i32 { self.0.as_raw_fd() }
+}
+
+pub(super) fn ready(fd: i32, guest: u16) -> Result<u16, i32> {
+    let flags = [(1, libc::POLLIN), (2, libc::POLLPRI), (4, libc::POLLOUT),
+        (8, libc::POLLERR), (16, libc::POLLHUP), (32, libc::POLLNVAL)].into_iter()
+        .chain(std::iter::once((0x2000, rdhup())));
+    let events = flags.clone().fold(0, |all, (bit, host)| if guest & bit != 0 { all | host } else { all });
+    let mut fd = libc::pollfd { fd, events, revents: 0 };
+    if unsafe { libc::poll(&mut fd, 1, 0) } < 0 { return Err(errno()); }
+    Ok(flags.fold(0, |all, (bit, host)| if fd.revents & host != 0 { all | bit } else { all }))
+}
+
+fn rdhup() -> libc::c_short {
+    #[cfg(target_os = "macos")] { 0 }
+    #[cfg(not(target_os = "macos"))] { libc::POLLRDHUP }
+}
+
 // The Arc pins the host descriptor across poll after releasing the kernel lock.
-pub(crate) struct HostWait(Arc<Stdio>, libc::c_short);
+pub(crate) struct HostWait(Arc<dyn AsRawFd + Send + Sync>, libc::c_short);
 
 impl HostWait {
+    pub(crate) fn new(fd: Arc<impl AsRawFd + Send + Sync + 'static>, write: bool) -> Self {
+        Self(fd, if write { libc::POLLOUT } else { libc::POLLIN })
+    }
+
     pub(crate) fn wait(self, wake: &WakeFd) -> Result<(), i32> {
         let mut fds = [
-            libc::pollfd { fd: self.0.0.as_raw_fd(), events: self.1, revents: 0 },
+            libc::pollfd { fd: self.0.as_raw_fd(), events: self.1, revents: 0 },
             libc::pollfd { fd: wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
         ];
         loop {

@@ -19,6 +19,7 @@ mod poll;
 #[cfg(feature = "xlat")]
 pub(crate) use poll::deadline;
 mod procfd;
+mod socket;
 pub(crate) use files::Files;
 use files::{Descriptor, Fd};
 use io::{IoError, IoResult};
@@ -119,6 +120,8 @@ impl Syscalls {
             FLOCK => return self.flock(files, args[0], args[1] as u32).into(),
             MEMFD_CREATE => self.memfd(files, mm, fs, args[0], args[1]),
             GETRANDOM => io::getrandom(mm, args),
+            SOCKET | BIND | LISTEN | ACCEPT | ACCEPT4 | CONNECT | GETSOCKNAME | GETPEERNAME | SENDTO
+            | RECVFROM | SETSOCKOPT | GETSOCKOPT | SHUTDOWN | RECVMSG => return self.socket_call(files, mm, nr, args).into(),
             PPOLL => return self.ppoll(files, mm, args).into(),
             NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
             CLOCK_GETTIME | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),
@@ -248,7 +251,11 @@ pub(crate) fn name(nr: u64) -> &'static str {
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
         MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", UNAME => "uname",
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
-        GETTIMEOFDAY => "gettimeofday",
+        GETTIMEOFDAY => "gettimeofday", GETRANDOM => "getrandom",
+        SOCKET => "socket", BIND => "bind", LISTEN => "listen", ACCEPT => "accept", ACCEPT4 => "accept4",
+        CONNECT => "connect", GETSOCKNAME => "getsockname", GETPEERNAME => "getpeername",
+        SENDTO => "sendto", RECVFROM => "recvfrom", RECVMSG => "recvmsg", SETSOCKOPT => "setsockopt",
+        GETSOCKOPT => "getsockopt", SHUTDOWN => "shutdown",
         GETITIMER => "getitimer", SETITIMER => "setitimer",
         PRLIMIT64 => "prlimit64", GETRLIMIT => "getrlimit", SETRLIMIT => "setrlimit",
         EVENTFD2 => "eventfd2", EPOLL_CREATE1 => "epoll_create1", EPOLL_CTL => "epoll_ctl",

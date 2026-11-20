@@ -1,0 +1,148 @@
+use super::*;
+use crate::host::socket::{Address, Socket};
+
+mod message;
+pub(super) use message::read_inet;
+const FLAGS: u32 = O_NONBLOCK | O_CLOEXEC;
+const NONBLOCK: u32 = 0x40; // MSG_DONTWAIT
+const NOSIGNAL: u32 = 0x4000;
+const TRUNC: u32 = 0x20;
+const PEEK: u32 = 2;
+const SOCKET_CAP: u64 = 64 * 1024;
+
+pub(super) struct Inet {
+    host: Arc<Socket>,
+    pub(super) nonblock: bool,
+    datagram: bool,
+    connecting: bool,
+}
+
+impl Inet {
+    fn new(host: Arc<Socket>, flags: u32, datagram: bool) -> Self {
+        Self { host, nonblock: flags & O_NONBLOCK != 0, datagram, connecting: false }
+    }
+
+    fn io<T>(&self, r: Result<T, i32>, write: bool, flags: u32) -> Result<T, IoError> {
+        match r {
+            Err(EPIPE) if flags & NOSIGNAL == 0 => Err(IoError::Sigpipe),
+            Err(EAGAIN) if !self.nonblock && flags & NONBLOCK == 0 => Err(self.wait(write)),
+            r => Ok(r?),
+        }
+    }
+
+    fn wait(&self, write: bool) -> IoError { IoError::HostWait(HostWait::new(self.host.clone(), write)) }
+
+    fn connect(&mut self, addr: &Address) -> Result<(), IoError> {
+        if !self.nonblock && self.connecting {
+            if self.host.ready(4)? == 0 { return Err(self.wait(true)); }
+            self.connecting = false;
+            let err = self.host.get_option(1, 4)?;
+            if err != 0 { return Err(err.into()); }
+            return Ok(());
+        }
+        match self.host.connect(addr) {
+            Err(EINPROGRESS) if !self.nonblock => {
+                self.connecting = true;
+                Err(self.wait(true))
+            }
+            r => Ok(r?),
+        }
+    }
+
+    pub(super) fn ready(&self, events: u16) -> Result<u16, i32> { self.host.ready(events) }
+}
+
+impl Syscalls {
+    pub(super) fn socket_call(&mut self, files: &mut Files, mm: &mut Mm, nr: u64, [a, b, c, d, e, f]: [u64; 6]) -> IoResult {
+        if nr == SOCKET {
+            let [slot] = self.slots()?;
+            let flags = b as u32 & FLAGS;
+            let kind = (b as u32 & !FLAGS) as i32;
+            let socket = Inet::new(Socket::new(a as i32, kind, c as i32)?, flags, kind == 2);
+            self.set(slot, files.new_open(Fd::Inet(socket), flags & O_CLOEXEC != 0));
+            return Ok((slot as u64, Change::default()));
+        }
+        let desc = self.fd(a)?;
+        let Fd::Inet(s) = files.kind_mut(desc) else { return Err(ENOTSOCK.into()); };
+        match nr {
+            BIND => s.host.bind(&input_address(mm, b, c)?)?,
+            CONNECT => s.connect(&input_address(mm, b, c)?)?,
+            LISTEN => s.host.listen(b as i32)?,
+            SHUTDOWN => s.host.shutdown(b as i32)?,
+            ACCEPT | ACCEPT4 => {
+                let flags = if nr == ACCEPT4 { d as u32 } else { 0 };
+                if flags & !FLAGS != 0 { return Err(EINVAL.into()); }
+                let [slot] = self.slots()?;
+                let output = AddressOut::optional(mm, b, c)?;
+                let (host, addr) = s.io(s.host.accept(), false, 0)?;
+                let change = output.write(mm, &addr.linux()?)?;
+                self.set(slot, files.new_open(Fd::Inet(Inet::new(host, flags, false)), flags & O_CLOEXEC != 0));
+                return Ok((slot as u64, change));
+            }
+            GETSOCKNAME | GETPEERNAME => {
+                let out = AddressOut::new(mm, b, c)?;
+                let bytes = s.host.name(nr == GETPEERNAME)?.linux()?;
+                return Ok((0, out.write(mm, &bytes)?));
+            }
+            SETSOCKOPT => {
+                if (e as u32) < 4 { return Err(EINVAL.into()); }
+                s.host.set_option(b as i32, c as i32, read_u32(mm, d)? as i32)?;
+            }
+            GETSOCKOPT => {
+                let out = AddressOut::new(mm, d, e)?;
+                let v = s.host.get_option(b as i32, c as i32)?;
+                return Ok((0, out.write(mm, &v.to_le_bytes())?));
+            }
+            SENDTO => return send_inet(s, mm, &[(b, c)], d as u32, e, f),
+            RECVFROM => return message::recvfrom(s, mm, [b, c, d, e, f]),
+            RECVMSG => return message::recvmsg(s, mm, b, c as u32),
+            _ => unreachable!(),
+        }
+        Ok((0, Change::default()))
+    }
+}
+
+fn input_address(mm: &mut Mm, ptr: u64, len: u64) -> Result<Address, i32> {
+    let len = len as u32 as usize;
+    let mut buf = [0; 128];
+    let input = buf.get_mut(..len).ok_or(EINVAL)?;
+    mm.copy_in(ptr, input)?;
+    Address::from_linux(input)
+}
+
+fn read_u32(mm: &mut Mm, ptr: u64) -> Result<u32, i32> {
+    let mut b = [0; 4];
+    mm.copy_in(ptr, &mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+struct AddressOut { ptr: u64, len: u64, cap: usize }
+
+impl AddressOut {
+    fn optional(mm: &mut Mm, ptr: u64, len: u64) -> Result<Self, i32> {
+        if ptr == 0 { Ok(Self { ptr, len: 0, cap: 0 }) } else { Self::new(mm, ptr, len) }
+    }
+
+    fn new(mm: &mut Mm, ptr: u64, len: u64) -> Result<Self, i32> {
+        let cap = read_u32(mm, len)?;
+        if cap > i32::MAX as u32 { return Err(EINVAL); }
+        Ok(Self { ptr, len, cap: cap as usize })
+    }
+
+    fn write(&self, mm: &mut Mm, data: &[u8]) -> Result<Change, IoError> {
+        if self.len == 0 { return Ok(Change::default()); }
+        io::copy_outputs(mm, [(self.ptr, &data[..self.cap.min(data.len())]), (self.len, &(data.len() as u32).to_le_bytes()[..])])
+    }
+}
+
+pub(super) fn send_inet(s: &Inet, mm: &mut Mm, iov: &[(u64, u64)], flags: u32, ptr: u64, len: u64) -> IoResult {
+    if flags & !(1 | 4 | NONBLOCK | NOSIGNAL) != 0 { return Err(ENOTSUP.into()); }
+    let total = iov_len(iov);
+    if s.datagram && total >= SOCKET_CAP { return Err(EMSGSIZE.into()); }
+    let buf = io::write_buffers(mm, iov, total.min(SOCKET_CAP) as usize)?.concat();
+    let addr = (ptr != 0).then(|| input_address(mm, ptr, len)).transpose()?;
+    let n = s.io(s.host.send(&buf, addr.as_ref(), flags), true, flags)?;
+    Ok((n as u64, Change::default()))
+}
+
+fn iov_len(iov: &[(u64, u64)]) -> u64 { iov.iter().fold(0, |n, (_, len)| n.saturating_add(*len)) }

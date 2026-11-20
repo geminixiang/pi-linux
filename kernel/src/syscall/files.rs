@@ -9,6 +9,7 @@ pub(super) struct Descriptor {
 
 pub(super) enum Fd {
     Host(Arc<Stdio>, Vec<u8>),
+    Inet(socket::Inet),
     File(OpenNode),
     Pipe { id: usize, write: bool, nonblock: bool },
     Event(event::EventFd),
@@ -131,8 +132,10 @@ impl Syscalls {
     }
 
     pub(super) fn fstat(&self, files: &Files, fs: &Vfs, fd: u64) -> Result<Stat, i32> {
-        match files.kind(self.fd(fd)?) {
+        let d = self.fd(fd)?;
+        match files.kind(d) {
             Fd::Host(s, _) => s.stat(),
+            Fd::Inet(_) => Ok(Stat { ino: d.open as u64 + 1, mode: 0o140777, nlink: 1, ..Stat::default() }),
             Fd::File(f) => f.stat(fs),
             Fd::Pipe { id, .. } => Ok(Stat { ino: *id as u64 + 1, mode: 0o010600,
                 nlink: 1, blksize: PAGE as i32, ..Stat::default() }),
@@ -155,6 +158,7 @@ impl Syscalls {
                 Fd::File(f) => f.flags & !(O_CLOEXEC | O_TRUNC | O_CREAT | O_EXCL | O_NOCTTY),
                 Fd::Pipe { write, nonblock, .. } => u32::from(*write) | if *nonblock { O_NONBLOCK } else { 0 },
                 Fd::Host(s, _) => if s.can_read() && s.can_write() { 2 } else { u32::from(s.can_write()) },
+                Fd::Inet(s) => 2 | if s.nonblock { O_NONBLOCK } else { 0 },
                 Fd::Event(e) => 2 | if e.nonblock { O_NONBLOCK } else { 0 },
                 Fd::Timer(t) => 2 | if t.nonblock { O_NONBLOCK } else { 0 },
                 Fd::Epoll(_) => 2,
@@ -163,6 +167,7 @@ impl Syscalls {
                 match files.kind_mut(d) {
                     Fd::File(f) => f.flags = (f.flags & !mask) | (arg as u32 & mask),
                     Fd::Pipe { nonblock, .. } => *nonblock = arg as u32 & O_NONBLOCK != 0,
+                    Fd::Inet(s) => s.nonblock = arg as u32 & O_NONBLOCK != 0,
                     Fd::Event(e) => e.nonblock = arg as u32 & O_NONBLOCK != 0,
                     Fd::Timer(t) => t.nonblock = arg as u32 & O_NONBLOCK != 0,
                     Fd::Host(..) | Fd::Epoll(_) => {},

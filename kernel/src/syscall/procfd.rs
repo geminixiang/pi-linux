@@ -50,6 +50,7 @@ impl Syscalls {
             Fd::Event(_) => b"anon_inode:[eventfd]".to_vec(),
             Fd::Timer(_) => b"anon_inode:[timerfd]".to_vec(),
             Fd::Epoll(_) => b"anon_inode:[eventpoll]".to_vec(),
+            Fd::Inet(_) => format!("socket:[{}]", d.open + 1).into_bytes(),
         }))
     }
 

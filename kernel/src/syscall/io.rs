@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) enum IoError {
     Errno(i32),
+    Copy(i32, Change),
     Block,
     BlockUnlocked,
     Until(std::time::Instant),
@@ -24,6 +25,7 @@ impl From<IoResult> for Outcome {
     fn from(r: IoResult) -> Self {
         match r {
             Ok((n, change)) => Self::Return(n as i64, change),
+            Err(IoError::Copy(e, change)) => Self::Return(-i64::from(e), change),
             Err(IoError::Errno(e)) => Self::Return(-i64::from(e), Change::default()),
             Err(IoError::Block) => Self::Block,
             Err(IoError::BlockUnlocked) => Self::BlockUnlocked,
@@ -45,6 +47,10 @@ impl Syscalls {
         if positioned.is_some() && !matches!(files.kind(desc), Fd::File(_)) { return Err(ESPIPE.into()); }
         if matches!(nr, SYS_READ | PREAD64) { return read(files, mm, fs, desc, addr, count, positioned); }
         if nr == READV {
+            if let Fd::Inet(s) = files.kind(desc) {
+                let iov = iovecs(mm, addr, count as i32)?;
+                return socket::read_inet(s, mm, &iov);
+            }
             // Give a short read at the first non-empty segment. This avoids
             // consuming pipe data for a destination that cannot be copied out.
             let iov = iovecs(mm, addr, count as i32)?;
@@ -54,6 +60,7 @@ impl Syscalls {
         let iov = if nr == WRITEV { iovecs(mm, addr, count as i32)? } else { vec![(addr, count)] };
         let len = iov.iter().fold(0, |acc: u64, (_, n)| acc.saturating_add(*n)).min(WRITE_CAP as u64) as usize;
         match files.kind_mut(desc) {
+            Fd::Inet(s) => socket::send_inet(s, mm, &iov, 0, 0, 0),
             Fd::Event(e) => e.write(mm, &iov, len),
             Fd::File(f) => {
                 let mut data = write_buffers(mm, &iov, len)?;
@@ -97,6 +104,7 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
         return result;
     }
     match files.kind_mut(d) {
+        Fd::Inet(s) => socket::read_inet(s, mm, &[(addr, count)]),
         Fd::Event(e) => e.read(mm, addr, count),
         Fd::Timer(t) => t.read(mm, addr, count),
         Fd::File(f) => {
@@ -129,6 +137,19 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
     }
 }
 
+// If a later segment faults, the dispatcher must still flush invalidations
+// from earlier copies before returning the error to the guest.
+pub(super) fn copy_outputs<'a>(mm: &mut Mm, output: impl IntoIterator<Item = (u64, &'a [u8])>) -> Result<Change, IoError> {
+    let mut change = Change::default();
+    for (addr, data) in output {
+        match mm.copy_out(addr, data) {
+            Ok(c) => { change.flush_code |= c.flush_code; change.flush_tlb |= c.flush_tlb; }
+            Err(e) => return Err(IoError::Copy(e, change)),
+        }
+    }
+    Ok(change)
+}
+
 pub(super) fn getrandom(mm: &mut Mm, [addr, count, flags, ..]: [u64; 6]) -> Result<(u64, Change), i32> {
     if flags as u32 & !7 != 0 || flags as u32 & 6 == 6 { return Err(EINVAL); }
     let count = count.min(READ_CAP as u64);
@@ -138,14 +159,14 @@ pub(super) fn getrandom(mm: &mut Mm, [addr, count, flags, ..]: [u64; 6]) -> Resu
     Ok((count, mm.copy_out(addr, &data)?))
 }
 
-fn buffer(len: usize) -> Result<Vec<u8>, i32> {
+pub(super) fn buffer(len: usize) -> Result<Vec<u8>, i32> {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
     buf.resize(len, 0);
     Ok(buf)
 }
 
-fn write_buffers(mm: &mut Mm, iov: &[(u64, u64)], mut left: usize) -> Result<Vec<Vec<u8>>, i32> {
+pub(super) fn write_buffers(mm: &mut Mm, iov: &[(u64, u64)], mut left: usize) -> Result<Vec<Vec<u8>>, i32> {
     let mut data = Vec::new();
     for &(ptr, size) in iov {
         if left == 0 { break; }
@@ -159,7 +180,7 @@ fn write_buffers(mm: &mut Mm, iov: &[(u64, u64)], mut left: usize) -> Result<Vec
     Ok(data)
 }
 
-fn iovecs(mm: &mut Mm, ptr: u64, count: i32) -> Result<Vec<(u64, u64)>, i32> {
+pub(super) fn iovecs(mm: &mut Mm, ptr: u64, count: i32) -> Result<Vec<(u64, u64)>, i32> {
     if !(0..=1024).contains(&count) { return Err(EINVAL); }
     let mut desc = buffer(count as usize * 16)?;
     mm.copy_in(ptr, &mut desc)?;
