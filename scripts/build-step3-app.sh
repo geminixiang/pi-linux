@@ -24,7 +24,7 @@ lib=$work/lib/arm64-v8a
 "$strip" --strip-unneeded -o "$lib/libpilinux.so" build/libpilinux.so
 "${clang[0]}" -shared -O2 -Wall -Wextra -Werror -fvisibility=hidden -Iinclude \
     -Wl,-z,max-page-size=16384,-soname,libpilinux_jni.so -L"$lib" \
-    app/jni.c app/jni-store.c app/jni-network.c -lpilinux -llog -landroid -o "$lib/libpilinux_jni.so"
+    app/jni.c app/jni-store.c app/jni-network.c app/jni-measure.c -lpilinux -llog -landroid -o "$lib/libpilinux_jni.so"
 "$strip" --strip-unneeded "$lib/libpilinux_jni.so"
 "${clang[0]}" -shared -O2 -Wall -Wextra -Werror -fvisibility=hidden -Ixlat/include \
     -D_GNU_SOURCE -DXL_APP_TEST -DXL_TEST_HOOKS \

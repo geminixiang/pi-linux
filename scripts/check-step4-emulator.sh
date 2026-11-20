@@ -78,6 +78,7 @@ run_guest() {
         normal) set -- ;;
         *) return 2 ;;
     esac
+    if [[ -n ${EMU_PROFILE:-} ]]; then set -- "$@" --es profile "$EMU_PROFILE"; fi
     if [[ ${EMU_VISIBLE:-0} == 1 ]]; then
         app_run_ui "$id" "$host" "${options[@]}" "$@" --ez spool true --es argv "$argv"
     else
@@ -120,6 +121,10 @@ for host in in service; do
     done
 done
 
+case ${EMU_PHASE:-} in
+    stress) source scripts/check-emulator-stress.sh; exit 0 ;;
+    step7) source scripts/check-emulator-step7.sh; exit 0 ;;
+esac
 if [[ ${EMU_NETWORK_ONLY:-0} == 1 ]]; then
     source scripts/check-emulator-network.sh
     exit 0

@@ -208,6 +208,17 @@ pub extern "C" fn pl_test_cpu_ns(proc: *const Proc, out: *mut u64) -> c_int {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn pl_test_pool(handle: *const Handle, audit: c_int, out: *mut u64) -> c_int {
+    let h = unsafe { handle.as_ref() };
+    call(h.map(|h| h.0.as_ref()), || {
+        if out.is_null() { return Err(ARG); }
+        let result = h.ok_or(ARG)?.0.test_pool(audit != 0)?;
+        unsafe { out.copy_from_nonoverlapping(result.as_ptr(), result.len()); }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn pl_kill(proc: *const Proc, signo: c_int) -> c_int {
     let p = unsafe { proc.as_ref() };
     call(p.map(|p| p.instance.as_ref()), || {

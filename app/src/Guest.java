@@ -17,6 +17,7 @@ final class Guest {
     private static long instance, ram;
     private static boolean dual, guard, writable, raw;
     private static String[] dns;
+    private static String profile;
 
     private static final class Native {
         static {
@@ -25,6 +26,8 @@ final class Guest {
         }
         static native int oracle(boolean t1, int out);
         static native int networkProbe(String[] dns, int out);
+        static native int pool(long instance, boolean audit, long[] values);
+        static native int profile(String prefix);
         static native int open(String root, String store, long bytes, boolean dual, boolean guard,
                                boolean writable, boolean raw, String[] servers, long[] handle);
         static native int bootstrap(long instance, android.content.res.AssetManager assets, int out, int err);
@@ -63,8 +66,11 @@ final class Guest {
                 boolean useStore = request.getBoolean("writable");
                 boolean useRaw = useStore && (op.equals("bootstrap") || request.getBoolean("raw"));
                 String[] servers = useStore && !useRaw && request.getBoolean("network") ? AppNetwork.dns(context) : null;
+                String trace = request.getString("profile");
+                if (trace != null && !trace.matches("[A-Za-z0-9_-]{1,96}")) throw new IOException("bad profile name");
                 if (instance != 0 && (bytes != ram || dual != useDual || guard != useGuard ||
-                        writable != useStore || raw != useRaw || !java.util.Arrays.equals(dns, servers))) {
+                        writable != useStore || raw != useRaw || !java.util.Arrays.equals(dns, servers) ||
+                        !java.util.Objects.equals(profile, trace))) {
                     rc = close();
                 }
                 if (rc == 0 && instance == 0) {
@@ -73,11 +79,18 @@ final class Guest {
                             "writable-service" : "writable-in") : "store";
                     File store = new File(context.getFilesDir(), name);
                     // pl_open owns store setup; the app never pokes its journal/object layout.
-                    long start = android.os.SystemClock.elapsedRealtimeNanos();
                     long[] handle = new long[1];
-                    rc = Native.open(root.getPath(), store.getPath(), bytes, useDual, useGuard,
-                            useStore, useRaw, servers, handle);
-                    reply.putLong("open_ns", android.os.SystemClock.elapsedRealtimeNanos() - start);
+                    rc = Native.profile(trace == null ? null : new File(context.getFilesDir(), "results/" + trace).getPath());
+                    if (rc == 0) {
+                        long start = android.os.SystemClock.elapsedRealtimeNanos();
+                        try {
+                            rc = Native.open(root.getPath(), store.getPath(), bytes, useDual, useGuard,
+                                    useStore, useRaw, servers, handle);
+                        } finally {
+                            Native.profile(null);
+                        }
+                        reply.putLong("open_ns", android.os.SystemClock.elapsedRealtimeNanos() - start);
+                    }
                     if (rc == 0) {
                         if (handle[0] == 0) throw new IOException("pl_open returned no instance");
                         instance = handle[0]; // opaque bits, including Android's heap pointer tag
@@ -87,6 +100,7 @@ final class Guest {
                         writable = useStore;
                         raw = useRaw;
                         dns = servers;
+                        profile = trace;
                     }
                 }
                 if (rc == 0 && op.equals("bootstrap")) {
@@ -101,6 +115,13 @@ final class Guest {
                     }
                     File input = new File(context.getFilesDir(), "inputs/" + source);
                     rc = Native.stage(instance, input.getPath(), dest, request.getInt("mode", 0644));
+                } else if (rc == 0 && op.equals("pool")) {
+                    long[] info = new long[2];
+                    rc = Native.pool(instance, request.getBoolean("audit"), info);
+                    if (rc == 0) {
+                        reply.putLong("pool_bytes", info[0]);
+                        reply.putLong("pool_peak_bytes", info[1]);
+                    }
                 } else if (rc == 0 && op.equals("run")) {
                     JSONArray args = new JSONArray(request.getString("argv"));
                     if (args.length() == 0 || args.length() > 128) throw new IOException("bad argv length");
@@ -108,7 +129,9 @@ final class Guest {
                     for (int i = 0; i < argv.length; i++) argv[i] = args.getString(i);
                     int[] status = new int[1];
                     long[] cpu = request.getBoolean("measure_cpu") ? new long[1] : null;
+                    long start = android.os.SystemClock.elapsedRealtimeNanos();
                     rc = Native.run(instance, argv, fd(in), fd(out), fd(err), status, cpu);
+                    reply.putLong("run_ns", android.os.SystemClock.elapsedRealtimeNanos() - start);
                     if (rc == 0) {
                         reply.putInt("status", status[0]);
                         if (cpu != null) reply.putLong("cpu_ns", cpu[0]);

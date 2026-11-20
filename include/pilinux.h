@@ -98,6 +98,9 @@ int pl_test_fault(pl_instance *, int kind);
  * Call pl_test_cpu_ns after successful pl_wait on the timed handle. */
 int pl_test_spawn_timed(pl_instance *, const struct pl_spawn *, pl_proc **out);
 int pl_test_cpu_ns(pl_proc *, uint64_t *out);
+/* Current and high-water frame pool bytes, excluding translator memory. For
+ * a quiescent instance without live TmpFs data, audit also checks every ref. */
+int pl_test_pool(pl_instance *, int audit, uint64_t out[2]);
 
 #ifdef __cplusplus
 }

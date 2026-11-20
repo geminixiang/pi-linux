@@ -152,6 +152,15 @@ impl Instance {
 
     pub(crate) fn check(&self) -> Result<(), i32> { Self::live(&self.lock()) }
 
+    pub(crate) fn test_pool(&self, audit: bool) -> Result<[u64; 2], i32> {
+        let k = self.lock();
+        Self::live(&k)?;
+        if !k.threads.is_empty() { return Err(abi::EBUSY); }
+        let used = if audit { k.pool.audit_idle_pool()? * crate::mm::PAGE as usize }
+                   else { k.pool.pool_bounds().1 - k.pool.pool_free() };
+        Ok([used as u64, k.pool.peak_pool_bytes() as u64])
+    }
+
     pub(crate) fn with_fs<T>(&self, f: impl FnOnce(&mut Vfs) -> Result<T, i32>) -> Result<T, i32> {
         let mut k = self.lock();
         Self::live(&k)?;

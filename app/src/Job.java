@@ -78,7 +78,9 @@ final class Job {
                 json.put("error", result.getString("error", ""));
                 json.put("status", result.containsKey("status") ? result.getInt("status") : JSONObject.NULL);
                 json.put("elapsed_ns", statusTime - start);
-                if (result.containsKey("open_ns")) json.put("open_ns", result.getLong("open_ns"));
+                for (String key : new String[] {"open_ns", "run_ns", "cpu_ns", "pool_bytes", "pool_peak_bytes"}) {
+                    if (result.containsKey(key)) json.put(key, result.getLong(key));
+                }
                 if (install != null) {
                     json.put("install_source", install.source());
                     json.put("extract_ns", install.elapsedNs());
