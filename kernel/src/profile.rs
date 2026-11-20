@@ -43,7 +43,7 @@ impl Drop for Worker<'_> {
 pub(crate) struct Profiler {
     // Only referenced by registered workers, which borrow the instance's Arc.
     slots: std::sync::Arc<[AtomicUsize]>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     stop: std::sync::Arc<AtomicUsize>,
     metrics: std::sync::Arc<Metrics>,
 }
@@ -113,7 +113,7 @@ impl Profiler {
                 }
             }
         }).ok()?;
-        Some(std::sync::Arc::new(Self { slots, thread: Some(thread), stop, metrics }))
+        Some(std::sync::Arc::new(Self { slots, thread: std::sync::Mutex::new(Some(thread)), stop, metrics }))
     }
     pub(crate) fn worker(&self) -> Option<Worker<'_>> {
         let slot = self.slots.iter().find(|a| a.compare_exchange(0, OTHER, Relaxed, Relaxed).is_ok())?;
@@ -122,9 +122,13 @@ impl Profiler {
     }
 }
 
-impl Drop for Profiler {
-    fn drop(&mut self) {
+impl Profiler {
+    pub(crate) fn finish(&self) {
         self.stop.store(1, Relaxed);
-        if let Some(t) = self.thread.take() { t.thread().unpark(); let _ = t.join(); }
+        if let Some(t) = self.thread.lock().unwrap().take() { t.thread().unpark(); let _ = t.join(); }
     }
+}
+
+impl Drop for Profiler {
+    fn drop(&mut self) { self.finish(); }
 }

@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Compare built aarch64 libc-test functional/regression binaries in one pinned root."""
+import collections
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tarfile
+
+
+def run(argv, **kw):
+    return subprocess.run(argv, check=True, **kw)
+
+
+def main():
+    if len(sys.argv) != 4:
+        raise SystemExit("usage: check-step5-libc.py ALPINE_ARCHIVE LIBC_TEST_BUILD OUTPUT")
+    archive, tests, out = (pathlib.Path(x).resolve() for x in sys.argv[1:])
+    out.mkdir(parents=True, exist_ok=False)
+    fixtures = []
+    names = []
+    for suite in ("functional", "regression"):
+        bins = sorted((tests / "src" / suite).glob("*.exe"))
+        if not bins:
+            raise SystemExit(f"no built {suite} executables in {tests}")
+        fixtures.extend(bins)
+        names.extend(p.relative_to(tests).as_posix() for p in bins)
+    fixtures.extend(sorted((tests / "src").glob("*/*.so")))
+    (out / "cases").write_text("\n".join(names) + "\n")
+    with tarfile.open(out / "tests.tar", "w", format=tarfile.USTAR_FORMAT) as pack:
+        for fixture in fixtures:
+            pack.add(fixture, "libc-test/" + fixture.relative_to(tests).as_posix())
+    shutil.copyfile(archive, out / "alpine.tar.gz")
+    store = out / "store"
+    store.mkdir()
+    with tarfile.open(archive) as root:
+        for source, dest in [("./bin/busybox", "busybox"), ("./lib/ld-musl-aarch64.so.1", "musl")]:
+            (out / dest).write_bytes(root.extractfile(source).read())
+    exe = pathlib.Path("build/store-embed").resolve()
+    run([exe, "--install", store, archive, out / "busybox", out / "musl"])
+    run([exe, "--copy", store, "/libctest.tar", out / "tests.tar"])
+    run([exe, "--run", store, "/", "/bin/busybox", "tar", "-xf", "/libctest.tar"])
+    docker_env = dict(os.environ)
+    docker_env.setdefault("DOCKER_HOST", f"unix://{pathlib.Path.home()}/.colima/pi-sandbox/docker.sock")
+    with (out / "native.tsv").open("w") as result, (out / "native.log").open("w") as errors:
+        run(["docker", "run", "--pull=never", "--rm", "-v", f"{out}:/inputs:ro", "alpine:3.24", "sh", "-ec", '''
+            mkdir /native
+            tar -xzpf /inputs/alpine.tar.gz -C /native
+            tar -xpf /inputs/tests.tar -C /native
+            mknod /native/dev/null c 1 3; mknod /native/dev/zero c 1 5
+            mknod /native/dev/urandom c 1 9
+            while IFS= read -r test; do
+                status=0
+                timeout -k 2 8 env -i PATH=/bin:/usr/sbin:/usr/bin:/sbin HOME=/root LC_ALL=C \
+                    chroot /native /bin/busybox sh -c 'cd /libc-test && exec "$1"' sh "$test" >&2 || status=$?
+                printf '%s\t%d\n' "$test" "$status"
+            done < /inputs/cases
+        '''], env=docker_env, stdout=result, stderr=errors, timeout=900)
+    log_dir = out / "guest"
+    log_dir.mkdir()
+    totals = collections.defaultdict(float)
+    profiles = 0
+    with (out / "guest.tsv").open("w") as result:
+        for name in names:
+            log = log_dir / name.replace("/", "_")
+            profile = log.with_suffix(".tsv")
+            env = dict(os.environ, PL_WALL_PROFILE=str(profile))
+            with log.open("w") as output:
+                try:
+                    proc = subprocess.run([exe, "--run", store, "/libc-test", "/libc-test/" + name],
+                                          env=env, stdout=output, stderr=output, timeout=8)
+                    status = proc.returncode
+                except subprocess.TimeoutExpired:
+                    status = 124
+            result.write(f"{name}\t{status}\n")
+            result.flush()
+            if profile.exists():
+                profiles += 1
+                for line in profile.read_text().splitlines()[1:]:
+                    category, value = line.split("\t")
+                    totals[category] += float(value)
+    with (out / "guest-profile.tsv").open("w") as report:
+        report.write(f"profiles\t{profiles}\n")
+        for k, value in sorted(totals.items()):
+            report.write(f"{k}\t{value:.6f}\n")
+    def failures(filename):
+        return {case for case, s in (line.split("\t") for line in (out/filename).read_text().splitlines()) if s != "0"}
+    native, guest = failures("native.tsv"), failures("guest.tsv")
+    print(f"{len(names)} cases, native failures {len(native)}, guest failures {len(guest)}")
+    for prefix, cases in [("native-only", native - guest), ("guest-only", guest - native)]:
+        for case in sorted(cases):
+            print(prefix, case)
+    return int(native != guest)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

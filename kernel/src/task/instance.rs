@@ -114,6 +114,7 @@ impl Instance {
         });
         drop(k);
         if let Some(worker) = self.timer_worker.lock().unwrap().take() { let _ = worker.join(); }
+        if let Some(profiler) = &self.profiler { profiler.finish(); }
         result
     }
 
