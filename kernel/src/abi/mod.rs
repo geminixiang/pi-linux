@@ -145,6 +145,7 @@ pub(crate) const GETEUID: u64 = 175;
 pub(crate) const GETGID: u64 = 176;
 pub(crate) const GETEGID: u64 = 177;
 pub(crate) const SOCKET: u64 = 198;
+pub(crate) const SOCKETPAIR: u64 = 199;
 pub(crate) const BIND: u64 = 200;
 pub(crate) const LISTEN: u64 = 201;
 pub(crate) const ACCEPT: u64 = 202;

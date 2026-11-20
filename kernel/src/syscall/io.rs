@@ -47,9 +47,12 @@ impl Syscalls {
         if positioned.is_some() && !matches!(files.kind(desc), Fd::File(_)) { return Err(ESPIPE.into()); }
         if matches!(nr, SYS_READ | PREAD64) { return read(files, mm, fs, desc, addr, count, positioned); }
         if nr == READV {
-            if let Fd::Inet(s) = files.kind(desc) {
+            if let Some(s) = socket::receiver(files.kind(desc)) {
+                let local = matches!(s, socket::Receiver::Local(_));
                 let iov = iovecs(mm, addr, count as i32)?;
-                return socket::read_inet(s, mm, &iov);
+                let r = socket::read_socket(s, mm, &iov);
+                files.wake_pipe_peer |= local && r.is_ok();
+                return r;
             }
             // Give a short read at the first non-empty segment. This avoids
             // consuming pipe data for a destination that cannot be copied out.
@@ -61,6 +64,11 @@ impl Syscalls {
         let len = iov.iter().fold(0, |acc: u64, (_, n)| acc.saturating_add(*n)).min(WRITE_CAP as u64) as usize;
         match files.kind_mut(desc) {
             Fd::Inet(s) => socket::send_inet(s, mm, &iov, 0, 0, 0),
+            Fd::Local(s) => {
+                let r = s.send(mm, &iov, 0, false);
+                files.wake_pipe_peer |= r.is_ok();
+                r
+            }
             Fd::Event(e) => e.write(mm, &iov, len),
             Fd::File(f) => {
                 let mut data = write_buffers(mm, &iov, len)?;
@@ -103,8 +111,13 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
         files.wake_pipe_peer |= tight && result.as_ref().is_ok_and(|(n, _)| *n != 0);
         return result;
     }
+    if let Some(s) = socket::receiver(files.kind(d)) {
+        let local = matches!(s, socket::Receiver::Local(_));
+        let r = socket::read_socket(s, mm, &[(addr, count)]);
+        files.wake_pipe_peer |= local && r.is_ok();
+        return r;
+    }
     match files.kind_mut(d) {
-        Fd::Inet(s) => socket::read_inet(s, mm, &[(addr, count)]),
         Fd::Event(e) => e.read(mm, addr, count),
         Fd::Timer(t) => t.read(mm, addr, count),
         Fd::File(f) => {

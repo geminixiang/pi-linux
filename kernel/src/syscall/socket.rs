@@ -2,7 +2,13 @@ use super::*;
 use crate::host::socket::{Address, Socket};
 
 mod message;
-pub(super) use message::read_inet;
+mod local;
+pub(super) use local::Local;
+pub(super) use message::{read_socket, Receiver};
+
+pub(super) fn receiver(fd: &Fd) -> Option<Receiver<'_>> {
+    match fd { Fd::Inet(s) => Some(Receiver::Inet(s)), Fd::Local(s) => Some(Receiver::Local(s)), _ => None }
+}
 const FLAGS: u32 = O_NONBLOCK | O_CLOEXEC;
 const NONBLOCK: u32 = 0x40; // MSG_DONTWAIT
 const NOSIGNAL: u32 = 0x4000;
@@ -53,7 +59,8 @@ impl Inet {
 }
 
 impl Syscalls {
-    pub(super) fn socket_call(&mut self, files: &mut Files, mm: &mut Mm, nr: u64, [a, b, c, d, e, f]: [u64; 6]) -> IoResult {
+    pub(super) fn socket_call(&mut self, files: &mut Files, mm: &mut Mm, nr: u64, args: [u64; 6]) -> IoResult {
+        let [a, b, c, d, e, f] = args;
         if nr == SOCKET {
             let [slot] = self.slots()?;
             let flags = b as u32 & FLAGS;
@@ -63,6 +70,11 @@ impl Syscalls {
             return Ok((slot as u64, Change::default()));
         }
         let desc = self.fd(a)?;
+        if let Fd::Local(s) = files.kind(desc) {
+            let r = local::call(s, mm, nr, args);
+            files.wake_pipe_peer |= r.is_ok() && matches!(nr, SENDTO | RECVFROM | RECVMSG | SHUTDOWN);
+            return r;
+        }
         let Fd::Inet(s) = files.kind_mut(desc) else { return Err(ENOTSOCK.into()); };
         match nr {
             BIND => s.host.bind(&input_address(mm, b, c)?)?,
@@ -94,8 +106,8 @@ impl Syscalls {
                 return Ok((0, out.write(mm, &v.to_le_bytes())?));
             }
             SENDTO => return send_inet(s, mm, &[(b, c)], d as u32, e, f),
-            RECVFROM => return message::recvfrom(s, mm, [b, c, d, e, f]),
-            RECVMSG => return message::recvmsg(s, mm, b, c as u32),
+            RECVFROM => return message::recvfrom(Receiver::Inet(s), mm, [b, c, d, e, f]),
+            RECVMSG => return message::recvmsg(Receiver::Inet(s), mm, b, c as u32),
             _ => unreachable!(),
         }
         Ok((0, Change::default()))

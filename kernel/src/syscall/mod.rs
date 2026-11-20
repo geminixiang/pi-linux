@@ -120,6 +120,7 @@ impl Syscalls {
             FLOCK => return self.flock(files, args[0], args[1] as u32).into(),
             MEMFD_CREATE => self.memfd(files, mm, fs, args[0], args[1]),
             GETRANDOM => io::getrandom(mm, args),
+            SOCKETPAIR => return self.socketpair(files, mm, args).into(),
             SOCKET | BIND | LISTEN | ACCEPT | ACCEPT4 | CONNECT | GETSOCKNAME | GETPEERNAME | SENDTO
             | RECVFROM | SETSOCKOPT | GETSOCKOPT | SHUTDOWN | RECVMSG => return self.socket_call(files, mm, nr, args).into(),
             PSELECT6 => return self.pselect(files, mm, args).into(),
@@ -253,7 +254,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", PSELECT6 => "pselect6", UNAME => "uname",
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
         GETTIMEOFDAY => "gettimeofday", GETRANDOM => "getrandom",
-        SOCKET => "socket", BIND => "bind", LISTEN => "listen", ACCEPT => "accept", ACCEPT4 => "accept4",
+        SOCKET => "socket", SOCKETPAIR => "socketpair", BIND => "bind", LISTEN => "listen", ACCEPT => "accept", ACCEPT4 => "accept4",
         CONNECT => "connect", GETSOCKNAME => "getsockname", GETPEERNAME => "getpeername",
         SENDTO => "sendto", RECVFROM => "recvfrom", RECVMSG => "recvmsg", SETSOCKOPT => "setsockopt",
         GETSOCKOPT => "getsockopt", SHUTDOWN => "shutdown",

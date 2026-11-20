@@ -107,6 +107,38 @@ static int tcp(void) {
     return 0;
 }
 
+static int local_pairs(void) {
+    int fds[2], duplicate;
+    char b[2] = {0};
+    CHECK(SYS(199,1,0x80802,0,fds) == 0);
+    CHECK(SYS(25,fds[0],1,0,0) == 1 && SYS(25,fds[0],3,0,0) == 0x802);
+    CHECK(SIX(207,fds[1],b,sizeof b,0,0,0) == -11);
+    CHECK(SIX(206,fds[0],"abc",3,0,0,0) == 3);
+    CHECK(SIX(206,fds[0],"d",1,0,0,0) == 1);
+    CHECK(SIX(207,fds[1],b,sizeof b,0x22,0,0) == 3 && b[0] == 'a' && b[1] == 'b');
+    CHECK(SYS(63,fds[1],b,sizeof b,0) == 2 && b[0] == 'a' && b[1] == 'b');
+    CHECK(SYS(63,fds[1],b,sizeof b,0) == 1 && b[0] == 'd');
+    CHECK(SYS(57,fds[0],0,0,0) == 0 && SYS(57,fds[1],0,0,0) == 0);
+    CHECK(SYS(199,1,1,0,fds) == 0);
+    duplicate = SYS(23,fds[1],0,0,0);
+    CHECK(duplicate >= 0 && SYS(57,fds[1],0,0,0) == 0);
+    long child = SYS(220,17,0,0,0); // fork with the same descriptions
+    CHECK(child >= 0);
+    if (child == 0) {
+        CHECK(SYS(57,duplicate,0,0,0) == 0);
+        CHECK(SYS(64,fds[0],"z",1,0) == 1);
+        CHECK(SYS(210,fds[0],1,0,0) == 0);
+        SYS(94,0,0,0,0);
+        __builtin_unreachable();
+    }
+    CHECK(SYS(57,fds[0],0,0,0) == 0);
+    CHECK(SYS(63,duplicate,b,sizeof b,0) == 1 && b[0] == 'z');
+    CHECK(SYS(63,duplicate,b,sizeof b,0) == 0);
+    int status = -1;
+    CHECK(SYS(260,child,&status,0,0) == child && status == 0);
+    return 0;
+}
+
 int guest_main(void) {
     unsigned char random[32];
     CHECK(SYS(278,random,sizeof random,0,0) == sizeof random);
@@ -115,8 +147,9 @@ int guest_main(void) {
     if (!rc) rc = udp(10);
     if (!rc) rc = tcp();
     if (!rc) rc = wait_mask();
+    if (!rc) rc = local_pairs();
     if (rc) return rc;
-    const char ok[] = "network: IPv4/IPv6 UDP, TCP and getrandom passed\n";
+    const char ok[] = "network: INET, UNIX pairs, masked polls and getrandom passed\n";
     return SYS(64,1,ok,sizeof ok - 1,0) == sizeof ok - 1 ? 0 : 1;
 }
 __asm__(".text\n.global _start\n_start:\n bl guest_main\n mov x8, #94\n svc #0\n");

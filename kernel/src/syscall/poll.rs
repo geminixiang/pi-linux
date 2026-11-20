@@ -122,6 +122,7 @@ impl Files {
                 s.ready(events)? | u16::from(!pending.is_empty() && events & 1 != 0)
             }
             Fd::Inet(s) => { host = true; s.ready(events)? },
+            Fd::Local(s) => s.ready(events),
             Fd::Pipe { id, write, .. } => self.pipes[*id].as_ref().unwrap().poll(*write, events),
             Fd::Event(e) => e.poll() & events,
             Fd::Timer(t) => u16::from(t.timer.expirations != 0) & events,
