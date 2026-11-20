@@ -101,12 +101,17 @@ impl Mm {
         Ok(())
     }
 
-    pub(crate) fn brk(&mut self, addr: u64) -> (u64, Change) {
+    #[cfg(test)]
+    pub(crate) fn brk(&mut self, addr: u64) -> (u64, Change) { self.brk_limited(addr, u64::MAX) }
+
+    pub(crate) fn brk_limited(&mut self, addr: u64, data_limit: u64) -> (u64, Change) {
         let mut change = Change::default();
         if self.brk_start != 0 && (self.brk_start..MMAP_TOP).contains(&addr) {
             let (old, new) = (page_up(self.brk).unwrap(), page_up(addr).unwrap());
             if new > old {
-                if !self.vmas.free(old, new) { return (self.brk, change); }
+                if !self.vmas.free(old, new) || self.check_data_mapping(data_limit, None, new - old).is_err() {
+                    return (self.brk, change);
+                }
                 self.vmas.insert(old, new, READ | WRITE);
             } else if new < old {
                 change = self.remove(new, old);
@@ -114,6 +119,19 @@ impl Mm {
             self.brk = addr;
         }
         (self.brk, change)
+    }
+
+    pub(crate) fn check_data_mapping(&self, limit: u64, replace_at: Option<u64>, len: u64) -> Result<(), i32> {
+        if limit == u64::MAX || len == 0 { return Ok(()); }
+        let len = page_up(len).ok_or(errno::ENOMEM)?;
+        let stack = STACK_END - STACK_LIMIT;
+        let used = self.vmas.private_writable_bytes(FLOOR, stack);
+        let replaced = if let Some(at) = replace_at {
+            let end = range(at, len)?.min(stack);
+            self.vmas.private_writable_bytes(at, end)
+        } else { 0 };
+        if len > replaced && (used - replaced).saturating_add(len) > limit { return Err(errno::ENOMEM); }
+        Ok(())
     }
 
     pub(crate) fn mmap(&mut self, addr: u64, len: u64, prot: u8, flags: u64) -> Result<(u64, Change), i32> {

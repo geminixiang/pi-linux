@@ -1,4 +1,27 @@
 use super::*;
+
+#[test]
+fn nofile_preserves_open_descriptors_above_a_lowered_limit() {
+    let (mut sys, mut files) = Syscalls::new().unwrap();
+    let mut mm = Mm::new((64 * PAGE) as usize).unwrap();
+    let (ptr, _) = mm.mmap(0, PAGE, 3, 0x22).unwrap();
+    let [read, write] = files.new_pipe(0);
+    sys.set(10, read);
+    sys.set(11, write);
+    let wire = [4u64.to_le_bytes(), 8u64.to_le_bytes()].concat();
+    mm.copy_out(ptr, &wire).unwrap();
+    sys.limits.update(&mut mm, rlimit::NOFILE as u64, ptr, ptr + 16).unwrap();
+    let mut old = [0; 16];
+    mm.copy_in(ptr + 16, &mut old).unwrap();
+    assert_eq!(old, [1024u64.to_le_bytes(), 1024u64.to_le_bytes()].concat().as_slice());
+    assert!(sys.fd(10).is_ok());
+    assert_eq!(sys.dup3(&mut files, 10, 4, 0), Err(EBADF));
+    assert_eq!(sys.fcntl(&mut files, 10, 0, 4), Err(EINVAL));
+    while sys.dup(&mut files, 10, 0, false).is_ok() {}
+    assert_eq!(sys.dup(&mut files, 10, 0, false), Err(EMFILE));
+    assert_eq!(sys.fork(&mut files).limits.soft(rlimit::NOFILE), 4);
+}
+
 use std::os::unix::fs::symlink;
 
 fn ret(out: Outcome) -> i64 {
@@ -38,7 +61,7 @@ fn directory_syscalls_resolve_guest_symlinks_and_retry_bad_buffers() {
 }
 
 fn pipe_fixture() -> (Syscalls, Files, Vfs, Mm, u64) {
-    let sys = Syscalls { fds: Vec::new(), cwd: None, pid: 0, exe: Vec::new(), deadline: None, umask: 0o022 };
+    let sys = Syscalls { fds: Vec::new(), cwd: None, pid: 0, exe: Vec::new(), deadline: None, limits: rlimit::Limits::default(), umask: 0o022 };
     let fs = Vfs::open_root(std::path::Path::new(".")).unwrap();
     let mut mm = Mm::new(32 * PAGE as usize).unwrap();
     let (base, _) = mm.mmap(0, 16 * PAGE, 3, 0x22).unwrap();

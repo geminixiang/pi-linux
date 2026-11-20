@@ -37,6 +37,8 @@ pub struct Options<'a> {
     pub log: &'a mut dyn Write,
 }
 
+const REAPER_PID: u32 = 1;
+
 pub const XL_ILLEGAL: i32 = 15; // enum XlClass in xlat.h
 pub fn classify(word: u32) -> i32 { unsafe { xl::xl_classify(word) } }
 

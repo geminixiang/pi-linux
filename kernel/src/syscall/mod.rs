@@ -8,6 +8,7 @@ mod files;
 mod event;
 mod timerfd;
 mod epoll;
+mod rlimit;
 #[cfg(feature = "xlat")]
 pub(crate) use timerfd::Timer;
 mod io;
@@ -40,6 +41,7 @@ pub(crate) struct Syscalls {
     pub(crate) pid: u32,
     pub(crate) exe: Vec<u8>,
     pub(crate) deadline: Option<std::time::Instant>,
+    pub(crate) limits: rlimit::Limits,
     umask: u32,
 }
 
@@ -63,12 +65,12 @@ impl Syscalls {
         let fds = stdio.into_iter().map(|s| {
             s.map(|s| files.new_open(Fd::Host(Arc::new(s), Vec::new()), false))
         }).collect();
-        Ok(Self { fds, cwd: None, pid: 0, exe: Vec::new(), deadline: None, umask: 0o022 })
+        Ok(Self { fds, cwd: None, pid: 0, exe: Vec::new(), deadline: None, limits: rlimit::Limits::default(), umask: 0o022 })
     }
 
     pub(crate) fn fork(&self, files: &mut Files) -> Self {
         for desc in self.fds.iter().flatten() { files.retain(*desc); }
-        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, exe: self.exe.clone(), deadline: None, umask: self.umask }
+        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, exe: self.exe.clone(), deadline: None, limits: self.limits.clone(), umask: self.umask }
     }
 
     pub(crate) fn close_on_exec(&mut self, files: &mut Files) {
@@ -103,11 +105,11 @@ impl Syscalls {
         let r = match nr {
             EXIT_GROUP => return Outcome::Exit(args[0] as u8),
             GETUID | GETEUID | GETGID | GETEGID => Ok((0, Change::default())),
-            BRK => Ok(mm.brk(args[0])),
+            BRK => Ok(mm.brk_limited(args[0], self.limits.soft(rlimit::DATA))),
             MUNMAP => mm.munmap(args[0], args[1]).map(|change| (0, change)),
             MPROTECT => protection(args[2]).and_then(|p| mm.mprotect(args[0], args[1], p)).map(|change| (0, change)),
             MMAP => self.mmap(files, mm, fs, args),
-            MREMAP => mm.mremap(args[0], args[1], args[2], args[3] as u32, args[4]),
+            MREMAP => mm.mremap_limited(args[0], args[1], args[2], args[3] as u32, args[4], self.limits.soft(rlimit::DATA)),
             MADVISE => mm.madvise(args[0], args[1], args[2] as u32).map(|ch| (0, ch)),
             PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
             SYS_READ | SYS_WRITE | READV | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
@@ -208,10 +210,14 @@ impl Syscalls {
         let prot = protection(prot)?;
         if flags & !(MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE | MAP_SHARED | 0x800 | 0x1000 | 0x20000) != 0 { return Err(EINVAL); }
         let known = flags & (MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE | MAP_SHARED);
+        let fixed = flags & MAP_FIXED != 0;
+        if flags & (MAP_PRIVATE | MAP_SHARED) == MAP_PRIVATE && prot & crate::mm::WRITE != 0 {
+            mm.check_data_mapping(self.limits.soft(rlimit::DATA), fixed.then_some(addr), len)?;
+        }
         if flags & MAP_ANONYMOUS != 0 { return mm.mmap(addr, len, prot, u64::from(known)); }
         if flags & (MAP_PRIVATE | MAP_SHARED) != MAP_PRIVATE { return Err(EINVAL); }
         let Fd::File(file) = files.kind(self.fd(fd)?) else { return Err(EACCES); };
-        mm.mmap_file(addr, len, prot, flags & MAP_FIXED != 0, file.map_file(fs)?, off)
+        mm.mmap_file(addr, len, prot, fixed, file.map_file(fs)?, off)
     }
 }
 
@@ -243,6 +249,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
         GETTIMEOFDAY => "gettimeofday",
         GETITIMER => "getitimer", SETITIMER => "setitimer",
+        PRLIMIT64 => "prlimit64", GETRLIMIT => "getrlimit", SETRLIMIT => "setrlimit",
         EVENTFD2 => "eventfd2", EPOLL_CREATE1 => "epoll_create1", EPOLL_CTL => "epoll_ctl",
         EPOLL_PWAIT => "epoll_pwait", EPOLL_PWAIT2 => "epoll_pwait2",
         TIMERFD_CREATE => "timerfd_create", TIMERFD_SETTIME => "timerfd_settime", TIMERFD_GETTIME => "timerfd_gettime",

@@ -26,6 +26,8 @@ pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
         | STATFS | FSTATFS | CLOCK_GETTIME | GETTIMEOFDAY | UNAME => true,
         FCNTL => args[1] as u32 == F_GETLK,
         PRCTL => args[0] == control::PR_GET_NAME,
+        PRLIMIT64 => args[3] != 0,
+        GETRLIMIT => true,
         SCHED_GETAFFINITY | EPOLL_PWAIT | EPOLL_PWAIT2 | TIMERFD_GETTIME | TIMERFD_SETTIME | GETITIMER | SETITIMER => true,
         MEMBARRIER => control::is_barrier(args),
         _ => false,
@@ -38,6 +40,17 @@ impl Instance {
         match nr {
             GETPID => ret(i64::from(tgid)),
             GETTID => ret(i64::from(k.threads[&pid].visible_tid)),
+            PRLIMIT64 | GETRLIMIT | SETRLIMIT => {
+                let (target, resource, new, old) = match nr {
+                    PRLIMIT64 => (if a[0] as u32 == 0 { tgid } else { a[0] as u32 }, a[1], a[2], a[3]),
+                    GETRLIMIT => (tgid, a[0], 0, a[1]),
+                    _ => (tgid, a[0], a[1], 0),
+                };
+                if nr != PRLIMIT64 && a[1] == 0 { return ret(neg(EFAULT)); }
+                let owner = k.lookup_tid(target).map_or(target, |tid| k.threads[&tid].pid);
+                let Some(target) = k.procs.get_mut(&owner) else { return ret(neg(ESRCH)); };
+                result(target.syscalls.limits.update(&mut k.spaces[task.image.mm].mm, resource, new, old))
+            }
             PRCTL => result(Self::prctl(k, pid, task.image.mm, a)),
             SCHED_GETAFFINITY => match self.affinity(k, task.image.mm, a) {
                 Ok((n, change)) => Call::Io(Outcome::Return(n, change)), Err(e) => ret(neg(e)),
@@ -255,7 +268,7 @@ impl Instance {
         process.syscalls.close_all(&mut k.files);
         k.procs.retain(|_, p| {
             if p.ppid != pid { return true; }
-            p.ppid = 0;
+            p.ppid = REAPER_PID;
             p.zombie.is_none()
         });
         let proc = &k.procs[&pid];

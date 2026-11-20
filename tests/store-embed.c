@@ -70,35 +70,39 @@ static int lookup_entry(void *ctx, const char *name, uint64_t ino, uint32_t ty) 
 
 static int find_proc(void *ctx, const char *name, uint64_t ino, uint32_t ty) {
     (void)ino;
-    if (strcmp(name, "2") != 0) return 0;
+    size_t n = strlen(name);
+    if (n == 0 || n >= 12 || strspn(name, "0123456789") != n || strcmp(name, "1") == 0) return 0;
     verify(ty == 4, "numeric proc directory");
-    *(int *)ctx = 1;
+    memcpy(ctx, name, n + 1);
     return 1;
 }
 
 static void live_proc(pl_instance *inst) {
-    int input[2], found = 0, status;
+    int input[2], status;
+    char pid[12] = "", path[64];
     OK(pipe(input));
     const char *argv[] = { "/bin/probe", "argument", NULL };
     struct pl_spawn spawn = { .argv = argv, .stdin_fd = input[0], .stdout_fd = -1, .stderr_fd = -1 };
     pl_proc *p;
     OK(pl_spawn(inst, &spawn, &p));
     OK(close(input[0]));
-    OK(pl_readdir(inst, "/proc", find_proc, &found));
-    verify(found, "enumerate live process");
+    OK(pl_readdir(inst, "/proc", find_proc, pid));
+    verify(pid[0] != '\0', "enumerate live process");
     pl_file *f;
     char got[32];
     const char cmdline[] = "/bin/probe\0argument";
-    OK(pl_file_open(inst, "/proc/2/cmdline", PL_O_RDONLY, 0, &f));
+    snprintf(path, sizeof path, "/proc/%s/cmdline", pid);
+    OK(pl_file_open(inst, path, PL_O_RDONLY, 0, &f));
     long n = pl_file_read(f, got, sizeof got, 0);
     verify(n == sizeof cmdline && !memcmp(got, cmdline, sizeof cmdline), "read live proc cmdline");
     OK(pl_file_close(f));
     struct pl_stat st;
-    OK(pl_stat(inst, "/proc/2/stat", &st));
+    snprintf(path, sizeof path, "/proc/%s/stat", pid);
+    OK(pl_stat(inst, path, &st));
     OK(pl_kill(p, 9));
     OK(pl_wait(p, 5000, &status));
     verify(status == 9, "kill live proc fixture");
-    verify(pl_stat(inst, "/proc/2/stat", &st) == -2, "do not expose reaped processes");
+    verify(pl_stat(inst, path, &st) == -2, "do not expose reaped processes");
     OK(close(input[1]));
     pl_proc_free(p);
 }

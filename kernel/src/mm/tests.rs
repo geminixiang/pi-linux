@@ -1,6 +1,19 @@
 use super::{Change, EXEC, FLAGS, FLOOR, FileReader, FileSource, MAP_ANON, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, Mm, PAGE, READ, WRITE, errno};
 
 #[test]
+fn data_limit_rejects_growth_but_preserves_existing_mappings() {
+    let mut mm = Mm::new(64 * PAGE as usize).unwrap();
+    mm.set_brk_start(FLOOR).unwrap();
+    assert_eq!(mm.brk_limited(FLOOR + PAGE, 0).0, FLOOR);
+    assert_eq!(mm.brk_limited(FLOOR + PAGE, PAGE).0, FLOOR + PAGE);
+    assert_eq!(mm.check_data_mapping(PAGE, None, PAGE), Err(errno::ENOMEM));
+    assert_eq!(mm.check_data_mapping(PAGE, Some(FLOOR), PAGE), Ok(()));
+    assert_eq!(mm.brk_limited(FLOOR + 2 * PAGE, PAGE).0, FLOOR + PAGE);
+    assert_eq!(mm.brk_limited(FLOOR, 0).0, FLOOR);
+    assert_eq!(mm.check_data_mapping(PAGE, None, PAGE), Ok(()));
+}
+
+#[test]
 fn anonymous_shared_pages_keep_identity_across_lazy_faults_and_vma_splits() {
     let mut parent = Mm::new(64 * PAGE as usize).unwrap();
     let flags = MAP_ANON | MAP_SHARED;

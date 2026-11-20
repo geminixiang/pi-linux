@@ -77,6 +77,13 @@ impl Vmas {
         self.0.insert(start, vma);
     }
 
+    pub(super) fn private_writable_bytes(&self, start: u64, end: u64) -> u64 {
+        if start >= end { return 0; }
+        let first = self.get(start).map_or(start, |(i, _)| i);
+        self.0.range(first..end).filter(|(_, v)| v.shared.is_none() && v.prot & super::WRITE != 0)
+            .map(|(&base, v)| v.end.min(end) - base.max(start)).sum()
+    }
+
     pub(super) fn executable(&self, start: u64, end: u64) -> bool {
         let first = self.get(start).map_or(start, |(i, _)| i);
         self.0.range(first..end).any(|(_, v)| v.prot & super::EXEC != 0)

@@ -1,8 +1,6 @@
 use super::*;
 use std::sync::Arc;
 
-const FD_LIMIT: usize = 1024;
-
 #[derive(Clone, Copy)]
 pub(super) struct Descriptor {
     pub open: usize,
@@ -110,13 +108,16 @@ fn insert<T>(slots: &mut Vec<Option<T>>, value: T) -> usize {
 }
 
 impl Syscalls {
+    fn fd_limit(&self) -> usize { self.limits.soft(rlimit::NOFILE) as usize }
+
     pub(super) fn slots<const N: usize>(&self) -> Result<[usize; N], i32> { self.slots_from(0) }
 
     fn slots_from<const N: usize>(&self, min: usize) -> Result<[usize; N], i32> {
         let mut out = [0; N];
         let mut i = 0;
-        for fd in self.fds.iter().enumerate().skip(min).filter_map(|(fd, d)| d.is_none().then_some(fd))
-            .chain(min.max(self.fds.len())..FD_LIMIT) {
+        let max = self.fd_limit();
+        for fd in self.fds.iter().take(max).enumerate().skip(min).filter_map(|(fd, d)| d.is_none().then_some(fd))
+            .chain(min.max(self.fds.len())..max) {
             out[i] = fd;
             i += 1;
             if i == N { return Ok(out); }
@@ -143,7 +144,11 @@ impl Syscalls {
         let d = self.fd(fd)?;
         let mask = O_APPEND | O_NONBLOCK;
         match cmd {
-            0 | F_DUPFD_CLOEXEC => self.dup(files, fd, arg as u32 as usize, cmd == F_DUPFD_CLOEXEC),
+            0 | F_DUPFD_CLOEXEC => {
+                let min = arg as u32 as usize;
+                if min >= self.fd_limit() { return Err(EINVAL); }
+                self.dup(files, fd, min, cmd == F_DUPFD_CLOEXEC)
+            }
             F_GETFD => Ok(u64::from(d.cloexec)),
             F_SETFD => { self.slot(fd)?.as_mut().unwrap().cloexec = arg as u32 & FD_CLOEXEC != 0; Ok(0) }
             F_GETFL => Ok(u64::from(match files.kind(d) {
@@ -170,7 +175,6 @@ impl Syscalls {
 
     pub(super) fn dup(&mut self, files: &mut Files, old: u64, min: usize, cloexec: bool) -> Result<u64, i32> {
         let mut from = self.fd(old)?;
-        if min >= FD_LIMIT { return Err(EINVAL); }
         let [new] = self.slots_from(min)?;
         from.cloexec = cloexec;
         files.retain(from);
@@ -193,7 +197,7 @@ impl Syscalls {
     pub(super) fn dup3(&mut self, files: &mut Files, old: u64, new: u64, flags: u32) -> Result<u64, i32> {
         let new = new as u32 as usize;
         if new == old as u32 as usize || flags & !O_CLOEXEC != 0 { return Err(EINVAL); }
-        if new >= FD_LIMIT { return Err(EBADF); }
+        if new >= self.fd_limit() { return Err(EBADF); }
         let mut from = self.fd(old)?;
         from.cloexec = flags & O_CLOEXEC != 0;
         files.retain(from);

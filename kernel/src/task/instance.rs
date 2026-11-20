@@ -37,7 +37,7 @@ impl Instance {
         let profiler = profile::Profiler::start(config.max_tasks as usize);
         let inst = Arc::new(Self {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
-                next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
+                next_pid: REAPER_PID + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
                 futexes: futex::Futexes::default() }),
             wake: Condvar::new(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, log_fd: Mutex::new(log_fd),
         });
@@ -82,7 +82,7 @@ impl Instance {
             status: AtomicI32::new(RUNNING),
             cpu_ns: measure_cpu.then(|| AtomicU64::new(u64::MAX)),
         });
-        k.procs.insert(id, Process::new(id, 0, id, id, &task, procview::command_name(path), syscalls, Some(done.clone())));
+        k.procs.insert(id, Process::new(id, REAPER_PID, id, id, &task, procview::command_name(path), syscalls, Some(done.clone())));
         k.threads.insert(id, Thread::new(id, id, task, Signals::default(), control::name_bytes(&procview::command_name(path))));
         k.update_proc(id);
         k.next_pid = next;

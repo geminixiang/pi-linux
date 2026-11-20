@@ -1,7 +1,12 @@
 use super::*;
 
 impl Mm {
+    #[cfg(test)]
     pub(crate) fn mremap(&mut self, from: u64, old_len: u64, new_len: u64, flags: u32, to: u64) -> Result<(u64, Change), i32> {
+        self.mremap_limited(from, old_len, new_len, flags, to, u64::MAX)
+    }
+
+    pub(crate) fn mremap_limited(&mut self, from: u64, old_len: u64, new_len: u64, flags: u32, to: u64, data_limit: u64) -> Result<(u64, Change), i32> {
         const MAYMOVE: u32 = 1;
         const FIXED: u32 = 2;
         let fixed = flags & FIXED != 0;
@@ -11,7 +16,10 @@ impl Mm {
         let old_end = range(from, page_up(old_len).ok_or(errno::EINVAL)?)?;
         let len = page_up(new_len).ok_or(errno::ENOMEM)?;
         let keep = (old_end - from).min(len);
-        self.vmas.get(from).filter(|(_, v)| v.end >= old_end).ok_or(errno::EFAULT)?;
+        let (_, old) = self.vmas.get(from).filter(|(_, v)| v.end >= old_end).ok_or(errno::EFAULT)?;
+        if old.shared.is_none() && old.prot & WRITE != 0 {
+            self.check_data_mapping(data_limit, None, len.saturating_sub(old_end - from))?;
+        }
         if !fixed && len <= old_end - from {
             let change = if from + len < old_end { self.remove(from + len, old_end) } else { Change::default() };
             return Ok((from, change));
