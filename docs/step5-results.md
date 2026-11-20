@@ -16,13 +16,25 @@ The arena decision is closed: [design §3](design.md#code-arenas-and-threads) sp
 | Mac xlat under ThreadSanitizer | **Pass** for the standalone test (`build/step5-xlat-tsan.log`). The cache, emitter and decoder C and test harness were instrumented; generated code and the assembly/MMU execution helpers were not. |
 | Fork siblings without the arena lease | **Pass** on the shared-cache fork fixture and Mac `make check` (including the Android build). BusyBox matched all 13 distinct failures against the pinned Alpine VM. Guest 217.05 s, native 32.45 s (6.69×; run `build/step5/busybox/run.Q9ZHyg`). |
 | T3 mm leases, code flush/detach, CODE vs W, threaded `vfork` | **Pass** for the scripted kernel cases (`build/step5-t3-check.log`, 26 Rust tests). The unmap test uses simulated TLB/cache contents; a separate test uses real arena bindings (without executing generated code) and leaves a fork sibling running in the lease model while the stopped mm detaches. The `vfork` case scripts shared-mm membership; it is not a threaded guest run. |
-| Native futex-key and shared-alias probe | Both native controls passed. The kernel mmap test covers shared data after fork and rejects adding `PROT_EXEC`; thread clone and futex syscalls are not covered here. |
+| Native futex-key and shared-alias probe | Both native controls passed. The kernel checks shared data after fork and rejects `PROT_EXEC`. Futex unit tests cover private keys across COW, shared frame lifetime, requeue and bitsets. |
 | musl libc-test functional and regression parity against Alpine VM | Not run. No kernel-lock wait or revocation measurement yet. |
 | Mac 10-minute T2 stress: eight threads, contended atomics, `mmap`/`munmap`, `fork`, and final pool refcounts | Not run. No kernel-lock wait or revocation measurement yet. |
 
 The block-table high-water mark is now 24,576 occupied slots (up from 12,288), including placeholders for outgoing branches. The link array grows in the same proportion. The per-arena 32 MiB reservation is unchanged; measure memory and table pressure again with Python in Step 7.
 
 The [Step 4 profile](step4-results.md#mac-wall-profile) attributed 30.48 s (16.2% of sampled wall) to kernel mutex acquisition in the BusyBox suite. This is not a measurement of either Step 5 workload. The new sampler distinguishes time acquiring the translator mutex from time translating.
+
+## BusyBox profile: entry `ISB`
+
+All three sampled runs matched the pinned Alpine VM's 13 distinct failures. The sampler attributes wall time over active workers; these are not sums of CPU time. The Step 5 comparison used commit `17b8ffd`. The diagnostic differed from it only by removing the `ISB` in `xl_enter`; it was built from an archive outside the tracked tree and is not a valid production configuration.
+
+| Run | Guest / native wall (s) | Ratio | In `xl_enter` (s) | Translation (s) | Translator mutex (s) | Kernel lock (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Step 4 baseline (`6447bb9`) | 191.88 / 32.78 | 5.85× | 92.66 | 9.87 | — | 31.60 |
+| Step 5 shared arenas | 231.96 / 33.36 | 6.95× | 154.47 | 5.34 | 0.033 | 28.83 |
+| Step 5 diagnostic, entry `ISB` omitted | 164.55 / 32.75 | 5.02× | 88.92 | 5.55 | 0.027 | 30.37 |
+
+Omitting `ISB` reduced sampled time in `xl_enter` by 65.55 s and total guest wall by 67.41 s. This isolates the entry barrier as the main regression in this comparison; translator-lock wait is negligible, and kernel-lock time did not increase. It is one run per arm, not a variance estimate. No production fix: a branch into published code found in the table still needs the entry synchronization in §3. Raw TSVs: `build/step5/profile-step4/build/runs/run.7zCE6H`, `build/step5/profile-shared/build/runs/run.q9ohlG`, and `build/step5/profile-no-isb/build/runs/run.dWuGEO`.
 
 ## Deferred Android cases
 

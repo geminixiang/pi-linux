@@ -36,7 +36,6 @@ pub(crate) struct Syscalls {
     pub(crate) exe: Vec<u8>,
     pub(crate) deadline: Option<std::time::Instant>,
     umask: u32,
-    pub(crate) clear_child_tid: u64,
 }
 
 impl Syscalls {
@@ -59,12 +58,12 @@ impl Syscalls {
         let fds = stdio.into_iter().map(|s| {
             s.map(|s| files.new_open(Fd::Host(Arc::new(s), Vec::new()), false))
         }).collect();
-        Ok(Self { fds, cwd: None, pid: 0, exe: Vec::new(), deadline: None, umask: 0o022, clear_child_tid: 0 })
+        Ok(Self { fds, cwd: None, pid: 0, exe: Vec::new(), deadline: None, umask: 0o022 })
     }
 
     pub(crate) fn fork(&self, files: &mut Files) -> Self {
         for desc in self.fds.iter().flatten() { files.retain(*desc); }
-        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, exe: self.exe.clone(), deadline: None, umask: self.umask, clear_child_tid: 0 }
+        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, exe: self.exe.clone(), deadline: None, umask: self.umask }
     }
 
     pub(crate) fn close_on_exec(&mut self, files: &mut Files) {

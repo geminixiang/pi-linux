@@ -1,5 +1,5 @@
 use crate::{abi, fs::Vfs, host::WakeFd, loader, mm::Change, signal::{self, Delivery, Event, Signals}, syscall::{self, Files, Outcome, Syscalls}, xl};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -39,8 +39,9 @@ pub fn classify(word: u32) -> i32 { unsafe { xl::xl_classify(word) } }
 
 struct Task {
     image: loader::Image<space::SpaceId>,
-    syscalls: Syscalls,
     state: Arc<xl::State>,
+    deadline: Option<Instant>,
+    clear_child_tid: u64,
 }
 
 // Only used by Process::running while the kernel lock is held. The Task
@@ -62,19 +63,32 @@ struct Process {
     exe: Vec<u8>,
     cmdline: Arc<[u8]>,
     completion: Option<Arc<Completion>>,
-    signals: Signals,
-    starting: Option<Task>,
-    running: Option<Lease>,
-    host_wait: Option<Arc<WakeFd>>,
+    syscalls: Syscalls,
+    tids: BTreeSet<u32>,
     vfork_parent: Option<u32>,
     zombie: Option<i32>,
 }
 
 impl Process {
-    fn new(ppid: u32, group: u32, session: u32, task: Task, comm: Vec<u8>, signals: Signals, completion: Option<Arc<Completion>>) -> Self {
-        let exe = task.syscalls.exe.clone();
+    fn new(pid: u32, ppid: u32, group: u32, session: u32, task: &Task, comm: Vec<u8>, syscalls: Syscalls, completion: Option<Arc<Completion>>) -> Self {
+        let exe = syscalls.exe.clone();
         let cmdline = task.image.cmdline.clone();
-        Self { ppid, group, session, execed: false, comm, exe, cmdline, completion, signals, starting: Some(task), running: None, host_wait: None, vfork_parent: None, zombie: None }
+        Self { ppid, group, session, execed: false, comm, exe, cmdline, completion, syscalls,
+            tids: BTreeSet::from([pid]), vfork_parent: None, zombie: None }
+    }
+}
+
+struct Thread {
+    pid: u32,
+    signals: Signals,
+    starting: Option<Task>,
+    running: Option<Lease>,
+    host_wait: Option<Arc<WakeFd>>,
+}
+
+impl Thread {
+    fn new(pid: u32, task: Task, signals: Signals) -> Self {
+        Self { pid, signals, starting: Some(task), running: None, host_wait: None }
     }
 
     fn kick(&self) {
@@ -90,6 +104,7 @@ struct Kernel {
     failure: Option<String>,
     files: Files,
     procs: BTreeMap<u32, Process>,
+    threads: BTreeMap<u32, Thread>,
     next_pid: u32,
     stopping: bool,
     log: Vec<u8>,
@@ -137,8 +152,7 @@ impl Instance {
             self.fail_locked(&mut k, instance::panic_message(&panic));
             k.futexes.remove(pid);
             k.spaces.remove_failed_task(pid);
-            k.procs.remove(&pid);
-            k.update_proc(pid);
+            k.remove_failed_thread(pid);
             self.discard_failed_files(&mut k);
             self.wake.notify_all();
         }
@@ -146,9 +160,11 @@ impl Instance {
 
     fn task_loop(self: &Arc<Self>, pid: u32) {
         let mut k = self.lock();
-        let mut task = k.procs.get_mut(&pid).unwrap().starting.take().unwrap();
+        let thread = k.threads.get_mut(&pid).unwrap();
+        let tgid = thread.pid;
+        let mut task = thread.starting.take().unwrap();
         let cpu = task.state.cpu.as_ptr();
-        let completion = k.procs[&pid].completion.clone();
+        let completion = (pid == tgid).then(|| k.procs[&tgid].completion.clone()).flatten();
         let clock = completion.as_ref().and_then(|c| c.cpu_ns.as_ref());
         let cpu_start = clock.and_then(|_| crate::host::thread_cpu_ns());
         let mut blocked = false;
@@ -156,12 +172,12 @@ impl Instance {
             let space_id = task.image.mm;
             k = self.await_resume(k, space_id);
             if k.stopping { break i32::from(signal::SIGKILL); }
-            if k.procs[&pid].signals.ready() {
+            if k.threads[&pid].signals.ready() {
                 let revoked;
                 (k, revoked) = self.revoke(k, space_id, pid);
-                let Kernel { procs, spaces, .. } = &mut *k;
+                let Kernel { threads, spaces, .. } = &mut *k;
                 let space = &mut spaces[space_id];
-                let delivery = procs.get_mut(&pid).unwrap().signals.deliver(&mut space.mm, unsafe { &mut *cpu }, blocked);
+                let delivery = threads.get_mut(&pid).unwrap().signals.deliver(&mut space.mm, unsafe { &mut *cpu }, blocked);
                 if let Delivery::Handler(change) = delivery {
                     unsafe { xl::xl_clear_exclusive(cpu); }
                     if space.flush(change, self.config.dual, self.regprof).is_err() {
@@ -177,10 +193,10 @@ impl Instance {
             }
             blocked = false;
             if k.stopping { break i32::from(signal::SIGKILL); }
-            if k.procs[&pid].signals.stopped() { k = self.wait_lock(k); continue; }
+            if k.threads[&pid].signals.stopped() { k = self.wait_lock(k); continue; }
 
             assert!(k.spaces[space_id].leases.take(pid));
-            k.procs.get_mut(&pid).unwrap().running = Some(Lease(cpu));
+            k.threads.get_mut(&pid).unwrap().running = Some(Lease(cpu));
             drop(k);
             let event = {
                 let _phase = profile::scope(profile::CODE);
@@ -190,7 +206,7 @@ impl Instance {
                 }
             };
             k = self.lock();
-            k.procs.get_mut(&pid).unwrap().running = None;
+            k.threads.get_mut(&pid).unwrap().running = None;
             if k.spaces[space_id].leases.leave(pid) { self.wake.notify_all(); }
             k = self.await_resume(k, space_id);
             if k.stopping { break i32::from(signal::SIGKILL); }
@@ -215,23 +231,23 @@ impl Instance {
                     if self.trace { trace(pid, nr, args, &outcome); }
                     match outcome {
                         Call::Io(Outcome::Until(at)) => {
-                            if !k.procs[&pid].signals.ready() { k = self.wait_until(k, at); }
+                            if !k.threads[&pid].signals.ready() { k = self.wait_until(k, at); }
                         }
                         Call::Io(Outcome::Block | Outcome::BlockUnlocked) => {
                             if matches!(outcome, Call::Io(Outcome::BlockUnlocked)) { self.wake.notify_all(); }
-                            if !k.procs[&pid].signals.ready() { k = self.wait_lock(k); }
+                            if !k.threads[&pid].signals.ready() { k = self.wait_lock(k); }
                         }
                         Call::Io(Outcome::HostWait(wait)) => {
-                            if !k.procs[&pid].signals.ready() {
+                            if !k.threads[&pid].signals.ready() {
                                 let wake = match WakeFd::new() {
                                     Ok(wake) => Arc::new(wake),
                                     Err(e) => { unsafe { (*cpu).x[0] = neg(e) as u64; } break; }
                                 };
-                                k.procs.get_mut(&pid).unwrap().host_wait = Some(wake.clone());
+                                k.threads.get_mut(&pid).unwrap().host_wait = Some(wake.clone());
                                 drop(k);
                                 let result = { let _phase = profile::park(); wait.wait(&wake) };
                                 k = self.lock();
-                                k.procs.get_mut(&pid).unwrap().host_wait = None;
+                                k.threads.get_mut(&pid).unwrap().host_wait = None;
                                 if let Err(e) = result { unsafe { (*cpu).x[0] = neg(e) as u64; } break; }
                             }
                         }
@@ -253,7 +269,7 @@ impl Instance {
                         Call::Io(Outcome::Exit(code)) => break 'run i32::from(code) << 8,
                         Call::Io(Outcome::Sigpipe) => {
                             unsafe { (*cpu).x[0] = neg(abi::EPIPE) as u64; }
-                            k.procs.get_mut(&pid).unwrap().signals.post(Event::simple(signal::SIGPIPE));
+                            k.threads.get_mut(&pid).unwrap().signals.post(Event::simple(signal::SIGPIPE));
                             break;
                         }
                         Call::Io(Outcome::Unsupported) => {
@@ -266,10 +282,10 @@ impl Instance {
                         Call::Gone => break,
                         Call::Killed(sig) => break 'run i32::from(sig),
                     }
-                    if k.stopping || k.procs[&pid].signals.ready() { blocked = true; break; }
+                    if k.stopping || k.threads[&pid].signals.ready() { blocked = true; break; }
                 }
                 if nr == abi::FUTEX { k.futexes.remove(pid); }
-                task.syscalls.deadline = None;
+                task.deadline = None;
             } else {
                 let revoked;
                 (k, revoked) = if matches!(event, xl::FAULT | xl::CODE_WRITABLE | xl::CACHE_FULL) {

@@ -29,15 +29,16 @@ pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
 
 impl Instance {
     pub(super) fn syscall(self: &Arc<Self>, k: &mut Kernel, pid: u32, task: &mut Task, nr: u64, a: [u64; 6]) -> Call {
+        let tgid = k.threads[&pid].pid;
         match nr {
-            GETPID => ret(i64::from(pid)),
-            GETPPID => ret(i64::from(k.procs[&pid].ppid)),
+            GETPID => ret(i64::from(tgid)),
+            GETPPID => ret(i64::from(k.procs[&tgid].ppid)),
             GETPGID | GETSID | SETPGID | SETSID | KILL => {
-                let n = k.groups(pid, nr, a[0] as i32, a[1] as i32);
+                let n = k.groups(tgid, nr, a[0] as i32, a[1] as i32);
                 if nr == KILL && n.is_ok() { self.wake.notify_all(); }
                 ret(n.map_or_else(neg, i64::from))
             }
-            SET_TID_ADDRESS => { task.syscalls.clear_child_tid = a[0]; ret(i64::from(pid)) }
+            SET_TID_ADDRESS => { task.clear_child_tid = a[0]; ret(i64::from(pid)) }
             CLONE => match self.fork(k, pid, task, a) {
                 Ok((child, true)) => Call::Vfork(child),
                 Ok((child, false)) => ret(i64::from(child)),
@@ -48,32 +49,35 @@ impl Instance {
                 if woke { self.wake.notify_all(); }
                 Call::Io(outcome)
             }
-            WAIT4 => k.wait4(pid, task.image.mm, a),
+            WAIT4 => k.wait4(tgid, task.image.mm, a),
             EXECVE => match self.exec(k, pid, task, a) {
                 Ok(()) => Call::Gone,
                 Err(e) => ret(neg(e)),
             },
             RT_SIGACTION => {
-                let p = k.procs.get_mut(&pid).unwrap();
-                let r = p.signals.action(&mut k.spaces[task.image.mm].mm, a);
-                if r.is_ok() && p.signals.auto_reap() {
-                    k.procs.retain(|_, child| child.ppid != pid || child.zombie.is_none());
+                let t = k.threads.get_mut(&pid).unwrap();
+                let r = t.signals.action(&mut k.spaces[task.image.mm].mm, a);
+                if r.is_ok() && t.signals.auto_reap() {
+                    k.procs.retain(|_, child| child.ppid != tgid || child.zombie.is_none());
                     k.reap_proc_view();
                 }
                 result(r)
             }
-            RT_SIGPROCMASK => result(k.procs.get_mut(&pid).unwrap().signals.procmask(&mut k.spaces[task.image.mm].mm, a)),
+            RT_SIGPROCMASK => result(k.threads.get_mut(&pid).unwrap().signals.procmask(&mut k.spaces[task.image.mm].mm, a)),
             RT_SIGRETURN => {
                 let cpu = task.state.cpu.as_ptr();
-                match k.procs.get_mut(&pid).unwrap().signals.sigreturn(&mut k.spaces[task.image.mm].mm, unsafe { &mut *cpu }) {
+                match k.threads.get_mut(&pid).unwrap().signals.sigreturn(&mut k.spaces[task.image.mm].mm, unsafe { &mut *cpu }) {
                     Ok(()) => { unsafe { xl::xl_clear_exclusive(cpu); } Call::Gone }
                     Err(_) => Call::Killed(signal::SIGSEGV),
                 }
             }
             _ => {
                 if let Err(e) = k.maintain_store() { return ret(neg(e)); }
-                k.fs.set_pid(pid);
-                let r = task.syscalls.call(&mut k.files, &mut k.spaces[task.image.mm].mm, &mut k.fs, nr, a);
+                k.fs.set_pid(tgid);
+                let io = &mut k.procs.get_mut(&tgid).unwrap().syscalls;
+                io.deadline = task.deadline.take();
+                let r = io.call(&mut k.files, &mut k.spaces[task.image.mm].mm, &mut k.fs, nr, a);
+                task.deadline = io.deadline.take();
                 k.fs.set_pid(0);
                 Call::Io(r)
             }
@@ -84,8 +88,9 @@ impl Instance {
         let flags = a[0] & !0xff;
         let vfork = flags == 0x4100;
         if a[0] & 0xff != u64::from(signal::SIGCHLD) || (!vfork && (flags != 0 || a[1] != 0)) { return Err(EINVAL); }
-        if k.procs.len() >= self.config.max_tasks as usize { return Err(EAGAIN); }
-        let (group, session) = (k.procs[&pid].group, k.procs[&pid].session);
+        if !k.has_task_capacity(self.config.max_tasks) { return Err(EAGAIN); }
+        let tgid = k.threads[&pid].pid;
+        let (group, session) = (k.procs[&tgid].group, k.procs[&tgid].session);
         let child = k.next_pid;
         let next = child.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(EAGAIN)?;
         let state = Arc::new(xl::State::new(self.config.fault_guard)?);
@@ -107,16 +112,17 @@ impl Instance {
         // The worker cannot take its initial Task until we release the lock.
         Self::worker(child)
             .spawn(move || inst.run_task(child)).map_err(|_| EAGAIN)?;
-        let mut syscalls = task.syscalls.fork(&mut k.files);
+        let mut syscalls = k.procs[&tgid].syscalls.fork(&mut k.files);
         syscalls.pid = child;
         let mut image = task.image.clone();
         image.mm = fork_mm.map_or(parent_space, |(mm, arena)| k.spaces.insert(mm, arena));
-        let child_task = Task { image, syscalls, state };
+        let child_task = Task { image, state, deadline: None, clear_child_tid: 0 };
         k.spaces[child_task.image.mm].attach(child, &child_task.state, regs);
-        let parent = &k.procs[&pid];
-        let mut p = Process::new(pid, group, session, child_task, parent.comm.clone(), parent.signals.fork(), None);
+        let parent = &k.procs[&tgid];
+        let mut p = Process::new(child, tgid, group, session, &child_task, parent.comm.clone(), syscalls, None);
         p.vfork_parent = vfork.then_some(pid);
         k.procs.insert(child, p);
+        k.threads.insert(child, Thread::new(child, child_task, k.threads[&pid].signals.fork()));
         k.update_proc(child);
         k.next_pid = next;
         Ok((child, vfork))
@@ -132,10 +138,12 @@ impl Instance {
         let env = read_strings(mm, a[2], &mut left)?;
         let argv: Vec<_> = argv.iter().map(Vec::as_slice).collect();
         let env: Vec<_> = env.iter().map(Vec::as_slice).collect();
-        let source = task.syscalls.exec_source(&k.files, &k.fs, &path)?;
-        let path = if task.syscalls.proc_exe(&path) { &task.syscalls.exe } else { &path };
+        let tgid = k.threads[&pid].pid;
+        let io = &k.procs[&tgid].syscalls;
+        let source = io.exec_source(&k.files, &k.fs, &path)?;
+        let path = if io.proc_exe(&path) { &io.exe } else { &path };
         let mm = mm.empty_peer()?;
-        let mut image = loader::load_in(mm, &k.fs, task.syscalls.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source)?;
+        let mut image = loader::load_in(mm, &k.fs, io.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source)?;
         signal::map_trampoline(&mut image.mm)?;
         let saved = k.caches.take(&image);
         let space = &k.spaces[prior];
@@ -152,42 +160,48 @@ impl Instance {
         if !same { k.caches.save(task, &k.spaces[prior]); }
         // No guest-visible changes until the complete new image is viable.
         task.image = image.map_mm(|mm| k.spaces.insert(mm, arena));
-        task.syscalls.close_on_exec(&mut k.files);
-        task.syscalls.clear_child_tid = 0;
-        task.syscalls.exe = absolute_exe(&k.fs, task.syscalls.cwd.as_ref(), &task.image.path);
-        let proc = k.procs.get_mut(&pid).unwrap();
+        let proc = k.procs.get_mut(&tgid).unwrap();
+        proc.syscalls.close_on_exec(&mut k.files);
+        task.clear_child_tid = 0;
+        proc.syscalls.exe = absolute_exe(&k.fs, proc.syscalls.cwd.as_ref(), &task.image.path);
         proc.execed = true;
         proc.comm = comm;
-        proc.exe = task.syscalls.exe.clone();
+        proc.exe = proc.syscalls.exe.clone();
         proc.cmdline = task.image.cmdline.clone();
-        proc.signals.exec();
-        k.update_proc(pid);
+        k.threads.get_mut(&pid).unwrap().signals.exec();
+        k.update_proc(tgid);
         let space = &mut k.spaces[task.image.mm];
         space.attach(pid, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
         if reuse { space.reuse(task); }
         k.spaces.remove_task(prior, pid);
-        k.procs.get_mut(&pid).unwrap().vfork_parent = None;
+        k.procs.get_mut(&tgid).unwrap().vfork_parent = None;
         self.wake.notify_all();
         Ok(())
     }
 
-    pub(super) fn finish(&self, k: &mut Kernel, pid: u32, mut task: Task, status: i32) {
-        k.futexes.remove(pid);
+    pub(super) fn finish(&self, k: &mut Kernel, tid: u32, task: Task, status: i32) {
+        k.futexes.remove(tid);
+        let pid = k.threads[&tid].pid;
         let space = &k.spaces[task.image.mm];
-        if k.failure.is_some() {
-            k.spaces.remove_task(task.image.mm, pid);
-            k.procs.remove(&pid);
-            k.update_proc(pid);
-            self.wake.notify_all();
-            return;
-        }
-        if space.exclusive_arena() {
+        if k.failure.is_none() && space.exclusive_arena() {
             account(&mut k.stats, &mut k.regprof, &space.arena, self.regprof);
             if !k.stopping { k.caches.save(&task, space); }
         }
-        task.syscalls.close_all(&mut k.files);
-        k.spaces.remove_task(task.image.mm, pid);
-        k.procs.get_mut(&pid).unwrap().vfork_parent = None;
+        k.spaces.remove_task(task.image.mm, tid);
+        if k.failure.is_some() {
+            k.remove_failed_thread(tid);
+            self.wake.notify_all();
+            return;
+        }
+        k.threads.remove(&tid);
+        let process = k.procs.get_mut(&pid).unwrap();
+        process.tids.remove(&tid);
+        if !process.tids.is_empty() {
+            self.wake.notify_all();
+            return;
+        }
+        process.vfork_parent = None;
+        process.syscalls.close_all(&mut k.files);
         k.procs.retain(|_, p| {
             if p.ppid != pid { return true; }
             p.ppid = 0;
@@ -196,11 +210,8 @@ impl Instance {
         let proc = &k.procs[&pid];
         if let Some(done) = &proc.completion { done.status.store(status, Relaxed); }
         let parent = proc.ppid;
-        let keep = if let Some(p) = k.procs.get_mut(&parent) {
-            p.signals.post(Event::child(pid, status));
-            if p.signals.ready() { p.kick(); }
-            !p.signals.auto_reap()
-        } else { false };
+        let keep = k.procs.get(&parent).is_some_and(|p| p.tids.first().is_some_and(|tid| !k.threads[tid].signals.auto_reap()));
+        k.post_process(parent, Event::child(pid, status));
         if keep { k.procs.get_mut(&pid).unwrap().zombie = Some(status); }
         else { k.procs.remove(&pid); }
         k.update_proc(pid);
@@ -221,6 +232,32 @@ fn account(totals: &mut [u64; 2], reg_totals: &mut [u64; 32], cache: &cache::Are
 }
 
 impl Kernel {
+    pub(super) fn has_task_capacity(&self, max: u32) -> bool {
+        self.threads.len() + self.procs.values().filter(|p| p.zombie.is_some()).count() < max as usize
+    }
+
+    pub(super) fn remove_failed_thread(&mut self, tid: u32) {
+        if let Some(thread) = self.threads.remove(&tid) {
+            let proc = self.procs.get_mut(&thread.pid).unwrap();
+            proc.tids.remove(&tid);
+            if proc.tids.is_empty() {
+                self.procs.remove(&thread.pid);
+                self.update_proc(thread.pid);
+            }
+        }
+    }
+
+    pub(super) fn post_process(&mut self, pid: u32, event: Event) {
+        let Some(tids) = self.procs.get(&pid).map(|p| &p.tids) else { return; };
+        let tid = tids.iter().find(|tid| !self.threads[tid].signals.blocks(event)).or_else(|| tids.first());
+        if let Some(tid) = tid {
+            let t = self.threads.get_mut(tid).unwrap();
+            let stopped = t.signals.stopped();
+            t.signals.post(event);
+            if t.signals.ready() || stopped && !t.signals.stopped() { t.kick(); }
+        }
+    }
+
     fn wait4(&mut self, pid: u32, space: space::SpaceId, [selector, status, flags, usage, ..]: [u64; 6]) -> Call {
         let selector = selector as i32;
         const WNOHANG: u32 = 1;
@@ -358,6 +395,6 @@ impl Instance {
             }
             _ => { let _ = writeln!(k.log, "translator error {event} pc={:#x}", regs.pc); Event::simple(signal::SIGKILL) }
         };
-        k.procs.get_mut(&pid).unwrap().signals.post(signal);
+        k.threads.get_mut(&pid).unwrap().signals.post(signal);
     }
 }

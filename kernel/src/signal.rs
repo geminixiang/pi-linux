@@ -215,5 +215,6 @@ impl Signals {
         })
     }
 
+    pub(crate) fn blocks(&self, event: Event) -> bool { self.mask & bit(event.signo) != 0 }
     pub(crate) fn stopped(&self) -> bool { self.stopped }
 }

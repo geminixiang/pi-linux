@@ -33,8 +33,8 @@ impl Kernel {
             }
             KILL => {
                 if !(0..=64).contains(&b) { return Err(EINVAL); }
-                let mut found = false;
-                for (&id, p) in &mut self.procs {
+                let mut targets = Vec::new();
+                for (&id, p) in &self.procs {
                     let matches = match a {
                         ..=-2 => p.group == a.unsigned_abs(),
                         -1 => id > 1 && id != caller,
@@ -42,10 +42,13 @@ impl Kernel {
                         _ => id == a as u32,
                     };
                     if !matches { continue; }
-                    found = true;
-                    if b != 0 && p.zombie.is_none() { p.signals.post(Event::simple(b as u8)); p.kick(); }
+                    targets.push(id);
                 }
-                if found { Ok(0) } else { Err(ESRCH) }
+                if targets.is_empty() { return Err(ESRCH); }
+                if b != 0 {
+                    for pid in targets { self.post_process(pid, Event::simple(b as u8)); }
+                }
+                Ok(0)
             }
             _ => unreachable!(),
         }

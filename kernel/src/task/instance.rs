@@ -34,7 +34,7 @@ impl Instance {
         if system { fs.attach_system(&pool, config.ram_bytes)?; }
         let profiler = profile::Profiler::start(config.max_tasks as usize);
         Ok(Arc::new(Self {
-            k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(),
+            k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
                 next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
                 revocations: 0, revocation_elapsed: Duration::ZERO, futexes: futex::Futexes::default() }),
             wake: Condvar::new(), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, log_fd: Mutex::new(log_fd),
@@ -47,7 +47,7 @@ impl Instance {
         let path = *argv.first().ok_or(abi::EINVAL)?;
         let mut k = self.lock();
         Self::live(&k)?;
-        if k.procs.len() >= self.config.max_tasks as usize { return Err(abi::EAGAIN); }
+        if !k.has_task_capacity(self.config.max_tasks) { return Err(abi::EAGAIN); }
         let id = k.next_pid;
         let next = id.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(abi::EAGAIN)?;
         k.fs.set_pid(id);
@@ -70,7 +70,7 @@ impl Instance {
             return Err(abi::EAGAIN);
         }
         let image = image.map_mm(|mm| k.spaces.insert(mm, arena));
-        let task = Task { image, syscalls, state };
+        let task = Task { image, state, deadline: None, clear_child_tid: 0 };
         let space = &mut k.spaces[task.image.mm];
         space.attach(id, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
         if reuse { space.reuse(&task); }
@@ -78,7 +78,8 @@ impl Instance {
             status: AtomicI32::new(RUNNING),
             cpu_ns: measure_cpu.then(|| AtomicU64::new(u64::MAX)),
         });
-        k.procs.insert(id, Process::new(0, id, id, task, procview::command_name(path), Signals::default(), Some(done.clone())));
+        k.procs.insert(id, Process::new(id, 0, id, id, &task, procview::command_name(path), syscalls, Some(done.clone())));
+        k.threads.insert(id, Thread::new(id, task, Signals::default()));
         k.update_proc(id);
         k.next_pid = next;
         if self.trace { eprintln!("[{id}] execve({:?}, ...) = 0", String::from_utf8_lossy(path)); }
@@ -103,7 +104,7 @@ impl Instance {
     }
 
     fn kick_all(&self, k: &Kernel) {
-        for p in k.procs.values() { p.kick(); }
+        for t in k.threads.values() { t.kick(); }
         self.wake.notify_all();
     }
 
@@ -203,9 +204,10 @@ impl Proc {
         let mut k = inst.lock();
         Instance::live(&k)?;
         let mut found = false;
-        for p in k.procs.values_mut().filter(|p| p.group == self.group && p.zombie.is_none()) {
+        let groups: Vec<_> = k.procs.iter().filter_map(|(&id, p)| (p.group == self.group && p.zombie.is_none()).then_some(id)).collect();
+        for pid in groups {
             found = true;
-            if signo != 0 { p.signals.post(Event::simple(signo)); p.kick(); }
+            if signo != 0 { k.post_process(pid, Event::simple(signo)); }
         }
         inst.wake.notify_all();
         if found { Ok(()) } else { Err(abi::ESRCH) }
