@@ -297,6 +297,16 @@ impl PageTable {
         })
     }
 
+    /// The mm is stopped and no block survives in its bound arena. This
+    /// changes no frame or guest permission, so it needs no TLB flush.
+    #[cfg(feature = "xlat")]
+    pub(super) fn retire_code(&mut self) {
+        visit(self.root, 0, LIMIT, |_, pte, old| {
+            if old & CODE != 0 { pte.store(old & !CODE, Relaxed); }
+            Ok(())
+        }).unwrap();
+    }
+
     /// A walker may mark CODE concurrently. Re-evaluate against the entry
     /// that won, rather than overwriting its decision with a stale load.
     pub(super) fn change(&mut self, va: u64, f: impl FnMut(u64) -> u64) {

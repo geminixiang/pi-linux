@@ -313,6 +313,9 @@ impl Mm {
     }
 
     #[cfg(feature = "xlat")]
+    pub(crate) fn retire_code(&mut self) { self.pt.retire_code(); }
+
+    #[cfg(feature = "xlat")]
     pub(crate) fn code_write_fault(&self, addr: u64, access: u8) -> bool {
         access == WRITE && self.pt.get(addr) & CODE != 0 && self.check(addr, WRITE).is_ok()
     }

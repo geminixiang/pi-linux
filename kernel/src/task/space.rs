@@ -86,6 +86,7 @@ impl Space {
             }
             if change.flush_code { unsafe { xl::xl_cache_flush(self.arena.as_ptr()); } }
         }
+        if change.flush_code { self.mm.retire_code(); }
         Ok(())
     }
 }
@@ -141,7 +142,29 @@ impl Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mm::{EXEC, FLOOR, MAP_ANON, MAP_PRIVATE, PAGE, READ};
+    use crate::mm::{EXEC, FLOOR, MAP_ANON, MAP_PRIVATE, PAGE, READ, WRITE};
+
+    #[test]
+    fn full_flush_retires_code_marks_for_that_mm_only() {
+        let mut mm = Mm::new((64 * PAGE) as usize).unwrap();
+        let (a, _) = mm.mmap(FLOOR, PAGE, READ | EXEC | WRITE, MAP_PRIVATE | MAP_ANON).unwrap();
+        mm.fault(a, EXEC).unwrap();
+        mm.protect_code(a).unwrap();
+        let mut fork_mm = mm.fork().unwrap();
+        fork_mm.protect_code(a).unwrap();
+        let arena = cache::fresh(false, false, None, false).unwrap();
+        let mut spaces = Spaces::default();
+        let id = spaces.insert(mm, arena.clone());
+        let sibling = spaces.insert(fork_mm, arena);
+        assert!(spaces[id].mm.code_write_fault(a, WRITE));
+        let drop_code = Change { flush_code: true, flush_tlb: false };
+        spaces[id].flush(drop_code, false, false).unwrap();
+        assert!(!spaces[id].mm.code_write_fault(a, WRITE));
+        assert!(!spaces[id].mm.fault(a, WRITE).unwrap().flush_code);
+        assert!(spaces[sibling].mm.code_write_fault(a, WRITE));
+        spaces[sibling].flush(drop_code, false, false).unwrap();
+        assert!(!spaces[sibling].mm.code_write_fault(a, WRITE));
+    }
 
     #[test]
     fn a_running_fork_sibling_keeps_its_arena_when_a_threaded_mm_detaches() {
