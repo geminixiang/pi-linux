@@ -1,6 +1,7 @@
 //! Opt-in wall sampler. Each live worker publishes its innermost activity.
 pub(crate) mod memory;
 pub(crate) mod stops;
+pub(crate) mod xlat;
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};

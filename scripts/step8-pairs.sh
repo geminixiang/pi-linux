@@ -9,7 +9,10 @@ reps=${STEP8_REPS:-3}
 pool=${STEP8_MIB:-312}
 runner=${STEP8_RUNNER:-$out/run}
 mode=${STEP8_MODE:-quiet}
-[[ $mode = quiet || $mode = profile ]]
+[[ $mode = quiet || $mode = profile || $mode = counts ]]
+unset PL_WALL_PROFILE PL_MEMORY_PROFILE PL_XLAT_PROFILE
+mac_only=${STEP8_MAC_ONLY:-0}
+direct_short=${STEP8_DIRECT_SHORT:-0}
 results=${STEP8_RESULTS:-$out/$mode-$pool}
 mkdir -p "$results"
 quiet() {
@@ -20,6 +23,7 @@ quiet() {
     if grep -q '^emulator-' <<< "$devices"; then echo 'Android emulator is active; stop timing' >&2; exit 3; fi
 }
 vm() { docker exec "$container" "$@"; }
+reset_vm() { if [[ $mac_only = 0 ]]; then vm "$@"; fi; }
 mac() { "$runner" "$store" "$pool" "$1" "$2" "${@:3}"; }
 reset() {
     # Reset only the requested fixture's build/install cache, outside timing.
@@ -36,12 +40,12 @@ reset() {
     esac
     if ((${#paths[@]})); then
         mac 30000 "$results/setup.xlat" /bin/rm -rf "${paths[@]}" 2>> "$results/setup.log"
-        vm chroot "$root" /bin/rm -rf "${paths[@]}"
+        reset_vm chroot "$root" /bin/rm -rf "${paths[@]}"
     fi
     if [[ $label = npm-test ]]; then
         local unpack=(/bin/tar -C /step8/js -xf /step8/npm-deps.tar)
         mac 30000 "$results/setup.xlat" "${unpack[@]}" 2>> "$results/setup.log"
-        vm chroot "$root" "${unpack[@]}"
+        reset_vm chroot "$root" "${unpack[@]}"
     fi
 }
 if (($# == 0)); then
@@ -70,6 +74,13 @@ for label; do
         root=/offline-$lang
         if [[ $lang = go-runtime ]]; then store=$out/go-runtime/store; root=/offline-go; fi
         args=(/bin/sh /step8/probe.sh "$case_name")
+        if [[ $direct_short = 1 ]]; then
+            case "$label" in
+                go-version) args=(/usr/bin/go version) ;;
+                jq) args=(/step8/bin/jq -c '.x | add' /step8/data.json) ;;
+                node) args=(/usr/bin/node -e 'console.log([1, 2, 3].reduce((a, b) => a + b))') ;;
+            esac
+        fi
         case "$label" in
             node-install) set_pkgs=(nodejs npm) ;;
             go-install) set_pkgs=(go) ;;
@@ -81,19 +92,24 @@ for label; do
             root=/timed-install
             rm -rf "$store"
             cp -cR "$out/full-staged" "$store"
-            vm /bin/sh /out/prepare-install-vm.sh "$root"
+            reset_vm /bin/sh /out/prepare-install-vm.sh "$root"
             args=(/sbin/apk --repositories-file /step8-repo/repositories --no-network add "${set_pkgs[@]}")
         else
             reset
         fi
         quiet
-        native=0 guest=0
-        vm /out/timer timeout 120 chroot "$root" /bin/busybox env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/root LC_ALL=C \
-            "${args[@]}" > "$prefix.vm.out" 2> "$prefix.vm.err" || native=$?
+        native=- guest=0
+        if [[ $mac_only = 0 ]]; then
+            native=0
+            vm /out/timer timeout 120 chroot "$root" /bin/busybox env -i PATH=/bin:/usr/bin:/sbin:/usr/sbin HOME=/root LC_ALL=C \
+                "${args[@]}" > "$prefix.vm.out" 2> "$prefix.vm.err" || native=$?
+        fi
         quiet
         if [[ $mode = profile ]]; then
             PL_WALL_PROFILE="$prefix.wall" PL_MEMORY_PROFILE="$prefix.mem" \
                 mac 120000 "$prefix.xlat" "${args[@]}" > "$prefix.mac.out" 2> "$prefix.mac.err" || guest=$?
+        elif [[ $mode = counts ]]; then
+            PL_XLAT_PROFILE="$prefix.counts" mac 120000 "$prefix.xlat" "${args[@]}" > "$prefix.mac.out" 2> "$prefix.mac.err" || guest=$?
         else
             mac 120000 "$prefix.xlat" "${args[@]}" > "$prefix.mac.out" 2> "$prefix.mac.err" || guest=$?
         fi

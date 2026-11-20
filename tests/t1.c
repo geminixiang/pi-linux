@@ -233,6 +233,12 @@ static void distant_link(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *code, 
 static unsigned entries;
 static void count_entries(int phase) { entries += phase == 3; }
 
+static void count_blocks(void *data, uint64_t pc, const uint8_t *code, size_t len, uint64_t ns) {
+    (void)pc; (void)code; (void)ns;
+    assert(len == 4);
+    (*(unsigned *)data)++;
+}
+
 static void indirect_aliases(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc) {
     xl_cache_flush(cache);
     // The destinations are 512 instruction words apart, aliases even in a
@@ -251,6 +257,18 @@ static void indirect_aliases(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *co
         assert(xl_run_profile(cpu, count_entries) == XL_SYSCALL);
         assert(cpu->pc == pc + SECOND + 4 && cpu->nzcv == 0x90000000);
         if (run) assert(entries == 1);
+    }
+    xl_cache_flush(cache);
+    xl_cache_enable_counts(cache);
+    unsigned blocks = 0;
+    for (unsigned run = 0; run < 2; run++) {
+        XlCounts counts = {0};
+        cpu->pc = pc;
+        assert(xl_run_counted(cpu, &counts, count_blocks, &blocks) == XL_SYSCALL);
+        assert(cpu->pc == pc + SECOND + 4 && cpu->nzcv == 0x90000000);
+        assert(counts.indirect_probes == 2 && counts.indirect_misses == (run ? 0 : 2));
+        assert(counts.lookups == (run ? 1 : 3) && counts.misses == (run ? 0 : 3));
+        assert(blocks == 3 && counts.direct_exits == 0 && counts.recheck_hits == 0);
     }
     fputs("xlat indirect cache: low-bit aliases stay hot across BR and RET\n", out);
 }

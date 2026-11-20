@@ -5,6 +5,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <assert.h>
+#include <time.h>
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -247,7 +248,9 @@ int xl_cache_reuse(XlCpu *guest) {
     return reuse;
 }
 
-static enum XlExit translate(Cpu *cpu, Pos *pos) {
+typedef struct { const uint8_t *code; size_t len; } GuestBlock;
+
+static enum XlExit translate(Cpu *cpu, Pos *pos, GuestBlock *sample) {
     XlCache *cache = cpu->cache;
     uint64_t pc = cpu->guest.pc;
     // Don't insert on a fault or full arena; repeated bad guest PCs could
@@ -301,6 +304,7 @@ static enum XlExit translate(Cpu *cpu, Pos *pos) {
     cache->nblocks++;
     cache->nbytes += 4 * (cache->end - start);
     usage(cache);
+    if (sample) *sample = (GuestBlock){code, last_pc - pc + 4};
     return XL_DISPATCH;
 }
 void xl_cpu_set_guard(XlCpu *guest, int enabled) { ((Cpu *)guest)->guard = enabled != 0; }
@@ -330,7 +334,13 @@ int xl_test_wild(XlCpu *guest, int *detail) {
     return result;
 }
 
-enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static enum XlExit run(XlCpu *guest, void (*phase)(int), XlCounts *counts, XlPublished published, void *ctx) {
     Cpu *cpu = (Cpu *)guest;
     XlCache *cache = cpu->cache;
     if (!cache) { cpu->error = EINVAL; return XL_HOST_ERROR; }
@@ -349,6 +359,7 @@ enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
             return why;
         }
         Pos pos = xl_lookup(cache, guest->pc);
+        if (counts) { counts->lookups++; counts->misses += !pos; }
         if (!pos) {
             if (phase) phase(2);
             xl_test_hook(cache, XL_LOCK_MISS);
@@ -356,8 +367,14 @@ enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
             if (error) { cpu->error = error; return XL_HOST_ERROR; }
             if (phase) phase(1);
             pos = xl_lookup(cache, guest->pc);
-            enum XlExit translated = pos ? XL_DISPATCH : translate(cpu, &pos);
+            GuestBlock block;
+            uint64_t start = counts && !pos ? now_ns() : 0;
+            if (counts && pos) counts->recheck_hits++;
+            enum XlExit translated = pos ? XL_DISPATCH : translate(cpu, &pos, counts ? &block : NULL);
+            uint64_t end = start ? now_ns() : 0;
             pthread_mutex_unlock(&cache->translator);
+            if (counts && start && translated == XL_DISPATCH && published)
+                published(ctx, guest->pc, block.code, block.len, end > start ? end - start : 0);
             if (phase) phase(0);
             if ((unsigned)translated != XL_DISPATCH) return translated;
         }
@@ -365,12 +382,27 @@ enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
         if (reason == XL_INDIRECT) cpu->ic[xl_ic_index(guest->pc)] = (IcEntry){guest->pc, code};
         if (phase) phase(3);
         reason = enter(cpu, code);
+        if (counts) {
+            counts->direct_exits += reason == XL_DISPATCH;
+            counts->indirect_misses += reason == XL_INDIRECT;
+        }
         if (phase) phase(0);
     } while (reason == XL_DISPATCH || reason == XL_INDIRECT);
     if (reason == XL_POLL) atomic_exchange_explicit(&cpu->poll, 0, memory_order_relaxed);
     return (enum XlExit)reason;
 }
 
-enum XlExit xl_run(XlCpu *guest) { return xl_run_profile(guest, NULL); }
+enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) { return run(guest, phase, NULL, NULL, NULL); }
+enum XlExit xl_run(XlCpu *guest) { return run(guest, NULL, NULL, NULL, NULL); }
+
+void xl_cache_enable_counts(XlCache *cache) { if (!cache->end) cache->counts = true; }
+
+enum XlExit xl_run_counted(XlCpu *guest, XlCounts *counts, XlPublished published, void *ctx) {
+    Cpu *cpu = (Cpu *)guest;
+    cpu->ic_probes = 0;
+    enum XlExit result = run(guest, NULL, counts, published, ctx);
+    counts->indirect_probes += cpu->ic_probes;
+    return result;
+}
 
 int xl_cpu_error(const XlCpu *guest) { return ((const Cpu *)guest)->error; }

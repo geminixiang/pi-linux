@@ -47,6 +47,13 @@ void xl_cpu_bind(XlCpu *, const uint64_t *pt_root, XlCache *);
 enum XlExit xl_run(XlCpu *);
 /* Optional sampling marker around the C translator; 1 entering, 0 leaving. */
 enum XlExit xl_run_profile(XlCpu *, void (*phase)(int));
+/* Opt-in probe; enable on the fresh arena before generating any blocks. */
+typedef struct {
+    uint64_t lookups, misses, recheck_hits, direct_exits, indirect_probes, indirect_misses;
+} XlCounts;
+typedef void (*XlPublished)(void *, uint64_t pc, const uint8_t *code, size_t len, uint64_t ns);
+void xl_cache_enable_counts(XlCache *);
+enum XlExit xl_run_counted(XlCpu *, XlCounts *, XlPublished, void *);
 void xl_tlb_flush(XlCpu *);
 void xl_tlb_flush_range(XlCpu *, uint64_t start, uint64_t len);
 void xl_kick(XlCpu *);

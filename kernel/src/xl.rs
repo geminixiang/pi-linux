@@ -36,6 +36,17 @@ pub(crate) const HOST_ERROR: c_int = 7;
 pub(crate) const GUARD_FAULT: c_int = 10;
 pub(crate) const ALIGN_FAULT: u32 = 8;
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Counts {
+    pub lookups: u64,
+    pub misses: u64,
+    pub recheck_hits: u64,
+    pub direct_exits: u64,
+    pub indirect_probes: u64,
+    pub indirect_misses: u64,
+}
+
 unsafe extern "C" {
     fn xl_cpu_new() -> *mut Cpu;
     fn xl_cpu_free(cpu: *mut Cpu);
@@ -51,6 +62,9 @@ unsafe extern "C" {
     pub fn xl_cache_flush(cache: *mut Cache);
     pub fn xl_run(cpu: *mut Cpu) -> c_int;
     pub fn xl_run_profile(cpu: *mut Cpu, phase: extern "C" fn(c_int)) -> c_int;
+    pub fn xl_cache_enable_counts(cache: *mut Cache);
+    pub fn xl_run_counted(cpu: *mut Cpu, counts: *mut Counts,
+        published: extern "C" fn(*mut c_void, u64, *const u8, usize, u64), ctx: *mut c_void) -> c_int;
     pub fn xl_kick(cpu: *mut Cpu);
     pub fn xl_clear_exclusive(cpu: *mut Cpu);
     fn xl_abi_check(offsets: *const u32, count: usize) -> c_int;
@@ -69,7 +83,7 @@ pub(crate) struct State {
     pub cpu: NonNull<Cpu>,
 }
 
-pub(crate) struct CacheOwner(NonNull<Cache>, Option<Arc<MemoryTrace>>);
+pub(crate) struct CacheOwner(NonNull<Cache>, Option<Arc<MemoryTrace>>, bool);
 // Concurrent xl_run calls share published blocks and lock on a miss. All
 // other arena operations require exclusive access or immutable metadata.
 unsafe impl Send for CacheOwner {}
@@ -78,7 +92,7 @@ impl CacheOwner {
     pub fn new(dual: bool) -> Result<Self, i32> {
         let mut error = 0;
         let p = unsafe { xl_cache_new_mode(ARENA_BYTES, dual.into(), &mut error) };
-        NonNull::new(p).map(|p| Self(p, None)).ok_or_else(|| {
+        NonNull::new(p).map(|p| Self(p, None, false)).ok_or_else(|| {
             // The Android and guest errno ABIs are both Linux aarch64. Keep the
             // original policy denial errno, including values not used by guest syscalls.
             #[cfg(target_os = "android")]
@@ -88,6 +102,11 @@ impl CacheOwner {
         })
     }
     pub fn as_ptr(&self) -> *mut Cache { self.0.as_ptr() }
+    pub fn counted(&self) -> bool { self.2 }
+    pub fn enable_counts(&mut self) {
+        unsafe { xl_cache_enable_counts(self.as_ptr()); }
+        self.2 = true;
+    }
     pub fn memory_trace(&self) -> Option<&Arc<MemoryTrace>> { self.1.as_ref() }
     pub fn watch(&mut self, trace: &Arc<MemoryTrace>) {
         let ptr = self.as_ptr();

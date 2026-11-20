@@ -19,7 +19,7 @@ pub(crate) enum Reader {
     Tmp(Arc<super::TmpObject>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileId(u64, u64, i64, [(i64, i64); 2], u64);
 
 pub(crate) struct FileSource { reader: Reader, st: abi::Stat, revision: u64 }

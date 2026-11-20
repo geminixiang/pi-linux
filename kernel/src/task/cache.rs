@@ -64,9 +64,10 @@ impl space::Space {
     }
 }
 
-pub(super) fn fresh(dual: bool, profile: bool, trace: Option<&Arc<profile::memory::MemoryTrace>>) -> Result<Arena, i32> {
+pub(super) fn fresh(dual: bool, profile: bool, trace: Option<&Arc<profile::memory::MemoryTrace>>, counted: bool) -> Result<Arena, i32> {
     let mut arena = xl::CacheOwner::new(dual)?;
     unsafe { xl::xl_cache_set_regprof(arena.as_ptr(), profile.into()); }
+    if counted { arena.enable_counts(); }
     if let Some(trace) = trace.filter(|t| t.records_events()) { arena.watch(trace); }
     Ok(Arc::new(arena))
 }

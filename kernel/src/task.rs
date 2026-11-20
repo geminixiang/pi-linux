@@ -146,6 +146,7 @@ pub(crate) struct Instance {
     config: Config,
     profiler: Option<Arc<profile::Profiler>>,
     memory: Option<Arc<profile::memory::MemoryTrace>>,
+    xlat_trace: Option<profile::xlat::Trace>,
     log_fd: Mutex<Option<std::fs::File>>,
 }
 
@@ -185,6 +186,7 @@ impl Instance {
         let mut k = self.lock();
         let thread = k.threads.get_mut(&pid).unwrap();
         let tgid = thread.pid;
+        let mut counted = self.xlat_trace.as_ref().map(|t| t.worker(tgid));
         let mut task = thread.starting.take().unwrap();
         let cpu = task.state.cpu.as_ptr();
         let completion = (pid == tgid).then(|| k.procs[&tgid].completion.clone()).flatten();
@@ -226,12 +228,14 @@ impl Instance {
             let event = {
                 let _phase = profile::scope(profile::CODE);
                 unsafe {
-                    if self.profiler.is_some() { xl::xl_run_profile(cpu, profile::translation) }
+                    if let Some(trace) = &mut counted { trace.run(cpu) }
+                    else if self.profiler.is_some() { xl::xl_run_profile(cpu, profile::translation) }
                     else { xl::xl_run(cpu) }
                 }
             };
             let elapsed_cpu = timer_sample.and_then(|start| crate::host::thread_cpu_ns().map(|end| end.saturating_sub(start)));
             k = self.lock();
+            if let Some(trace) = &mut counted { trace.attribute(&k.spaces[space_id].mm); }
             k.threads.get_mut(&pid).unwrap().running = None;
             if let Some(ns) = elapsed_cpu { k.charge_timers(tgid, ns); }
             if k.spaces[space_id].leases.leave(pid) { self.wake.notify_all(); }
@@ -395,6 +399,7 @@ impl Instance {
                 clock.store(end.saturating_sub(start), Relaxed);
             }
         }
+        drop(counted);
         self.finish(&mut k, pid, task, status);
         self.discard_failed_files(&mut k);
         let log = if self.trace || self.log_fd.lock().unwrap().is_some() {

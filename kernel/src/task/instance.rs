@@ -34,6 +34,8 @@ impl Instance {
     ) -> Result<Arc<Self>, i32> {
         let pool = crate::mm::Mm::new(config.ram_bytes)?;
         if system { fs.attach_system(&pool, config.ram_bytes)?; }
+        let xlat_trace = profile::xlat::Trace::start().map_err(crate::host::map_error)?;
+        if xlat_trace.is_some() && std::env::var_os("PL_WALL_PROFILE").is_some() { return Err(abi::EINVAL); }
         let profiler = profile::Profiler::start(config.max_tasks as usize);
         let memory = profile::memory::MemoryTrace::start().map_err(crate::host::map_error)?;
         if memory.is_some() { pool.enable_live_profile(); }
@@ -41,7 +43,7 @@ impl Instance {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), started: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
                 next_pid: REAPER_PID + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
                 futexes: futex::Futexes::default() }),
-            wake: Condvar::new(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, memory, log_fd: Mutex::new(log_fd),
+            wake: Condvar::new(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, memory, xlat_trace, log_fd: Mutex::new(log_fd),
         });
         inst.init_timer_worker()?;
         Ok(inst)
@@ -63,7 +65,7 @@ impl Instance {
         signal::map_trampoline(&mut image.mm)?;
         let cached = k.caches.take(&image);
         let reuse = cached.is_some();
-        let arena = match cached { Some(arena) => arena, None => cache::fresh(self.config.dual, self.regprof, self.memory.as_ref())? };
+        let arena = match cached { Some(arena) => arena, None => cache::fresh(self.config.dual, self.regprof, self.memory.as_ref(), self.xlat_trace.is_some())? };
         let state = Arc::new(xl::State::new(self.config.fault_guard)?);
         let mut syscalls = Syscalls::with_stdio(&mut k.files, fds, strict)?;
         syscalls.cwd = cwd;
@@ -118,6 +120,7 @@ impl Instance {
         drop(k);
         if let Some(worker) = self.timer_worker.lock().unwrap().take() { let _ = worker.join(); }
         if let Some(profiler) = &self.profiler { profiler.finish(); }
+        if let Some(trace) = &self.xlat_trace { trace.finish().map_err(crate::host::map_error)?; }
         if let Some(trace) = &self.memory {
             let k = self.lock();
             trace.finish(k.pool.peak_pool_bytes(), k.pool.live_stats()).map_err(crate::host::map_error)?;
@@ -286,7 +289,7 @@ impl Instance {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
                 1 => panic!("injected Linux-layer panic"),
                 2 => {
-                    let arena = cache::fresh(inst.config.dual, false, None)?;
+                    let arena = cache::fresh(inst.config.dual, false, None, false)?;
                     let state = xl::State::new(inst.config.fault_guard)?;
                     unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), std::ptr::null(), arena.as_ptr()); }
                     let mut detail = 0;

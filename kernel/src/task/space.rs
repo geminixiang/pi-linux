@@ -73,7 +73,7 @@ impl Space {
         if !change.flush_code && !change.flush_tlb { return Ok(()); }
         assert!(self.leases.drained());
         if change.flush_code && Arc::strong_count(&self.arena) > 1 {
-            let next = cache::fresh(dual, profile, self.arena.memory_trace())?;
+            let next = cache::fresh(dual, profile, self.arena.memory_trace(), self.arena.counted())?;
             for state in self.cpus.values() {
                 unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), self.mm.root(), next.as_ptr()); }
             }
@@ -150,7 +150,7 @@ mod tests {
         mm.fault(a, EXEC).unwrap();
         mm.protect_code(a).unwrap();
         let fork_mm = mm.fork().unwrap();
-        let arena = cache::fresh(false, false, None).unwrap();
+        let arena = cache::fresh(false, false, None, false).unwrap();
         let addr = arena.as_ptr();
         let mut spaces = Spaces::default();
         let id = spaces.insert(mm, arena.clone());

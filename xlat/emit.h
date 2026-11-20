@@ -32,7 +32,7 @@ struct XlCache {
     Pos end;
     size_t metadata_bytes;
     unsigned nslots, nlinks, link_cap;
-    bool profile, poll;
+    bool profile, poll, counts;
     _Atomic(BlockTable *) table;
     BlockSlab *blocks;
     Link *links;

@@ -123,6 +123,11 @@ static void indirect(Gen *g, unsigned rn, bool link) {
     poll(g);
     addi(g, A, read_gpr(g, rn, A, false), 0);
     if (link) imm(g, gpr_dest(g, 30, T, false), g->pc + 4);
+    if (g->jit->counts) {
+        ldr(g, T, C, G_IC_PROBES);
+        addi(g, T, T, 1);
+        str(g, T, C, G_IC_PROBES);
+    }
     eor_lsr(g, T, A, A, IC_BITS); // xl_ic_index
     ubfx(g, T, T, 2, IC_BITS);
     addi(g, H, C, 4096);

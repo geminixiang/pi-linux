@@ -170,7 +170,7 @@ impl Instance {
         let fork_mm = if vfork { None } else {
             let space = &mut k.spaces[parent_space];
             let share = !self.regprof;
-            let arena = if share { space.arena.clone() } else { cache::fresh(self.config.dual, self.regprof, self.memory.as_ref())? };
+            let arena = if share { space.arena.clone() } else { cache::fresh(self.config.dual, self.regprof, self.memory.as_ref(), self.xlat_trace.is_some())? };
             let mut mm = space.mm.fork()?;
             // The parent lost W even if the host-thread allocation below fails.
             space.flush(Change { flush_tlb: true, flush_code: false }, self.config.dual, self.regprof)?;
@@ -233,7 +233,7 @@ impl Instance {
         let arena = match saved {
             Some(arena) => arena,
             None if same => space.arena.clone(),
-            None => cache::fresh(self.config.dual, self.regprof, self.memory.as_ref())?,
+            None => cache::fresh(self.config.dual, self.regprof, self.memory.as_ref(), self.xlat_trace.is_some())?,
         };
         if alone { account(&mut k.stats, &mut k.regprof, &k.spaces[prior].arena, self.regprof); }
         if !same { k.caches.save(task, &k.spaces[prior]); }

@@ -306,6 +306,13 @@ impl Mm {
 
 impl Mm {
     #[cfg(feature = "xlat")]
+    pub(crate) fn code_file_location(&self, pc: u64) -> Option<(FileId, u64)> {
+        let (base, vma) = self.vmas.get(pc)?;
+        let backing = vma.file.as_ref()?;
+        Some((backing.file.identity(), backing.offset.checked_add(pc - base)?))
+    }
+
+    #[cfg(feature = "xlat")]
     pub(crate) fn code_write_fault(&self, addr: u64, access: u8) -> bool {
         access == WRITE && self.pt.get(addr) & CODE != 0 && self.check(addr, WRITE).is_ok()
     }

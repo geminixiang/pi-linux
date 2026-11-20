@@ -20,6 +20,7 @@
 #define G_MON_VALUE (G_MON_ADDR + 8)
 #define G_MON_SIZE (G_MON_VALUE + 8)
 #define G_DESIRED (G_MON_SIZE + 8)
+#define G_IC_PROBES (G_DESIRED + 8)
 
 #ifndef __ASSEMBLER__
 #include "include/xlat.h"
@@ -45,7 +46,7 @@ typedef struct {
     _Alignas(16) TlbEntry tlb[1 << TLB_BITS];
     IcEntry ic[1 << IC_BITS];
     void (*leave)(void), (*mmu)(void);
-    uint64_t mon_addr, mon_value, mon_size, desired;
+    uint64_t mon_addr, mon_value, mon_size, desired, ic_probes;
     const uint64_t *root;
     XlCache *cache;
     uint64_t generation, seen_publication;
@@ -75,6 +76,7 @@ OFFSET(Cpu, mon_addr, G_MON_ADDR);
 OFFSET(Cpu, mon_value, G_MON_VALUE);
 OFFSET(Cpu, mon_size, G_MON_SIZE);
 OFFSET(Cpu, desired, G_DESIRED);
+OFFSET(Cpu, ic_probes, G_IC_PROBES);
 OFFSET(Cpu, poll, G_POLL);
 #undef OFFSET
 
