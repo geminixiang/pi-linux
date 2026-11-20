@@ -110,7 +110,11 @@ XlCache *xl_cache_new_mode(size_t max_bytes, int dual, int *error) {
     (void)dual; // compatibility until PL_CACHE_DUAL is removed from callers
     *error = pthread_mutex_init(&cache->translator, NULL);
     if (*error) { free(cache); return NULL; }
-    *error = map_dual(cache, len);
+    cache->metadata_bytes = sizeof(*cache);
+    if (xl_table_init(cache)) {
+        *error = map_dual(cache, len);
+        if (*error) xl_table_drop(cache);
+    } else *error = ENOMEM;
     if (*error) { pthread_mutex_destroy(&cache->translator); free(cache); return NULL; }
     cache->map_bytes = len;
     atomic_init(&cache->publication, 0);
@@ -142,8 +146,8 @@ void xl_cache_set_regprof(XlCache *cache, int enable) {
 }
 static void collect(const XlCache *cache, uint64_t out[32]) {
     if (!cache->profile) return;
-    for (unsigned b = 0; b < BLOCKS; b++) {
-        const Block *block = &cache->blocks[b];
+    unsigned cursor = 0;
+    for (const Block *block; (block = xl_table_next(cache, &cursor));) {
         if (!block->count) continue;
         for (unsigned r = 0; r < 32; r++) out[r] += block->count * block->regs[r];
     }
@@ -156,20 +160,20 @@ void xl_cache_stats(const XlCache *cache, uint64_t out[2]) {
     out[0] = cache->nblocks;
     out[1] = cache->nbytes;
 }
-size_t xl_cache_observe(XlCache *cache, void (*observe)(const void *, const XlCache *, size_t, size_t), const void *ctx) {
+size_t xl_cache_observe(XlCache *cache, void (*observe)(const void *, const XlCache *, size_t, size_t, size_t), const void *ctx) {
     cache->observer = observe;
     cache->observer_ctx = ctx;
-    return sizeof(*cache);
+    return cache->metadata_bytes;
 }
 static void usage(const XlCache *cache) {
-    if (cache->observer) cache->observer(cache->observer_ctx, cache, 4u * cache->end, cache->nslots);
+    if (cache->observer) cache->observer(cache->observer_ctx, cache, 4u * cache->end, cache->nslots, cache->metadata_bytes);
 }
 void xl_cache_flush(XlCache *cache) {
     collect(cache, cache->regs);
     cache->generation++;
     cache->nsaved = 0;
-    cache->end = cache->nslots = cache->nlinks = 0;
-    memset(cache->blocks, 0, sizeof(cache->blocks));
+    cache->end = 0;
+    xl_table_clear(cache);
     usage(cache);
 }
 void xl_cache_free(XlCache *cache) {
@@ -177,6 +181,7 @@ void xl_cache_free(XlCache *cache) {
     munmap(cache->exec, cache->map_bytes);
     pthread_mutex_destroy(&cache->translator);
     free(cache->snapshot);
+    xl_table_drop(cache);
     munmap(cache->code, cache->map_bytes);
     free(cache);
 }
@@ -185,25 +190,34 @@ int xl_cache_snapshot(XlCpu *guest) {
     Cpu *cpu = (Cpu *)guest;
     XlCache *cache = cpu->cache;
     if (cache->profile || !cache->end) return 0;
-    if (!cache->snapshot) {
-        cache->snapshot = malloc(REUSE_PAGES * sizeof(*cache->snapshot));
-        if (!cache->snapshot) return 0;
-    }
     cache->nsaved = 0;
-    for (unsigned i = 0; i < BLOCKS; i++) {
-        const Block *block = &cache->blocks[i];
+    // Guest pages are aligned, so va|1 can represent page zero in the set.
+    uint64_t seen[2 * REUSE_PAGES] = {0};
+    unsigned cursor = 0;
+    for (const Block *block; (block = xl_table_next(cache, &cursor));) {
         if (!block->code_plus1) continue;
-        uint64_t va = (block->key - 1) & GUEST_PAGE_MASK;
-        unsigned j = 0;
-        while (j < cache->nsaved && cache->snapshot[j].va != va) j++;
-        if (j < cache->nsaved) continue;
+        uint64_t va = block->pc & GUEST_PAGE_MASK;
+        size_t i = ((va >> GUEST_PAGE_BITS) * UINT64_C(0x9e3779b97f4a7c15)) >> (63 - REUSE_PAGE_BITS);
+        while (seen[i] && seen[i] != (va | 1)) i = (i + 1) % (2 * REUSE_PAGES);
+        if (seen[i]) continue;
+        if (cache->nsaved == REUSE_PAGES) return 0;
         enum XlExit reason;
         const uint8_t *page = xl_code_page(cpu, va, &reason);
-        if (!page || j == REUSE_PAGES) return 0;
-        cache->snapshot[j].va = va;
-        memcpy(cache->snapshot[j].bytes, page, GUEST_PAGE_SIZE);
-        cache->nsaved++;
+        if (!page) return 0;
+        if (cache->nsaved == cache->snapshot_cap) {
+            unsigned cap = cache->snapshot_cap ? cache->snapshot_cap * 2 : 64;
+            SavedPage *p = realloc(cache->snapshot, cap * sizeof(*p));
+            if (!p) return 0;
+            cache->snapshot = p;
+            cache->metadata_bytes += (cap - cache->snapshot_cap) * sizeof(*p);
+            cache->snapshot_cap = cap;
+        }
+        seen[i] = va | 1;
+        SavedPage *saved = &cache->snapshot[cache->nsaved++];
+        saved->va = va;
+        memcpy(saved->bytes, page, GUEST_PAGE_SIZE);
     }
+    usage(cache);
     return cache->nsaved != 0;
 }
 
@@ -233,41 +247,16 @@ int xl_cache_reuse(XlCpu *guest) {
     return reuse;
 }
 
-static unsigned probe(const XlCache *cache, uint64_t pc) {
-    uint64_t hash = (pc >> 2) * UINT64_C(0x9e3779b97f4a7c15);
-    unsigned i = hash >> (64 - BLOCK_BITS);
-    for (;;) {
-        uint64_t key = atomic_load_explicit(&cache->blocks[i].key, memory_order_relaxed);
-        if (!key || key == pc + 1) return i;
-        i = (i + 1) & (BLOCKS - 1);
-    }
-}
-Pos xl_lookup(const XlCache *cache, uint64_t pc) {
-    const Block *b = &cache->blocks[probe(cache, pc)];
-    // A translator may have inserted a different key into the empty slot
-    // since probe() saw it. In that case retry under the translator lock.
-    // Read position first: its acquire also orders the following key check.
-    Pos pos = atomic_load_explicit(&b->code_plus1, memory_order_acquire);
-    return pos && atomic_load_explicit(&b->key, memory_order_relaxed) == pc + 1 ? pos : 0;
-}
-Block *block_slot(XlCache *cache, uint64_t pc) {
-    Block *b = &cache->blocks[probe(cache, pc)];
-    if (!atomic_load_explicit(&b->key, memory_order_relaxed)) {
-        atomic_store_explicit(&b->key, pc + 1, memory_order_relaxed);
-        cache->nslots++;
-    }
-    return b;
-}
 static enum XlExit translate(Cpu *cpu, Pos *pos) {
     XlCache *cache = cpu->cache;
     uint64_t pc = cpu->guest.pc;
     // Don't insert on a fault or full arena; repeated bad guest PCs could
     // otherwise fill all remaining slots and make probing loop forever.
-    if (cache->map_bytes / 4 - cache->end < MAX_BLOCK_WORDS || cache->nslots >= BLOCKS * 3 / 4 ||
-        cache->nlinks + 2 > LINKS) return XL_CACHE_FULL;
+    if (cache->map_bytes / 4 - cache->end < MAX_BLOCK_WORDS) return XL_CACHE_FULL;
     enum XlExit reason;
     const uint8_t *code = xl_code_page(cpu, pc, &reason);
     if (!code) return reason;
+    if (!xl_table_reserve(cache)) { cpu->error = ENOMEM; return XL_HOST_ERROR; }
     Block *block = block_slot(cache, pc);
     Pos start = cache->end;
     Gen g = {.jit = cache, .block = block, .pc = pc, .start = start};

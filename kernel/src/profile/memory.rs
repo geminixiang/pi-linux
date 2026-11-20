@@ -26,7 +26,7 @@ impl MemoryTrace {
 }
 
 // CacheOwner keeps the Arc (and hence this pointer) alive through xl_cache_free.
-pub(crate) extern "C" fn arena(ctx: *const c_void, cache: *const Cache, bytes: usize, slots: usize) {
+pub(crate) extern "C" fn arena(ctx: *const c_void, cache: *const Cache, bytes: usize, slots: usize, metadata: usize) {
     let trace = unsafe { &*ctx.cast::<MemoryTrace>() };
-    trace.record(format_args!("use\t{cache:p}\t{bytes}\t{slots}"));
+    trace.record(format_args!("use\t{cache:p}\t{bytes}\t{slots}\t{metadata}"));
 }

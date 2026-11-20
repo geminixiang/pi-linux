@@ -104,7 +104,14 @@ static void pause_test(void) {
     assert(!(seen & 1) && seen == atomic_load(&cache->publication));
     Pos source = xl_lookup(cache, SOURCE);
     assert(source && !xl_lookup(cache, TARGET));
-    const Block *target = block_slot(cache, TARGET); // no workers yet
+    const Block *target = block_slot(cache, TARGET); // already reserved by SOURCE
+    // Fill the table to the threshold without making megabytes of synthetic
+    // code. The target miss below must grow it while SOURCE remains runnable.
+    for (uint64_t pc = 0; cache->nslots < ((1u << INITIAL_BLOCK_BITS) * 3 / 4) - 2; pc += 4) {
+        assert(xl_table_reserve(cache));
+        block_slot(cache, pc);
+    }
+    BlockTable *before_growth = atomic_load(&cache->table);
     unsigned link = target->pending;
     assert(link && !cache->links[link - 1].next);
     Pos site = cache->links[link - 1].site, old_end = cache->end;
@@ -118,9 +125,11 @@ static void pause_test(void) {
     pthread_t writer, waiter;
     assert(!pthread_create(&writer, NULL, translate_target, a));
     assert(!pthread_mutex_lock(&gate));
-    for (int p = XL_FIRST_WORD; p <= XL_PATCHED; p++) {
+    for (int p = XL_TABLE_PREPARED; p <= XL_PATCHED; p++) {
         while (stage < p) assert(!pthread_cond_wait(&changed, &gate));
         assert(stage == p && pthread_mutex_trylock(&cache->translator) == EBUSY);
+        assert((atomic_load(&cache->table) == before_growth) == (p == XL_TABLE_PREPARED));
+        assert(xl_lookup(cache, SOURCE) == source);
         if (p == XL_FIRST_WORD) {
             assert(!pthread_create(&waiter, NULL, translate_target, b));
             while (misses != 2) assert(!pthread_cond_wait(&changed, &gate));
@@ -153,11 +162,11 @@ static void pause_test(void) {
     assert(!pthread_join(writer, NULL) && !pthread_join(waiter, NULL));
     hook_cache = NULL;
     assert(cache->nblocks == 3 && atomic_load(&completed) == 2);
-    for (int p = XL_FIRST_WORD; p < XL_PATCHED; p++) {
+    for (int p = XL_TABLE_PREPARED; p < XL_PATCHED; p++) {
         *runner = stubs[p];
         assert_target(runner, xl_run(runner));
     }
-    puts("xlat publication: six pauses, odd epoch not cached, old stub valid, one B patched");
+    puts("xlat publication: growth, seven pauses, odd epoch not cached, old stub valid, one B patched");
     free(old);
     xl_cpu_free(a);
     xl_cpu_free(b);

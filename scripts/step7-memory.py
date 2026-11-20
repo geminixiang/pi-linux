@@ -14,6 +14,7 @@ def summarize(path, page):
     images = {}
     hits = misses = 0
     snapshot_rejections = []
+    reuse_faults = []
     pool = None
     with path.open() as stream:
         for line in stream:
@@ -24,8 +25,10 @@ def summarize(path, page):
                 assert arena not in arenas
                 arenas[arena] = (int(reserve), int(metadata), 0, 0, 0)
             elif op == 'use':
-                arena, size, slots = args
+                arena, size, slots, *change = args
                 reserve, metadata, _, _, touched = arenas[arena]
+                if change:
+                    metadata, = map(int, change)
                 size, slots = int(size), int(slots)
                 arenas[arena] = (reserve, metadata, size, slots, max(size, touched))
             elif op == 'free':
@@ -55,6 +58,10 @@ def summarize(path, page):
                 assert arena in arenas and ok in ('0', '1')
                 if ok == '0':
                     snapshot_rejections.append(int(saved_pages))
+            elif op == 'reuse_faults':
+                arena, pages, address, errno = args
+                assert arena in arenas
+                reuse_faults.append({'pages': int(pages), 'first_address': address, 'errno': int(errno)})
             elif op == 'reuse':
                 arena, hit = args
                 assert arena in arenas and hit in ('0', '1')
@@ -82,6 +89,7 @@ def summarize(path, page):
         'guest_pool_peak_bytes': pool,
         'image_cache_hits': hits,
         'image_cache_validation_misses': misses,
+        'image_cache_validation_faults': reuse_faults,
         'image_cache_rejected_snapshot_page_counts': snapshot_rejections,
         'process_peaks': {
             pid: {'arena_bytes_used': size, 'slots_used': slots, 'images': images.get(pid, [])}

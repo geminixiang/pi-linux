@@ -59,7 +59,7 @@ unsafe extern "C" {
     pub fn xl_cache_saved_pages(cache: *const Cache, out: *mut u64, cap: usize) -> usize;
     pub fn xl_cache_reuse(cpu: *mut Cpu) -> c_int;
     pub fn xl_cache_stats(cache: *const Cache, out: *mut u64);
-    fn xl_cache_observe(cache: *mut Cache, cb: extern "C" fn(*const c_void, *const Cache, usize, usize), ctx: *const c_void) -> usize;
+    fn xl_cache_observe(cache: *mut Cache, cb: extern "C" fn(*const c_void, *const Cache, usize, usize, usize), ctx: *const c_void) -> usize;
     pub fn xl_regprof(cache: *const Cache, out: *mut u64);
     pub fn xl_classify(word: u32) -> c_int;
     pub fn xl_guest_hwcap() -> u64;

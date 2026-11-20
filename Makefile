@@ -105,7 +105,7 @@ build/decode-check: tests/decode.c xlat/decode.c xlat/decode.h xlat/fp-leaves.in
 check-local: build/probe-mac $(EDGES)
 	bash tests/check.sh ./build/probe-mac
 
-XLAT_SRC := cache decode emit mem mmu entry guard caps
+XLAT_SRC := cache table decode emit mem mmu entry guard caps
 XLAT_DEPS := $(wildcard xlat/*.h xlat/include/*.h xlat/*.inc)
 XLAT_FLAGS := -O2 -std=c11 $(WARN) -Ixlat/include
 MAC_CC := $(CC) -arch arm64 -D_DARWIN_C_SOURCE
@@ -127,7 +127,7 @@ build/t1-mac: tests/t1.c tests/t1-native.S tests/t1-cases.inc build/mac/libxlat.
 	$(MAC_CC) $(XLAT_FLAGS) $(filter-out %.inc,$^) -o $@
 build/t1-android: tests/t1.c tests/t1-native.S tests/t1-cases.inc build/android/libxlat.a
 	$(ANDROID_CC) $(XLAT_FLAGS) $(filter-out %.inc,$^) -o $@
-build/xlat-shared-mac: tests/xlat-shared.c xlat/cache.c xlat/emit.c build/mac/libxlat.a
+build/xlat-shared-mac: tests/xlat-shared.c xlat/cache.c xlat/table.c xlat/emit.c build/mac/libxlat.a
 	$(MAC_CC) $(XLAT_FLAGS) -DXL_TEST_HOOKS $^ -o $@
 
 RUST_FILES := $(shell find kernel/src cli -name '*.rs') kernel/build.rs kernel/Cargo.toml kernel/Cargo.lock

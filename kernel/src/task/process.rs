@@ -498,7 +498,7 @@ impl Instance {
             }
             xl::HOST_ERROR => {
                 let errno = unsafe { xl::xl_cpu_error(task.state.cpu.as_ptr()) };
-                self.fail_locked(k, format!("executable memory transition failed: host errno {errno}"));
+                self.fail_locked(k, format!("translator failed: host errno {errno}"));
                 return;
             }
             _ => { let _ = writeln!(k.log, "translator error {event} pc={:#x}", regs.pc); Event::simple(signal::SIGKILL) }

@@ -48,9 +48,19 @@ impl space::Space {
         let len = unsafe { xl::xl_cache_saved_pages(cache, std::ptr::null_mut(), 0) };
         let mut pages = vec![0; len];
         unsafe { xl::xl_cache_saved_pages(cache, pages.as_mut_ptr(), pages.len()); }
-        for va in pages { let _ = self.mm.fault(va, crate::mm::EXEC); }
+        let mut faulted = 0;
+        let mut first = None;
+        for va in pages {
+            if let Err(errno) = self.mm.fault(va, crate::mm::EXEC) {
+                faulted += 1;
+                first.get_or_insert((va, errno));
+            }
+        }
         let hit = unsafe { xl::xl_cache_reuse(task.state.cpu.as_ptr()) };
-        if let Some(trace) = self.arena.memory_trace() { trace.record(format_args!("reuse\t{cache:p}\t{hit}")); }
+        if let Some(trace) = self.arena.memory_trace() {
+            if let Some((va, errno)) = first { trace.record(format_args!("reuse_faults\t{cache:p}\t{faulted}\t{va:#x}\t{errno}")); }
+            trace.record(format_args!("reuse\t{cache:p}\t{hit}"));
+        }
     }
 }
 

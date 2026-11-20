@@ -5,35 +5,37 @@
 #include <pthread.h>
 
 enum { A = 12, T = 13, H = 14, S = 15, C = 10, SP = 11, Z = 31 };
-enum { MAX_INSNS = 64, BLOCK_BITS = 15, BLOCKS = 1 << BLOCK_BITS,
-       LINKS = 2 * BLOCKS, MAX_BLOCK_WORDS = 4096 };
+enum { MAX_INSNS = 64, INITIAL_BLOCK_BITS = 15, MAX_BLOCK_WORDS = 4096 };
 typedef uint32_t Pos;
 typedef struct {
-    // Encode the key as pc+1 so a slot can represent guest PC zero.
-    _Atomic uint64_t key;
+    uint64_t pc;
     _Atomic Pos code_plus1;
     uint64_t count;
     unsigned pending;
     uint16_t regs[32];
 } Block;
 typedef struct { Pos site; unsigned next; } Link;
-enum { REUSE_PAGES = 64 };
+typedef struct BlockTable BlockTable;
+typedef struct BlockSlab BlockSlab;
+enum { REUSE_PAGE_BITS = 10, REUSE_PAGES = 1 << REUSE_PAGE_BITS };
 typedef struct { uint64_t va; uint8_t bytes[GUEST_PAGE_SIZE]; } SavedPage;
 struct XlCache {
     SavedPage *snapshot;
-    void (*observer)(const void *, const XlCache *, size_t, size_t);
+    void (*observer)(const void *, const XlCache *, size_t, size_t, size_t);
     const void *observer_ctx;
-    unsigned nsaved;
+    unsigned nsaved, snapshot_cap;
     uint32_t *code, *exec;
     pthread_mutex_t translator;
     size_t map_bytes;
     uint64_t generation, nblocks, nbytes, regs[32];
     _Atomic uint64_t publication;
     Pos end;
-    unsigned nslots, nlinks;
+    size_t metadata_bytes;
+    unsigned nslots, nlinks, link_cap;
     bool profile, poll;
-    Block blocks[BLOCKS];
-    Link links[LINKS];
+    _Atomic(BlockTable *) table;
+    BlockSlab *blocks;
+    Link *links;
 };
 typedef struct {
     uint32_t host_op;
@@ -81,12 +83,17 @@ void memory_insn(Gen *);
 void atomic_insn(Gen *, enum XlClass);
 void lse_insn(Gen *);
 bool instruction(Gen *, Decode);
-Block *block_slot(XlCache *, uint64_t pc); // translator lock held
+bool xl_table_init(XlCache *);
+void xl_table_clear(XlCache *); // no runners
+void xl_table_drop(XlCache *); // no runners
+bool xl_table_reserve(XlCache *); // translator lock held; reserves one block and two targets
+Block *xl_table_next(const XlCache *, unsigned *cursor); // no writers
+Block *block_slot(XlCache *, uint64_t pc); // translator lock held, after reserve
 Pos xl_lookup(const XlCache *, uint64_t pc); // returns code_plus1, or zero
 void xl_sync_code(XlCache *, Pos first, Pos end);
 void xl_patch_branch(XlCache *, Pos site, Pos target);
 
-enum XlTestPoint { XL_FIRST_WORD, XL_LAST_WORD, XL_SYNCED, XL_PUBLISHED, XL_EPOCH_COMMITTED, XL_PATCHED, XL_LOCK_MISS };
+enum XlTestPoint { XL_TABLE_PREPARED, XL_FIRST_WORD, XL_LAST_WORD, XL_SYNCED, XL_PUBLISHED, XL_EPOCH_COMMITTED, XL_PATCHED, XL_LOCK_MISS };
 #ifdef XL_TEST_HOOKS
 void xl_test_hook(XlCache *, enum XlTestPoint);
 #else
