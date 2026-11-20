@@ -152,6 +152,8 @@ V(SIMD, 0x4f01b45f, D, 0), V(SIMD, 0x0f0717e0, D, 0), // ORR immediate .8h/.2s
 V(SIMD, 0x6e7de7dd, D|N|M, 0), V(SIMD, 0x2e20e420, D|N|M, 0), // FCMGE
 V(SIMD, 0x2ea13bfe, D|N, 0), V(SIMD, 0x6e613bfe, D|N, 0), // SHLL/SHLL2
 V(SIMD, 0x7ee23423, D|N|M, 0), // scalar CMHI d
+V(SIMD, 0x6f07f61f, D, 0), // FMOV immediate .2d
+V(SIMD, 0x6ea06880, D|N, 0), V(SIMD, 0x2e206880, D|N, 0), // UADALP
 V(HINT, 0xd8002000, 0, 0), V(HINT, 0xf8b168e0, 0, 0), // PRFM literal and register
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
