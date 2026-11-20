@@ -174,6 +174,15 @@ impl PageTable {
         Some(slot(l2, va >> 12))
     }
 
+    pub(super) fn private_writable(&self, addrs: impl Iterator<Item = u64>) -> bool {
+        let pool = self.pool.lock().unwrap();
+        let mask = u64::from(WRITE) | CODE | SHARED;
+        addrs.into_iter().all(|addr| {
+            let pte = self.get(addr);
+            pte & mask == u64::from(WRITE) && !pool.shared(pte)
+        })
+    }
+
     pub(super) fn ensure(&mut self, va: u64, perms: u8) -> Result<u64, i32> {
         let old = self.get(va);
         if old != 0 { return Ok(old); }

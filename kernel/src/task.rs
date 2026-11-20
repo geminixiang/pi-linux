@@ -249,12 +249,15 @@ impl Instance {
                     }
                     k.take_process_signals(tgid, pid);
                 }
+                let retryable = process::retryable_copy_out(nr);
+                let mut stopped_for_copy = false;
                 let mut interrupted_poll = false;
                 loop {
                     let revoked;
                     k = self.await_resume(k, space_id);
                     if let Some(status) = k.exit_status(tgid, pid) { break 'run status; }
-                    (k, revoked) = if process::may_change_mm(&k.spaces[space_id].mm, nr, args) {
+                    let direct = retryable && !stopped_for_copy && k.spaces[space_id].cpus.len() > 1;
+                    (k, revoked) = if !direct && (retryable || process::may_change_mm(&k.spaces[space_id].mm, nr, args)) {
                         self.revoke(k, space_id, pid, profile::stops::Cause::Syscall(nr))
                     } else { (k, None) };
                     if let Some(status) = k.exit_status(tgid, pid) {
@@ -263,8 +266,17 @@ impl Instance {
                     }
                     let outcome = {
                         let _phase = profile::scope(profile::SYSCALL + nr.min(512) as usize);
-                        self.syscall(&mut k, pid, &mut task, nr, args)
+                        if direct { k.spaces[space_id].mm.set_try_copy_out(true); }
+                        let outcome = self.syscall(&mut k, pid, &mut task, nr, args);
+                        if direct { k.spaces[space_id].mm.set_try_copy_out(false); }
+                        outcome
                     };
+                    if matches!(outcome, Call::Io(Outcome::Return(v, _)) if v == -i64::from(crate::mm::RETRY_COPY_OUT)) {
+                        assert!(direct && revoked.is_none());
+                        stopped_for_copy = true;
+                        continue;
+                    }
+                    stopped_for_copy = false;
                     if let Call::Io(Outcome::Return(_, change)) = outcome {
                         if k.spaces[space_id].flush(change, self.config.dual, self.regprof).is_err() {
                             self.fail_locked(&mut k, "failed to invalidate code after syscall".into());

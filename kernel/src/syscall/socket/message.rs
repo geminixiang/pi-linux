@@ -64,7 +64,16 @@ fn receive(s: Receiver<'_>, iov: &[(u64, u64)], flags: u32, want_name: bool) -> 
 }
 
 pub(in crate::syscall) fn read_socket(s: Receiver<'_>, mm: &mut Mm, iov: &[(u64, u64)]) -> IoResult {
-    if iov_len(iov) == 0 { return Ok((0, Change::default())); }
+    let mut cap = iov_len(iov).min(SOCKET_CAP) as usize;
+    if cap == 0 { return Ok((0, Change::default())); }
+    // recv consumes data, so check the bounded span before calling it. Other
+    // read sources either defer consumption or retain bytes across a retry.
+    for &(addr, len) in iov {
+        let n = cap.min(len as usize);
+        mm.check_copy_out(addr, n)?;
+        cap -= n;
+        if cap == 0 { break; }
+    }
     let r = receive(s, iov, 0, false)?;
     Ok((r.reported, io::copy_outputs(mm, scatter(iov, &r.data))?))
 }

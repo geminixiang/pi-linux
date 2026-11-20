@@ -28,6 +28,8 @@ pub(crate) const WRITE: u8 = 2;
 pub(crate) const EXEC: u8 = 4;
 const CODE: u64 = 8;
 const PERMS: u8 = READ | WRITE | EXEC;
+// Internal retry, outside Linux's errno range; never returned to a guest.
+pub(crate) const RETRY_COPY_OUT: i32 = 4096;
 const MMAP_TOP: u64 = 0x6f_ffff_f000;
 const STACK_END: u64 = 0x7f_ffff_0000;
 const STACK_LIMIT: u64 = 8 << 20;
@@ -54,6 +56,7 @@ pub(crate) struct Mm {
     pt: PageTable,
     vmas: Vmas,
     code_shared: bool,
+    try_copy_out: bool,
     brk_start: u64,
     brk: u64,
 }
@@ -68,20 +71,20 @@ fn range(addr: u64, len: u64) -> Result<u64, i32> {
 
 impl Mm {
     pub(crate) fn new(ram_bytes: usize) -> Result<Self, i32> {
-        Ok(Self { pt: PageTable::new(ram_bytes)?, vmas: Vmas::default(), code_shared: false, brk_start: 0, brk: 0 })
+        Ok(Self { pt: PageTable::new(ram_bytes)?, vmas: Vmas::default(), code_shared: false, try_copy_out: false, brk_start: 0, brk: 0 })
     }
 
     /// Called with no run lease. Success revokes writable entries in the
     /// parent, so its TLB must be flushed before the next `xl_run`.
     #[allow(dead_code)] // Used by the step 2b process loop.
     pub(crate) fn fork(&mut self) -> Result<Self, i32> {
-        Ok(Self { pt: self.pt.fork()?, vmas: self.vmas.clone(), code_shared: false, brk_start: self.brk_start, brk: self.brk })
+        Ok(Self { pt: self.pt.fork()?, vmas: self.vmas.clone(), code_shared: false, try_copy_out: false, brk_start: self.brk_start, brk: self.brk })
     }
 
     /// Build an exec image in the same pool without touching this mm.
     #[allow(dead_code)] // Used by the step 2b loader.
     pub(crate) fn empty_peer(&self) -> Result<Self, i32> {
-        Ok(Self { pt: self.pt.empty_peer()?, vmas: Vmas::default(), code_shared: false, brk_start: 0, brk: 0 })
+        Ok(Self { pt: self.pt.empty_peer()?, vmas: Vmas::default(), code_shared: false, try_copy_out: false, brk_start: 0, brk: 0 })
     }
 
     pub(crate) fn share_code(&mut self, active: bool) { self.code_shared = active; }
@@ -374,8 +377,33 @@ impl Mm {
         });
     }
 
+    #[cfg(feature = "xlat")]
+    pub(crate) fn set_try_copy_out(&mut self, active: bool) { self.try_copy_out = active; }
+
+    // Decide under the kernel lock, before any output bytes are written or an
+    // irrevocable syscall result is consumed. Any uncertainty uses the old
+    // stopped path, which still checks permissions and returns normal errnos.
+    pub(crate) fn check_copy_out(&self, addr: u64, len: usize) -> Result<(), i32> {
+        if !self.try_copy_out || len == 0 { return Ok(()); }
+        let spans = Self::segments(addr, len).map_err(|_| RETRY_COPY_OUT)?;
+        if !self.pt.private_writable(spans.map(|(a, _, _)| a)) { return Err(RETRY_COPY_OUT); }
+        if self.code_shared && self.vmas.executable(page_down(addr), addr + len as u64) {
+            return Err(RETRY_COPY_OUT);
+        }
+        Ok(())
+    }
+
     pub(crate) fn copy_out(&mut self, addr: u64, bytes: &[u8]) -> Result<Change, i32> {
         if bytes.is_empty() { return Ok(Change::default()); }
+        if self.try_copy_out {
+            self.check_copy_out(addr, bytes.len())?;
+            for (a, offset, n) in Self::segments(addr, bytes.len())? {
+                // Only generated code may access the same raw bytes in parallel.
+                // In particular it cannot mark CODE while this PTE has W.
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), self.host_addr(a), n); }
+            }
+            return Ok(Change::default());
+        }
         self.prepare(addr, bytes.len(), WRITE)?;
         // Reserve every COW copy before changing any page or guest bytes.
         self.pt.make_private(page_down(addr), page_up(addr + bytes.len() as u64).unwrap())?;
