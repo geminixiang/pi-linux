@@ -31,7 +31,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 
 .PHONY: check check-local
 check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code
-	CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib
+	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
 	./build/t1-mac
 	./build/xlat-shared-mac

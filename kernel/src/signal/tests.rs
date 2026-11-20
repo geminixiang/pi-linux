@@ -56,7 +56,7 @@ fn exec_resets_caught_dispositions_and_keeps_ignores_and_mask() {
 fn aarch64_frame_round_trip_restores_guest_edits_and_syscall_restart_pc() {
     use crate::xl;
     let (mut s, mut mm, a) = fixture();
-    let state = xl::State::new().unwrap();
+    let state = xl::State::new(false).unwrap();
     // This state is not runnable and owned exclusively here.
     let cpu = unsafe { &mut *state.cpu.as_ptr() };
     cpu.sp = a + 4 * PAGE;

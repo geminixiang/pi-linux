@@ -52,15 +52,15 @@ impl IndexMut<SpaceId> for Spaces {
 }
 
 impl Space {
-    pub fn attach(&mut self, tid: u32, task: &Task, regs: xl::Cpu) {
-        let cpu = task.state.cpu.as_ptr();
+    pub fn attach(&mut self, tid: u32, state: &Arc<xl::State>, regs: xl::Cpu) {
+        let cpu = state.cpu.as_ptr();
         let (base, len) = self.mm.pool_bounds();
         unsafe {
             *cpu = regs;
             xl::xl_cpu_set_pool(cpu, base.cast(), len);
             xl::xl_cpu_bind(cpu, self.mm.root(), self.arena.as_ptr());
         }
-        assert!(self.cpus.insert(tid, task.state.clone()).is_none());
+        assert!(self.cpus.insert(tid, state.clone()).is_none());
     }
 
     pub fn flush(&mut self, change: Change, dual: bool, profile: bool) -> Result<(), i32> {
@@ -110,5 +110,51 @@ impl Instance {
             k.revocation_elapsed += start.elapsed();
             self.wake.notify_all();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mm::{EXEC, FLOOR, MAP_ANON, MAP_PRIVATE, PAGE, READ};
+
+    #[test]
+    fn a_running_fork_sibling_keeps_its_arena_when_a_threaded_mm_detaches() {
+        let mut mm = Mm::new((64 * PAGE) as usize).unwrap();
+        let (a, _) = mm.mmap(FLOOR, PAGE, READ | EXEC, MAP_PRIVATE | MAP_ANON).unwrap();
+        mm.fault(a, EXEC).unwrap();
+        mm.protect_code(a).unwrap();
+        let fork_mm = mm.fork().unwrap();
+        let arena = cache::fresh(false, false).unwrap();
+        let addr = arena.as_ptr();
+        let mut spaces = Spaces::default();
+        let id = spaces.insert(mm, arena.clone());
+        let sibling = spaces.insert(fork_mm, arena);
+        for (space, tid) in [(id, 1), (id, 2), (id, 3), (sibling, 4), (id, 5)] {
+            let state = Arc::new(xl::State::new(false).unwrap());
+            spaces[space].attach(tid, &state, xl::Cpu { x: [u64::from(tid); 31], ..xl::Cpu::default() });
+        }
+        // vfork attaches to the same mm without interrupting another runner.
+        assert!(spaces[id].leases.take(2));
+        assert!(spaces[id].leases.take(5));
+        assert!(spaces[sibling].leases.take(4));
+        // 3 is parked, 1 requests the unmap. 5 exits instead of reentering.
+        assert_eq!(spaces[id].leases.stop(1).collect::<Vec<_>>(), [2, 5]);
+        assert!(!spaces[id].leases.take(3));
+        assert!(!spaces[id].leases.leave(2));
+        assert!(spaces[id].leases.leave(5));
+        spaces.remove_task(id, 5);
+        let space = &mut spaces[id];
+        let change = space.mm.munmap(a, PAGE).unwrap();
+        assert!(change.flush_tlb && change.flush_code);
+        space.flush(change, false, false).unwrap();
+        assert_ne!(space.arena.as_ptr(), addr);
+        for (&tid, state) in &space.cpus {
+            assert_eq!(unsafe { (*state.cpu.as_ptr()).x[0] }, u64::from(tid));
+        }
+        space.leases.resume(1);
+        assert!(space.leases.take(3));
+        assert_eq!(spaces[sibling].arena.as_ptr(), addr);
+        assert!(!spaces[sibling].leases.drained());
     }
 }

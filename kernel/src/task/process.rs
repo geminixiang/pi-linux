@@ -107,7 +107,7 @@ impl Instance {
         let mut image = task.image.clone();
         image.mm = fork_mm.map_or(parent_space, |(mm, arena)| k.spaces.insert(mm, arena));
         let child_task = Task { image, syscalls, state };
-        k.spaces[child_task.image.mm].attach(child, &child_task, regs);
+        k.spaces[child_task.image.mm].attach(child, &child_task.state, regs);
         let parent = &k.procs[&pid];
         let mut p = Process::new(pid, group, session, child_task, parent.comm.clone(), parent.signals.fork(), None);
         p.vfork_parent = vfork.then_some(pid);
@@ -158,7 +158,7 @@ impl Instance {
         proc.signals.exec();
         k.update_proc(pid);
         let space = &mut k.spaces[task.image.mm];
-        space.attach(pid, task, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        space.attach(pid, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
         if reuse { space.reuse(task); }
         k.spaces.remove_task(prior, pid);
         k.procs.get_mut(&pid).unwrap().vfork_parent = None;

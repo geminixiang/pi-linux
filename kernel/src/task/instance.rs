@@ -72,7 +72,7 @@ impl Instance {
         let image = image.map_mm(|mm| k.spaces.insert(mm, arena));
         let task = Task { image, syscalls, state };
         let space = &mut k.spaces[task.image.mm];
-        space.attach(id, &task, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        space.attach(id, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
         if reuse { space.reuse(&task); }
         let done = Arc::new(Completion {
             status: AtomicI32::new(RUNNING),
