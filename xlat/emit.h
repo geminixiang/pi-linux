@@ -37,7 +37,8 @@ typedef struct {
     uint32_t host_op;
     unsigned bytes, perm, rt, rt2, rn;
     int wb;
-    bool pair, vec;
+    unsigned wb_reg;
+    bool pair, vec, structure, post_reg;
 } Mem;
 typedef struct {
     Mem m;

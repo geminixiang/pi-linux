@@ -16,7 +16,7 @@ typedef struct XlCache XlCache;
 enum XlClass {
     XL_CLASS_UNKNOWN, XL_INTEGER, XL_FP, XL_SIMD, XL_MEM, XL_VECMEM,
     XL_PC_REL, XL_BRANCH, XL_EXCLUSIVE, XL_ORDERED, XL_SYSTEM, XL_BARRIER,
-    XL_HINT, XL_SVC, XL_BREAK, XL_ILLEGAL
+    XL_HINT, XL_SVC, XL_BREAK, XL_ILLEGAL, XL_STRUCT
 };
 int xl_classify(uint32_t word);
 

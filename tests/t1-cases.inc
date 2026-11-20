@@ -52,9 +52,25 @@ T(VECMEM, 0x3cc10d81, D, 0, 16, 16, 0),// ldr q, [x12,#16]!
 T(VECMEM, 0x3c8107e1, D, 0, 16, 0, 0), // str q, [sp],#16
 T(VECMEM, 0xad7f0981, D|A, 0, 32, -32, 0),// ldp q,q,[x12,#-32]
 T(VECMEM, 0xad810be1, D|A, 0, 32, 32, 0), // stp q,q,[sp,#32]!
-T(VECMEM, 0x4cdf7181, D, 0, 16, 0, 0), // ld1 {v.16b},[x12],#16
-T(VECMEM, 0x4c9fa981, D, 0, 32, 0, 0), // st1 {v.4s,v.4s},[x12],#32
-T(VECMEM, 0x0c40a181, D, 0, 16, 0, 0), // ld1 {v.8b,v.8b},[x12]
+T(STRUCT, 0x4cdf7181, D, 0, 16, 0, 0), // ld1 {v.16b},[x12],#16
+T(STRUCT, 0x4c9fa981, D, 0, 32, 0, 0), // st1 {v.4s,v.4s},[x12],#32
+T(STRUCT, 0x0c40a181, D, 0, 16, 0, 0), // ld1 {v.8b,v.8b},[x12]
+T(STRUCT, 0x4ccd8580, D, 0, 32, 0, -17), // ld2, spilled register writeback
+T(STRUCT, 0x4c9f8d9f, 0, 0, 32, 0, 0),  // st2, vector list wraps v31 to v0
+T(STRUCT, 0x0c404980, D, 0, 24, 0, 0),   // ld3
+T(STRUCT, 0x4c8d4180, D, 0, 48, 0, 23),  // st3
+T(STRUCT, 0x4cdf0980, D, 0, 64, 0, 0),   // ld4
+T(STRUCT, 0x4c9f0180, D, 0, 64, 0, 0),   // st4
+T(STRUCT, 0x0cdf6180, D, 0, 24, 0, 0),   // ld1, three-register list
+T(STRUCT, 0x4c002580, D, 0, 64, 0, 0),   // st1, four-register list
+T(STRUCT, 0x4d400d80, D, 0, 1, 0, 0),    // ld1 lane
+T(STRUCT, 0x4dad4980, D, 0, 4, 0, 5),    // st2 lane
+T(STRUCT, 0x4ddfb180, D, 0, 12, 0, 0),   // ld3 lane
+T(STRUCT, 0x4dbfa7e0, D, 0, 32, 0, 0),   // st4 lane with SP
+T(STRUCT, 0x4ddfcd80, D, 0, 8, 0, 0),    // ld1r
+T(STRUCT, 0x0dedc180, D, 0, 2, 0, 3),    // ld2r
+T(STRUCT, 0x0d40e580, D, 0, 6, 0, 0),    // ld3r
+T(STRUCT, 0x4dffe980, D, 0, 16, 0, 0),   // ld4r
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
 T(ORDERED, 0x08dffd81, D, D, 1, 0, 0), // ldarb w,[x12]

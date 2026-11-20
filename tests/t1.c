@@ -249,7 +249,7 @@ int main(void) {
     for (unsigned p = 0; p < 3; p++) map(pool,5+p,(uintptr_t)data+p*PAGE,XL_READ|XL_WRITE);
     xl_cpu_set_pool(guest,pool,POOL);
     xl_cpu_bind(guest,(const uint64_t *)pool,cache);
-    unsigned counts[XL_ILLEGAL+1] = {0};
+    unsigned counts[XL_STRUCT+1] = {0};
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) for (unsigned j = 0; j < 8; j++) {
         const struct Case *t = &cases[i];
         uint32_t word = variant(t);
@@ -292,7 +292,7 @@ int main(void) {
         counts[t->cls]++;
     }
     static const char *const names[] = {NULL,"integer","FP","SIMD","memory","vector memory","PC-relative",
-        NULL,NULL,"ordered","system register","barrier","hint"};
+        NULL,NULL,"ordered","system register","barrier","hint", NULL,NULL,NULL,"structure"};
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (names[i])
         printf("T1 %-15s %u native comparisons\n",names[i],counts[i]);
     events(guest,cache,code,pc,data);

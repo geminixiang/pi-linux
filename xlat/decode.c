@@ -3,7 +3,7 @@
 // These checks reject the unallocated subencodings of otherwise shared masks.
 enum Check { ANY, LOGIMM, WIDE, BITFIELD, EXTRACT, EXTEND, SHIFT, LOGSHIFT,
              ONE, FP_TYPE, FP_ONE, FP_ZERO, FIXED, SIMD_COPY, SIMD_IMM, SIMD_DUP_SCALAR,
-             BARRIER, EXCL, MEMFORM };
+             BARRIER, EXCL, MEMFORM, STRUCT };
 typedef struct { uint32_t mask, value; uint8_t cls, fields, check; } Leaf;
 #define I(mask, val, regs, check) {mask, val, XL_INTEGER, regs, check}
 #define F(mask, val, regs, check) {mask, val, XL_FP, regs, check}
@@ -43,10 +43,8 @@ static const Leaf leaves[] = {
     #include "fp-leaves.inc"
 
     R(0xffc00000,0xf9800000,XL_HINT), // PRFM (unsigned immediate): no guest memory access
-    R(0xbfbff000,0x0c9f7000,XL_VECMEM), // one-register LD1/ST1, post-index immediate
-    R(0xbfbff000,0x0c007000,XL_VECMEM), // one-register LD1/ST1, no writeback
-    R(0xbfbff000,0x0c9fa000,XL_VECMEM), // two-register LD1/ST1, post-index immediate
-    R(0xbfbff000,0x0c00a000,XL_VECMEM), // two-register LD1/ST1, no writeback
+    {0xbf200000,0x0c000000,XL_STRUCT,0,STRUCT}, // AdvSIMD multiple structures
+    {0xbf000000,0x0d000000,XL_STRUCT,0,STRUCT}, // lane and replicate
     {0x3a000000,0x28000000,XL_MEM,0,MEMFORM}, // integer or SIMD pairs
     {0x3b000000,0x18000000,XL_MEM,0,MEMFORM}, // literals
     {0x3a000000,0x38000000,XL_MEM,0,MEMFORM}, // scalar load/store
@@ -104,6 +102,39 @@ static int memory(uint32_t w) {
     return v || !(mode & 1) || rn == 31 || rn != rt;
 }
 
+unsigned xl_struct_bytes(uint32_t w) {
+    unsigned q = bits(w,30,1), size = bits(w,10,2), post = bits(w,23,1);
+    if (!post && bits(w,16,5)) return 0;
+    if (!bits(w,24,1)) {
+        unsigned opcode = bits(w,12,4);
+        switch (opcode) {
+        case 0: case 4: case 8:
+            if (!q && size == 3) return 0;
+            /* fall through */
+        case 2: case 6: case 7: case 10: {
+            static const unsigned nregs[] = {4,0,4,0,3,0,3,1,2,0,2};
+            return nregs[opcode] * (q ? 16 : 8);
+        }
+        default: return 0;
+        }
+    }
+    unsigned scale = bits(w,14,2), s = bits(w,12,1);
+    unsigned count = (bits(w,13,1) << 1 | bits(w,21,1)) + 1;
+    switch (scale) {
+    case 0: break;
+    case 1: if (size & 1) return 0; break;
+    case 2:
+        if ((size & 2) || (size == 1 && s)) return 0;
+        scale += size;
+        break;
+    case 3:
+        if (!bits(w,22,1) || s) return 0; // only load-replicate
+        scale = size;
+        break;
+    }
+    return count << scale;
+}
+
 static int valid(const Leaf *l, uint32_t w) {
     unsigned sf = w >> 31, opc = bits(w,29,2), n = bits(w,22,1);
     unsigned imms = bits(w,10,6), immr = bits(w,16,6), type = bits(w,22,2);
@@ -149,6 +180,7 @@ static int valid(const Leaf *l, uint32_t w) {
         return bits(w,22,1) || (status != rt && (rn == 31 || status != rn));
     }
     case MEMFORM: return memory(w);
+    case STRUCT: return xl_struct_bytes(w) != 0;
     }
     return 0;
 }

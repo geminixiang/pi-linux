@@ -7,6 +7,7 @@
 enum { RN=1, RM=2, RA=4, READ_RD=8, SP_RD=16, SP_RN=32, RD=64 };
 typedef struct { enum XlClass cls; unsigned fields; } Decode;
 Decode xl_decode(uint32_t w);
+unsigned xl_struct_bytes(uint32_t w);
 static inline unsigned bits(uint32_t w, unsigned start, unsigned n) {
     return (w >> start) & ((1u << n) - 1);
 }

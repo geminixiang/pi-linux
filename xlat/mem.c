@@ -1,6 +1,7 @@
 #include "emit.h"
 
 static void transfer(Gen *g, Mem m) {
+    if (m.structure) { emit(g, m.host_op | H << 5); return; }
     unsigned rt = m.rt, rt2 = m.rt2;
     if (!m.vec) {
         if (m.perm == XL_READ) {
@@ -19,9 +20,10 @@ static void transfer(Gen *g, Mem m) {
 }
 
 static void writeback(Gen *g, Mem m) {
-    if (!m.wb) return;
+    if (!m.wb && !m.post_reg) return;
     unsigned r = read_gpr(g, m.rn, T, true);
-    addi(g, r, r, m.wb);
+    if (m.post_reg) addr(g, r, r, read_gpr(g, m.wb_reg, S, false), 0);
+    else addi(g, r, r, m.wb);
     save_gpr(g, m.rn, r);
 }
 static void helper(Gen *g, unsigned op, bool entry) {
@@ -39,14 +41,16 @@ void memory_insn(Gen *g) {
     uint32_t w = g->w;
     unsigned op = bits(w, 22, 2), scale = w >> 30;
     Mem m = {.rt = w & 31, .rn = bits(w, 5, 5), .vec = bits(w, 26, 1)};
-    if ((w & 0xbf000000) == 0x0c000000) { // validated LD1/ST1 multiple structures
-        bool q = w & (1u << 30);
-        m.pair = bits(w, 12, 4) == 10;
-        m.rt2 = (m.rt + 1) & 31;
-        m.bytes = (q ? 16 : 8) * (m.pair ? 2 : 1);
-        m.wb = w & (1u << 23) ? (int)m.bytes : 0;
+    if ((w & 0xbe000000) == 0x0c000000) {
+        m.structure = true;
+        m.bytes = xl_struct_bytes(w);
         m.perm = op & 1 ? XL_READ : XL_WRITE;
-        m.host_op = (m.pair ? (q ? 0xad000000 : 0x6d000000) : (q ? 0x3d800000 : 0xfd000000)) | (op & 1) << 22;
+        if (bits(w,23,1)) {
+            m.wb_reg = bits(w,16,5);
+            m.post_reg = m.wb_reg != 31;
+            if (!m.post_reg) m.wb = (int)m.bytes;
+        }
+        m.host_op = w & ~((1u << 23) | (31u << 16) | (31u << 5));
         addi(g, A, read_gpr(g, m.rn, T, true), 0);
     } else if ((w & 0x3b000000) == 0x18000000) {
         imm(g, A, g->pc + (int64_t)sext(bits(w, 5, 19), 19) * 4);

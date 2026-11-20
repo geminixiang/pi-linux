@@ -194,7 +194,7 @@ bool instruction(Gen *g, Decode d) {
     uint64_t pc = g->pc;
     switch (d.cls) {
     case XL_INTEGER: case XL_FP: case XL_SIMD: remap(g, d.fields); break;
-    case XL_MEM: case XL_VECMEM: memory_insn(g); break;
+    case XL_MEM: case XL_VECMEM: case XL_STRUCT: memory_insn(g); break;
     case XL_EXCLUSIVE: case XL_ORDERED: atomic_insn(g, d.cls); break;
     case XL_BRANCH: branch(g); return true;
     case XL_PC_REL: {
