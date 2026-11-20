@@ -75,6 +75,7 @@ unsafe extern "C" {
     pub fn xl_cache_flush(cache: *mut Cache);
     pub fn xl_cache_invalidate(cache: *mut Cache, start: u64, len: u64, retired: *mut Retired) -> c_int;
     pub fn xl_run(cpu: *mut Cpu) -> c_int;
+    pub fn xl_cpu_step(cpu: *mut Cpu);
     pub fn xl_run_profile(cpu: *mut Cpu, phase: extern "C" fn(c_int)) -> c_int;
     pub fn xl_cache_enable_counts(cache: *mut Cache);
     pub fn xl_run_counted(cpu: *mut Cpu, counts: *mut Counts,

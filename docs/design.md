@@ -221,7 +221,9 @@ There are two caches. See [live file pages](page-cache.md) for the Step 8 design
 
 ### Code and writes to code
 
-Translated blocks belong to an mm's `XlCache`. When the translator reads from a page it sets CODE in the entry (an atomic OR; the only write the translator makes to kernel data). If the entry also has W, which means the guest mapped the page writable and executable, the translator returns `XL_CODE_WRITABLE` and Rust clears W first. From then on a write to that page faults (see the table), and unmapping or remapping it flushes the cache. The first implementation flushes the whole cache of the mm on any such event; per-page invalidation is added only if a workload needs it. A block that overwrites its own later instructions keeps running the old ones until its end; I accept that.
+Translated blocks belong to an mm's `XlCache`. When the translator reads from a page it sets CODE in the entry (an atomic OR; the only write the translator makes to kernel data). If the entry also has W, which means the guest mapped the page writable and executable, the translator returns `XL_CODE_WRITABLE` and Rust clears W first. From then on a write to that page faults (see the table), and unmapping or remapping it flushes the cache. The first implementation flushed the whole cache of the mm on any such event. Since 2026-11-21 the blocks of the affected guest pages are retired and the rest of the cache stays ([code-invalidation.md](code-invalidation.md)); the whole cache is still flushed when it is full, when it holds too much retired code, and at the first such event after a fork.
+
+A store never completes inside a block of the page it writes. It faults; the page's blocks are retired and the write is enabled; the task then runs that one instruction from an unpublished translation, and what follows is translated from the new bytes (`xl_cpu_step`, code-invalidation.md U4). This paragraph used to say that such a block keeps running its old instructions until its end. That was wrong: before the fix the store faulted again after every retranslation and never completed.
 
 From step 4 a cache is shared with a forked child until either side changes an executable mapping, and a cache is kept per executable image across `execve`. P5 makes the second possible: the same file is always mapped at the same guest address, and translated code contains guest addresses but no pointer to per-process host state.
 
@@ -893,7 +895,7 @@ Shared writable file mappings and truncation semantics; permission checks for no
 - Truncating a privately mapped file can leave its existing snapshot pages unchanged. A shared StoreFs/TmpFs page wholly beyond the new EOF reads as zeros if that address space already touched it; a first touch raises `SIGBUS` as on Linux. Revisit when a goal program relies on `SIGBUS` after a concurrent shrink.
 - Shared file mappings cannot be executable. Only TmpFs shared file mappings can be writable. Futex words on these mappings use a per-address-space key. A read-only shared HostFs mapping may see a host edit on first touch but does not see it on a resident frame.
 - The pool cannot reclaim a mapped clean page. If allocation still fails after reclaiming idle cache frames, the faulting process is killed instead of paging out another mapping.
-- A block that overwrites its own later instructions finishes with the old ones.
+- A store that rewrites instructions of the block it is in takes effect at once: the store runs alone and what follows is translated from the new bytes, also without the cache maintenance and `ISB` a real CPU needs before it is guaranteed to see them (§2 "Code and writes to code").
 - An unaligned SP used as a base does not raise `SIGBUS`.
 - Root is granted every file access; other uids are too, until mode checks are added.
 - No terminal, no job control, no core files, no `ptrace`, no namespaces.

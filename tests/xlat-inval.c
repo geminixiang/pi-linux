@@ -297,6 +297,52 @@ static void bound(FILE *out) {
     world_free(&w);
 }
 
+// U4. A store into the page that holds the storing instruction. Translating
+// the page takes the write away, so the kernel asks for that one instruction
+// to run from the writable page, unpublished.
+static void own_page_store(FILE *out) {
+    enum { SLOT = BASE + 256, NEXT = BASE + 4, JUMP = BASE + 16 };
+    World w = world_new(1);
+    XlCache *cache = xl_cache_new(1 << 20);
+    XlCpu *cpu = cpu_new(&w, cache);
+    uint32_t *p = guest(&w, BASE);
+    uint64_t *pte = &w.l2[BASE / PAGE];
+    p[0] = 0xb9010020; // str w0, [x1, #256]
+    p[1] = MOVZ(0, 7);
+    p[2] = SVC;
+    p[4] = B(JUMP, NEXT);
+    cpu->x[0] = 42;
+    cpu->x[1] = BASE;
+    assert(run_at(cpu, BASE) == XL_FAULT && cpu->pc == BASE && cpu->fault_addr == SLOT && cpu->fault_access == XL_WRITE);
+    // The kernel retires the page's code and enables the write. Without the
+    // step the task would only be told that the page is writable, for ever.
+    retire(cache, BASE, 1);
+    *pte = (*pte & ~UINT64_C(8)) | XL_WRITE;
+    xl_tlb_flush(cpu);
+    assert(xl_run(cpu) == XL_CODE_WRITABLE && cpu->pc == BASE && !*guest(&w, SLOT));
+    uint64_t blocks = cache->nblocks, retired = cache->retired;
+    Pos end = cache->end;
+    xl_cpu_step(cpu);
+    assert(xl_run(cpu) == XL_CODE_WRITABLE && cpu->pc == NEXT && *guest(&w, SLOT) == 42);
+    // Nothing was published or marked, and the words are already retired.
+    assert(cache->nblocks == blocks && !xl_lookup(cache, BASE) && !(*pte & 8));
+    assert(cache->end > end && cache->retired == retired + 4 * (uint64_t)(cache->end - end));
+    *pte &= ~(uint64_t)XL_WRITE;
+    xl_tlb_flush(cpu);
+    assert(xl_run(cpu) == XL_SYSCALL && cpu->x[0] == 7 && (*pte & 8));
+    // A stepped branch leaves through a plain stub; a step that faults is used up.
+    end = cache->end;
+    xl_cpu_step(cpu);
+    assert(returns(cpu, JUMP, 7) && !xl_lookup(cache, JUMP) && cache->end > end && cache->nblocks == blocks + 1);
+    xl_cpu_step(cpu);
+    assert(run_at(cpu, BASE) == XL_FAULT && cpu->pc == BASE && !xl_lookup(cache, BASE));
+    assert(run_at(cpu, BASE) == XL_FAULT && xl_lookup(cache, BASE));
+    fputs("xlat invalidation: a store into its own page runs once from an unpublished translation\n", out);
+    xl_cpu_free(cpu);
+    xl_cache_free(cache);
+    world_free(&w);
+}
+
 // Test 2. The harness plays the kernel: a runner holds the read lock around
 // xl_run, the invalidator kicks every runner and takes the write lock.
 enum { RUNNERS = 4, FRESH_PAGES = 64, FRESH = Q + PAGE, ROUNDS = 2000 };
@@ -386,6 +432,7 @@ int invalidation_check(FILE *out) {
     page_crossing(out);
     short_block(out);
     bound(out);
+    own_page_store(out);
     threads(out);
     alarm(0);
     return 0;

@@ -70,6 +70,7 @@ typedef struct {
     Cold cold[MAX_INSNS];
     unsigned ncold, nout;
     Pos poll_site, start;
+    bool step; // one unpublished instruction: no block, no links
 } Gen;
 
 Pos emit(Gen *, uint32_t w);

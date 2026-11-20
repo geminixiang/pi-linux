@@ -52,6 +52,10 @@ enum XlInvalidation xl_cache_invalidate(XlCache *, uint64_t start, uint64_t len,
 void xl_cache_free(XlCache *);
 void xl_cpu_bind(XlCpu *, const uint64_t *pt_root, XlCache *);
 enum XlExit xl_run(XlCpu *);
+/* The next guest instruction this CPU executes is translated alone from its
+ * page as it is now, also when that page is writable, and is not published:
+ * for a store into the page that holds the storing instruction. */
+void xl_cpu_step(XlCpu *);
 /* Optional sampling marker around the C translator; 1 entering, 0 leaving. */
 enum XlExit xl_run_profile(XlCpu *, void (*phase)(int));
 /* Opt-in probe; enable on the fresh arena before generating any blocks. */

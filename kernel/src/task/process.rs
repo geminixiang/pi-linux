@@ -488,6 +488,12 @@ impl Instance {
                     Event::fault(signal::SIGBUS, 1, regs.fault_addr)
                 } else {
                     let space = &mut k.spaces[task.image.mm];
+                    // A store into the page that holds the storing instruction.
+                    // Translating that page again would take the write away
+                    // and the store would fault for ever; once the write is
+                    // enabled, the task runs that one instruction unpublished.
+                    let own_page = event == xl::FAULT && crate::mm::page_down(regs.pc) == crate::mm::page_down(regs.fault_addr)
+                        && space.mm.code_write_fault(regs.fault_addr, regs.fault_access as u8);
                     let fix = if event == xl::FAULT { space.mm.fault(regs.fault_addr, regs.fault_access as u8) }
                         else { space.mm.protect_code(regs.fault_addr) };
                     match fix {
@@ -497,6 +503,7 @@ impl Instance {
                             if space.flush(change, self.config.dual, self.regprof, cause).is_err() {
                                 self.fail_locked(k, "failed to invalidate code after page fault".into());
                             }
+                            if own_page { unsafe { xl::xl_cpu_step(task.state.cpu.as_ptr()); } }
                             return;
                         }
                         Err(e) => {

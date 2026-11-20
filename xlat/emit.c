@@ -94,6 +94,11 @@ static Pos target_pos(const Gen *g, const Block *b) {
 }
 void direct(Gen *g, uint64_t target) {
     XlCache *j = g->jit;
+    if (g->step) { // a plain stub: nothing may ever link or patch this code
+        imm(g, A, target);
+        leave(g, XL_DISPATCH);
+        return;
+    }
     Block *b = block_slot(j, target);
     Pos pos = target_pos(g, b);
     Pos site = emit(g, 0x14000000);
@@ -170,7 +175,7 @@ static void branch(Gen *g) {
     uint32_t bw = w;
     if (w >> 24 != 0x54) bw = (w & ~31u) | read_gpr(g, w & 31, T, false);
     uint64_t target = pc + (int64_t)delta * 4;
-    Pos pos = target_pos(g, block_slot(g->jit, target));
+    Pos pos = g->step ? 0 : target_pos(g, block_slot(g->jit, target));
     Pos taken = emit(g, bw);
     // Backward hot edges (including self-loops) usually already have code.
     // Link the condition itself if its signed immediate reaches that block.

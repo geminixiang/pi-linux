@@ -58,6 +58,16 @@ uint8_t *xl_code_page(Cpu *cpu, uint64_t va, enum XlExit *reason) {
     }
 }
 
+// For one unpublished instruction: W is allowed and CODE is not claimed.
+uint8_t *xl_step_page(Cpu *cpu, uint64_t va) {
+    if (va & 3) return fault(cpu, va, XL_EXEC | XL_ALIGN);
+    uint64_t *slot = pte(cpu, va);
+    uint64_t entry = slot ? __atomic_load_n(slot, __ATOMIC_ACQUIRE) : 0;
+    uintptr_t frame = entry & GUEST_PAGE_MASK;
+    if (!(entry & XL_EXEC) || !in_pool(cpu, frame)) return fault(cpu, va, XL_EXEC);
+    return (uint8_t *)(frame + (va & 4095));
+}
+
 static RUN void copy(uint8_t *dst, const uint8_t *src, unsigned len) {
     /* Keep this byte loop out of clang's memcpy idiom recognition. */
     for (unsigned i = 0; i < len; i++) ((volatile uint8_t *)dst)[i] = src[i];

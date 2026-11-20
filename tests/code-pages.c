@@ -195,12 +195,39 @@ static void rewritten_on_both_sides_of_a_fork(void) {
 
 /* With an argument only the first case runs: make check then asserts from
  * PL_XLAT_PROFILE that no block of this image was published twice. */
+/* 5. A store into the page that holds the storing instruction: a counter
+ * next to the loop that counts, as a JIT keeps data beside its code. */
+static void stored_into_its_own_page(void) {
+    u32 *code = map_code(0, 1), *slot = code + 64;
+    code[0] = 0xb9410002; /* 1: ldr w2, [x0, #256] */
+    code[1] = 0x11000442; /*    add w2, w2, #1 */
+    code[2] = 0xb9010002; /*    str w2, [x0, #256] */
+    code[3] = 0x71000421; /*    subs w1, w1, #1 */
+    code[4] = 0x54ffff81; /*    b.ne 1b */
+    code[5] = 0x291f0801; /*    stp w1, w2, [x0, #248] */
+    code[6] = 0x2a0203e0; /*    mov w0, w2 */
+    code[7] = RET;
+    sync(code, 8);
+    u32 (*count)(u32 *, u32) = (u32 (*)(u32 *, u32))code;
+    for (u32 n = 1; n <= 40; n++) {
+        *slot = 1000 * n;
+        CHECK(count(code, n) == 1001 * n && slot[0] == 1001 * n && slot[-2] == 0 && slot[-1] == 1001 * n);
+    }
+    /* The store may also change what the function does next time. */
+    code[5] = 0xd503201f; /* nop */
+    sync(code + 5, 1);
+    *slot = 5;
+    CHECK(count(code, 3) == 8 && slot[0] == 8);
+    CHECK(SYS(215, code, PAGE, 0) == 0);
+}
+
 int guest_main(u64 argc) {
     rewritten_under_a_sibling();
     if (argc > 1) return 0;
     called_through_a_register();
     written_across_a_page_boundary();
     rewritten_on_both_sides_of_a_fork();
+    stored_into_its_own_page();
     SYS(64, 1, "code pages: passed\n", 19);
     return 0;
 }

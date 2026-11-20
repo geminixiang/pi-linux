@@ -57,7 +57,9 @@ void xl_cpu_bind(XlCpu *guest, const uint64_t *pt_root, XlCache *cache) {
     cpu->root = pt_root;
     cpu->cache = cache;
     cpu->mon_size = 0;
+    cpu->step = false;
 }
+void xl_cpu_step(XlCpu *guest) { ((Cpu *)guest)->step = true; }
 void xl_kick(XlCpu *guest) { atomic_store_explicit(&((Cpu *)guest)->poll, 1, memory_order_relaxed); }
 
 static int map_dual(XlCache *cache, size_t len) {
@@ -321,6 +323,31 @@ static enum XlExit translate(Cpu *cpu, Pos *pos, GuestBlock *sample) {
 }
 void xl_cpu_set_guard(XlCpu *guest, int enabled) { ((Cpu *)guest)->guard = enabled != 0; }
 
+// One guest instruction, translated from its page as it is now. The code is
+// entered once by this task and by nothing else: it has no table entry, no
+// page list, no links, and its edges are plain exit stubs. Its bytes count as
+// retired from the start.
+static enum XlExit translate_step(Cpu *cpu, Pos *pos) {
+    XlCache *cache = cpu->cache;
+    uint64_t pc = cpu->guest.pc;
+    if (cache->map_bytes / 4 - cache->end < MAX_BLOCK_WORDS) return XL_CACHE_FULL;
+    const uint8_t *code = xl_step_page(cpu, pc);
+    if (!code) return XL_FAULT;
+    Pos start = cache->end;
+    Gen g = {.jit = cache, .pc = pc, .start = XL_DEAD_SITE, .step = true};
+    memcpy(&g.w, code, 4); // a snapshot: a sibling may be writing the page
+    if (!instruction(&g, xl_decode(g.w))) direct(&g, pc + 4);
+    cold_paths(&g);
+    poll_exit(&g, pc);
+    xl_sync_code(cache, start, cache->end);
+    // New words: this task synchronises before it enters them.
+    atomic_fetch_add_explicit(&cache->publication, 2, memory_order_release);
+    cache->retired += 4 * (uint64_t)(cache->end - start);
+    usage(cache);
+    *pos = start + 1;
+    return XL_DISPATCH;
+}
+
 static unsigned enter(Cpu *cpu, const void *code) {
     XlCache *cache = cpu->cache;
     uint64_t publication = atomic_load_explicit(&cache->publication, memory_order_acquire);
@@ -370,19 +397,21 @@ static enum XlExit run(XlCpu *guest, void (*phase)(int), XlCounts *counts, XlPub
             xl_code_page(cpu, guest->pc, &why);
             return why;
         }
-        Pos pos = xl_lookup(cache, guest->pc);
-        if (counts) { counts->lookups++; counts->misses += !pos; }
+        bool step = cpu->step;
+        Pos pos = step ? 0 : xl_lookup(cache, guest->pc);
+        if (counts && !step) { counts->lookups++; counts->misses += !pos; }
         if (!pos) {
             if (phase) phase(2);
-            xl_test_hook(cache, XL_LOCK_MISS);
+            if (!step) xl_test_hook(cache, XL_LOCK_MISS);
             int error = pthread_mutex_lock(&cache->translator);
             if (error) { cpu->error = error; return XL_HOST_ERROR; }
             if (phase) phase(1);
-            pos = xl_lookup(cache, guest->pc);
+            if (!step) pos = xl_lookup(cache, guest->pc);
             GuestBlock block;
-            uint64_t start = counts && !pos ? now_ns() : 0;
+            uint64_t start = counts && !pos && !step ? now_ns() : 0;
             if (counts && pos) counts->recheck_hits++;
-            enum XlExit translated = pos ? XL_DISPATCH : translate(cpu, &pos, counts ? &block : NULL);
+            enum XlExit translated = pos ? XL_DISPATCH : step ? translate_step(cpu, &pos) :
+                translate(cpu, &pos, counts ? &block : NULL);
             uint64_t end = start ? now_ns() : 0;
             pthread_mutex_unlock(&cache->translator);
             if (counts && start && translated == XL_DISPATCH && published)
@@ -391,7 +420,9 @@ static enum XlExit run(XlCpu *guest, void (*phase)(int), XlCounts *counts, XlPub
             if ((unsigned)translated != XL_DISPATCH) return translated;
         }
         const void *code = &cache->exec[pos - 1];
-        if (reason == XL_INDIRECT) cpu->ic[xl_ic_index(guest->pc)] = (IcEntry){guest->pc, code};
+        // Unpublished code must not be found again: not by the indirect cache either.
+        if (reason == XL_INDIRECT && !step) cpu->ic[xl_ic_index(guest->pc)] = (IcEntry){guest->pc, code};
+        cpu->step = false;
         if (phase) phase(3);
         reason = enter(cpu, code);
         if (counts) {
