@@ -69,6 +69,28 @@ fn pipe_retries_share_open_descriptions_and_preserve_unread_bytes() {
 }
 
 #[test]
+fn zero_device_fills_a_megabyte_guest_read() {
+    let dir = std::env::temp_dir().join(format!("pl-zero-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let (mut root, _) = Vfs::open_store(&dir).unwrap();
+    let mut mm = Mm::new(4 << 20).unwrap();
+    root.attach_system(&mm, 4 << 20).unwrap();
+    let len = 1 << 20;
+    let (a, _) = mm.mmap(0, len + PAGE, 3, 0x22).unwrap();
+    mm.copy_out(a, b"/dev/zero\0").unwrap();
+    mm.copy_out(a + PAGE + len - 1, b"x").unwrap();
+    let (mut sys, mut files) = Syscalls::new().unwrap();
+    let fd = ret(sys.call(&mut files, &mut mm, &mut root, OPENAT, [AT_FDCWD as u64, a, 0, 0, 0, 0]));
+    assert!(fd >= 0);
+    let n = ret(sys.call(&mut files, &mut mm, &mut root, SYS_READ, [fd as u64, a + PAGE, len, 0, 0, 0]));
+    let mut last = [0xff];
+    mm.copy_in(a + PAGE + len - 1, &mut last).unwrap();
+    drop(root);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!((n, last), (len as i64, [0]));
+}
+
+#[test]
 fn locks_follow_open_descriptions_and_per_process_inode_ownership() {
     let path = std::env::temp_dir().join(format!("pl-locks-{}", std::process::id()));
     std::fs::create_dir(&path).unwrap();
