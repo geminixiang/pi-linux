@@ -133,6 +133,12 @@ V(SIMD, 0x0ebf13de, D|N|M, 0), V(SIMD, 0x7ee0d7fd, D|N|M, 0), // SADDW, scalar F
 V(SIMD, 0x0e616bff, D|N, 0), V(SIMD, 0x4e616841, D|N, 0), // FCVTN/FCVTN2
 V(SIMD, 0x0e012f80, D|N, D), V(SIMD, 0x4e042c41, D|N, D), // SMOV w from b, x from s
 V(SIMD, 0x4ef6bed6, D|N|M, 0), V(SIMD, 0x5ee09bff, D|N, 0), // ADDP, scalar CMEQ
+V(SIMD, 0x2e303800, D|N, 0), V(SIMD, 0x6e303800, D|N, 0), // UADDLV .8b/.16b
+V(SIMD, 0x0e20a920, D|N, 0), V(SIMD, 0x4ee0a920, D|N, 0), // CMLT #0 .8b/.2d
+V(SIMD, 0x6e22a445, D|N|M, 0), V(SIMD, 0x2e62a445, D|N|M, 0), // UMAXP .16b/.4h
+V(SIMD, 0x2e208800, D|N, 0), V(SIMD, 0x6ee08840, D|N, 0), // CMGE #0
+V(SIMD, 0x2e31a800, D|N, 0), V(SIMD, 0x6eb1a820, D|N, 0), // UMINV
+V(SIMD, 0x6e22ac20, D|N|M, 0), V(SIMD, 0x2e62ac20, D|N|M, 0), // UMINP
 V(HINT, 0xd8002000, 0, 0), V(HINT, 0xf8b168e0, 0, 0), // PRFM literal and register
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
