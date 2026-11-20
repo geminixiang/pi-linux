@@ -16,3 +16,7 @@ Design decisions that drew on other open-source projects, under the rule at the 
 - [Linux arm64 ELF HWCAPs](https://docs.kernel.org/arch/arm64/elf_hwcaps.html): capability names and meanings, including separate SHA-256 and SHA-512 bits.
 - Linux [`select(2)`](https://man7.org/linux/man-pages/man2/select.2.html) and [`recvmsg(2)`](https://man7.org/linux/man-pages/man2/recvmsg.2.html): `pselect6`'s pointer-plus-size signal mask, raw timeout writeback, and the two meanings of `MSG_TRUNC`.
 - [Darwin `tcp(4)`](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man4/tcp.4) documents `TCP_NOPUSH`; it is a mapping for the trace, not identical to Linux `TCP_CORK`. No third-party implementation code was used.
+
+## Step 7 platform contracts
+
+- Linux [`proc_pid_stat(5)`](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html): field 20 is `num_threads`. The guest reports membership from its own thread groups, not host threads.
