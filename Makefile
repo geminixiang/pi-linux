@@ -30,7 +30,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
-check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys
+check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/step5-threads
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
 	./build/t1-mac
@@ -42,6 +42,8 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 	./build/pilinux-mac run --root . /build/step2b-process
 	./build/pilinux-mac run --root . /build/step4-groups
 	./build/pilinux-mac run --root . /build/step4-fork-code
+	./build/pilinux-mac run --root . /build/step5-threads
+	./build/pilinux-mac run --root . /build/step5-futex-keys
 	./build/embed-check
 	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; ./build/store-embed --selftest "$$store" build/embed-read build/step4-memfd
 
@@ -58,6 +60,9 @@ build/step2b-process: tests/step2b-process.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
 build/step4-fork-code: tests/step4-fork-code.S | build
+	$(CLANG) $(GUEST_FLAGS) $< -o $@
+
+build/step5-threads: tests/step5-threads.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
 build/step5-futex-keys: tests/step5-futex-keys.S | build

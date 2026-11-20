@@ -229,7 +229,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         GETDENTS64 => "getdents64", SYS_WRITE => "write", WRITEV => "writev", NEWFSTATAT => "newfstatat",
         DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", READV => "readv", SENDFILE => "sendfile",
         STATFS => "statfs", FSTATFS => "fstatfs", MEMFD_CREATE => "memfd_create",
-        EXIT_GROUP => "exit_group", SET_TID_ADDRESS => "set_tid_address", FUTEX => "futex", GETUID => "getuid",
+        EXIT => "exit", EXIT_GROUP => "exit_group", GETTID => "gettid", SET_TID_ADDRESS => "set_tid_address", FUTEX => "futex", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
         MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", UNAME => "uname",
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",

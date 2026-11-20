@@ -7,6 +7,7 @@ pub(super) enum Call {
     Gone,
     Vfork(u32),
     Killed(u8),
+    ThreadExit(u8),
 }
 
 pub(super) fn ret(v: i64) -> Call { Call::Io(Outcome::Return(v, Change::default())) }
@@ -32,6 +33,8 @@ impl Instance {
         let tgid = k.threads[&pid].pid;
         match nr {
             GETPID => ret(i64::from(tgid)),
+            GETTID => ret(i64::from(pid)),
+            EXIT => Call::ThreadExit(a[0] as u8),
             GETPPID => ret(i64::from(k.procs[&tgid].ppid)),
             GETPGID | GETSID | SETPGID | SETSID | KILL => {
                 let n = k.groups(tgid, nr, a[0] as i32, a[1] as i32);
@@ -39,6 +42,7 @@ impl Instance {
                 ret(n.map_or_else(neg, i64::from))
             }
             SET_TID_ADDRESS => { task.clear_child_tid = a[0]; ret(i64::from(pid)) }
+            CLONE if a[0] & clone::CLONE_THREAD != 0 => ret(self.clone_thread(k, pid, task, a).map_or_else(neg, i64::from)),
             CLONE => match self.fork(k, pid, task, a) {
                 Ok((child, true)) => Call::Vfork(child),
                 Ok((child, false)) => ret(i64::from(child)),
@@ -196,6 +200,7 @@ impl Instance {
         k.threads.remove(&tid);
         let process = k.procs.get_mut(&pid).unwrap();
         process.tids.remove(&tid);
+        if tid == pid { process.leader_exit = Some(status); }
         if !process.tids.is_empty() {
             self.wake.notify_all();
             return;
@@ -208,6 +213,7 @@ impl Instance {
             p.zombie.is_none()
         });
         let proc = &k.procs[&pid];
+        let status = proc.group_exit.or(proc.leader_exit).unwrap_or(status);
         if let Some(done) = &proc.completion { done.status.store(status, Relaxed); }
         let parent = proc.ppid;
         let keep = k.procs.get(&parent).is_some_and(|p| p.tids.first().is_some_and(|tid| !k.threads[tid].signals.auto_reap()));
@@ -330,7 +336,7 @@ pub(super) fn trace(pid: u32, nr: u64, args: [u64; 6], result: &Call) {
         Call::Io(Outcome::Unsupported) => "-1 ENOSYS".into(),
         Call::Io(Outcome::Sigpipe) => "-1 EPIPE".into(),
         Call::Io(Outcome::Block | Outcome::BlockUnlocked | Outcome::Until(_) | Outcome::HostWait(_)) => "<blocked>".into(),
-        Call::Io(Outcome::Exit(_)) | Call::Killed(_) => "?".into(),
+        Call::Io(Outcome::Exit(_)) | Call::Killed(_) | Call::ThreadExit(_) => "?".into(),
         Call::Gone => "0".into(),
         Call::Vfork(child) => child.to_string(),
     };

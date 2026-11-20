@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::atomic::{AtomicU32, Ordering::Acquire};
+use std::sync::atomic::{AtomicU32, Ordering::{Acquire, Release}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
@@ -40,6 +40,13 @@ impl Mm {
         // An aligned Linux futex word can change in translated code while we
         // own the kernel lock. Load it as a single host atomic word.
         Ok(unsafe { AtomicU32::from_ptr(self.host_addr(addr).cast()).load(Acquire) })
+    }
+
+    pub(crate) fn futex_store(&mut self, addr: u64, value: u32) -> Result<Change, i32> {
+        check_alignment(addr)?;
+        let change = self.fault(addr, WRITE)?;
+        unsafe { AtomicU32::from_ptr(self.host_addr(addr).cast()).store(value, Release); }
+        Ok(change)
     }
 }
 
