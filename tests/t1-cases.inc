@@ -104,6 +104,27 @@ MCASE(LSE, 0x48a07d81, 0x00408000, D|M, D|M, 2), // CAS h
 MCASE(LSE, 0x88a07d81, 0x00408000, D|M, D|M, 4), // CAS w
 MCASE(LSE, 0x48387d9a, 0x00408000, 0, 0, 16),   // CASP x24,x25,x26,x27,[x12]
 MCASE(LSE, 0x08307d9c, 0x00408000, 0, 0, 8),    // CASP w16,w17,w28,w29,[x12]
+V(SIMD, 0x4e9b3bde, D|N|M, 0), V(SIMD, 0x4ecd296d, D|N|M, 0), // zip1/trn1
+V(SIMD, 0x4ec86928, D|N|M, 0), V(SIMD, 0x4e551ad4, D|N|M, 0), // trn2/uzp1
+V(SIMD, 0x6e3086e7, D|N|M, 0), V(SIMD, 0x5eff875a, D|N|M, 0), // vector SUB, scalar ADD
+V(SIMD, 0x6e3e8ffe, D|N|M, 0), V(SIMD, 0x4e308c18, D|N|M, 0), // CMEQ/CMTST
+V(SIMD, 0x6ebe67ff, D|N|M, 0), V(SIMD, 0x6eb96f17, D|N|M, 0), // UMAX/UMIN
+V(SIMD, 0x4eb79fde, D|N|M, 0), V(SIMD, 0x6ebf3fbd, D|N|M, 0), // MUL/CMHS
+V(SIMD, 0x4eba47de, D|N|M, 0), V(SIMD, 0x6eb64400, D|N|M, 0), // SSHL/USHL
+V(SIMD, 0x2ebc135a, D|N|M, 0), V(SIMD, 0x6ea520c3, D|N|M, 0), // UADDW/USUBL2
+V(SIMD, 0x4ebe33ff, D|N|M, 0), V(SIMD, 0x6ea6c213, D|N|M, 0), // SSUBW2/UMULL2
+V(SIMD, 0x6ea081d3, D|N|M, 0), V(SIMD, 0x2f802386, D|N|M, 0), // UMLAL2/by-element
+V(SIMD, 0x6f616978, D|N|M, 0), V(SIMD, 0x2f87a9d7, D|N|M, 0), // UMLSL2/UMULL by element
+V(SIMD, 0x4e047281, D|N|M, 0), V(SIMD, 0x6e791fdf, D|N|M, 0), // TBX/BSL
+V(SIMD, 0x4e200a73, D|N, 0), V(SIMD, 0x6e600a73, D|N, 0), // REV64/REV32
+V(SIMD, 0x6e605908, D|N, 0), V(SIMD, 0x6ea04bd6, D|N, 0), // RBIT/CLZ
+V(SIMD, 0x4ee0b81f, D|N, 0), V(SIMD, 0x2ea0bbf6, D|N, 0), // ABS/NEG
+V(SIMD, 0x6eb0abff, D|N, 0), V(SIMD, 0x5ef1b8ff, D|N, 0), // UMAXV/ADDP
+V(SIMD, 0x7ee08bff, D|N, 0), V(SIMD, 0x7e21da10, D|N, 0), // CMGE #0/UCVTF
+V(SIMD, 0x0ea12bde, D|N, 0), V(SIMD, 0x0f0c87de, D|N, 0), // XTN/SHRN
+V(SIMD, 0x4f210631, D|N, 0), V(SIMD, 0x4f10a7ff, D|N, 0), // SSHR/SSHLL2
+V(SIMD, 0x6f08a7de, D|N, 0), V(SIMD, 0x2f07779b, D, 0), // USHLL2/BIC immediate
+V(HINT, 0xf8b168e0, 0, 0), // PRFM [x7,x17]
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
 T(ORDERED, 0x08dffd81, D, D, 1, 0, 0), // ldarb w,[x12]

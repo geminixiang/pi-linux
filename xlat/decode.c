@@ -2,8 +2,8 @@
 
 // These checks reject the unallocated subencodings of otherwise shared masks.
 enum Check { ANY, LOGIMM, WIDE, BITFIELD, EXTRACT, EXTEND, SHIFT, LOGSHIFT,
-             ONE, FP_TYPE, FP_ONE, FP_ZERO, FIXED, SIMD_COPY, SIMD_IMM, SIMD_DUP_SCALAR,
-             BARRIER, EXCL, MEMFORM, STRUCT, CRC, RMW, CASP };
+             ONE, FP_TYPE, FP_ONE, FP_ZERO, FIXED, SIMD_COPY, SIMD_IMM, SIMD_DUP_SCALAR, SIMD_NARROW,
+             BARRIER, EXCL, MEMFORM, STRUCT, CRC, RMW, CASP, INDEX, SIMD_2D, SIMD_SMALL, SIMD_WIDE };
 typedef struct { uint32_t mask, value; uint8_t cls, fields, check; } Leaf;
 #define I(mask, val, regs, check) {mask, val, XL_INTEGER, regs, check}
 #define F(mask, val, regs, check) {mask, val, XL_FP, regs, check}
@@ -52,6 +52,7 @@ static const Leaf leaves[] = {
     // FP/ASIMD leaves are separate so no extension is accepted by prefix alone.
     #include "fp-leaves.inc"
 
+    {0xffe00c00,0xf8a00800,XL_HINT,0,INDEX}, // PRFM register offset
     R(0xffc00000,0xf9800000,XL_HINT), // PRFM (unsigned immediate): no guest memory access
     {0xbf200000,0x0c000000,XL_STRUCT,0,STRUCT}, // AdvSIMD multiple structures
     {0xbf000000,0x0d000000,XL_STRUCT,0,STRUCT}, // lane and replicate
@@ -187,6 +188,7 @@ static int valid(const Leaf *l, uint32_t w) {
         unsigned immh = bits(w,19,4);
         return immh && (immh < 8 || ((w & 0x40000000) && bits(w,10,6) != 41));
     }
+    case SIMD_NARROW: return bits(w,19,4) > 0 && bits(w,19,4) < 8;
     case BARRIER: return (bits(w,8,4) & 3) != 0;
     case EXCL: {
         unsigned status = bits(w,16,5), rn = bits(w,5,5), rt = w & 31;
@@ -197,6 +199,10 @@ static int valid(const Leaf *l, uint32_t w) {
     case CRC: return sf == (bits(w,10,2) == 3);
     case RMW: return bits(w,12,4) <= 8;
     case CASP: return !(w & ((1u << 16) | 1));
+    case INDEX: return bits(w,13,3) & 2;
+    case SIMD_2D: return type < 3 || bits(w,30,1);
+    case SIMD_SMALL: return type < 3;
+    case SIMD_WIDE: return type == 1 || type == 2;
     }
     return 0;
 }
