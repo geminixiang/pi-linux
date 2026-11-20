@@ -67,7 +67,7 @@ static int lookup_entry(void *ctx, const char *name, uint64_t ino, uint32_t ty) 
     return 1;
 }
 
-static void selftest(const char *dir, const char *elf) {
+static void selftest(const char *dir, const char *elf, const char *memfd) {
     pl_instance *inst = open_store(dir);
     OK(pl_mkdir(inst, "/bin", 0755));
     copy(inst, "/bin/probe", elf, 0755);
@@ -78,6 +78,9 @@ static void selftest(const char *dir, const char *elf) {
     OK(pl_readdir(inst, "/bin", lookup_entry, inst));
     const char *args[] = { "./script", NULL };
     verify(guest(inst, "/bin", args) == (99 << 8), "run script from relative cwd");
+    copy(inst, "/bin/memfd-test", memfd, 0755);
+    const char *memfd_args[] = { "/bin/memfd-test", NULL };
+    verify(guest(inst, "/", memfd_args) == (99 << 8), "run a memfd script through /proc/self/fd");
     pl_file *f = create(inst, "/tmpfile", 0644);
     verify(pl_file_write(f, "xyz", 3, 1) == 3, "write at offset");
     OK(pl_rename(inst, "/tmpfile", "/result"));
@@ -126,7 +129,7 @@ static void install(const char *dir, const char *tar, const char *box, const cha
 static int status_exit(int status) { return status & 0x7f ? 128 + (status & 0x7f) : status >> 8; }
 
 int main(int argc, char **argv) {
-    if (argc == 4 && strcmp(argv[1], "--selftest") == 0) selftest(argv[2], argv[3]);
+    if (argc == 5 && strcmp(argv[1], "--selftest") == 0) selftest(argv[2], argv[3], argv[4]);
     else if (argc == 6 && strcmp(argv[1], "--install") == 0) install(argv[2], argv[3], argv[4], argv[5]);
     else if (argc == 5 && strcmp(argv[1], "--copy") == 0) {
         pl_instance *inst = open_store(argv[2]);
@@ -138,7 +141,7 @@ int main(int argc, char **argv) {
         OK(pl_close(inst));
         return status_exit(status);
     } else {
-        fprintf(stderr, "usage: %s --selftest STORE ELF | --install STORE ARCHIVE BUSYBOX MUSL | --copy STORE GUEST HOST | --run STORE CWD ARGV...\n", argv[0]);
+        fprintf(stderr, "usage: %s --selftest STORE ELF MEMFD_ELF | --install STORE ARCHIVE BUSYBOX MUSL | --copy STORE GUEST HOST | --run STORE CWD ARGV...\n", argv[0]);
         return 2;
     }
     return 0;

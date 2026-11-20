@@ -107,6 +107,95 @@ fn replay_repairs_size_and_snapshot_watermark_covers_old_records() {
 }
 
 #[test]
+fn random_cuts_match_an_independent_name_and_inode_model() {
+    use std::collections::BTreeMap;
+    #[derive(Clone, Debug)]
+    struct Model {
+        names: BTreeMap<Vec<u8>, u64>,
+        files: BTreeMap<u64, (Vec<u8>, u32, u32, bool)>, // bytes, mode, uid, synced after last write
+    }
+    let tmp = Temp::new();
+    let (mut s, _) = tmp.open();
+    let mut m = Model { names: BTreeMap::new(), files: BTreeMap::new() };
+    let mut expected = Vec::new();
+    let mut random = 0x3823_6d63u32;
+    let mut next = || { random = random.wrapping_mul(1664525).wrapping_add(1013904223); random >> 12 };
+    let mut seq = 0;
+    let journal = tmp.journal();
+    let len = || fs::metadata(&journal).unwrap().len();
+    for n in 0..100 {
+        let step = next() % 6;
+        let name = format!("new{seq}").into_bytes();
+        if step == 0 || m.names.is_empty() {
+            seq += 1;
+            let ino = s.create(ROOT, &name, FILE | 0o640, vec![], 0).unwrap();
+            m.names.insert(name, ino);
+            m.files.insert(ino, (Vec::new(), FILE | 0o640, 0, false));
+        } else {
+            let (old, &ino) = m.names.iter().nth(next() as usize % m.names.len()).unwrap();
+            let old = old.clone();
+            match step {
+                1 => {
+                    let f = m.files.get_mut(&ino).unwrap();
+                    let bytes = [n as u8; 3];
+                    assert_eq!(s.write_at(ino, &bytes, f.0.len() as u64).unwrap(), 3);
+                    f.0.extend(bytes);
+                    f.3 = false;
+                }
+                2 => {
+                    seq += 1;
+                    s.link(ino, ROOT, &name).unwrap();
+                    m.names.insert(name, ino);
+                }
+                3 => {
+                    seq += 1;
+                    s.rename(ROOT, &old, ROOT, &name).unwrap();
+                    m.names.remove(&old);
+                    m.names.insert(name, ino);
+                }
+                4 => {
+                    s.unlink(ROOT, &old, false).unwrap();
+                    m.names.remove(&old);
+                }
+                _ => {
+                    let mode = 0o600 | next() & 0o77;
+                    s.setattr(ino, SetAttr { mode: Some(mode), uid: Some(42), ..SetAttr::default() }).unwrap();
+                    let f = m.files.get_mut(&ino).unwrap();
+                    f.1 = FILE | mode;
+                    f.2 = 42;
+                }
+            }
+        }
+        if n % 9 == 0 {
+            s.sync().unwrap();
+            for (_, _, _, synced) in m.files.values_mut() { *synced = true; }
+        }
+        expected.push((len(), m.clone()));
+    }
+    drop(s);
+    for (limit, (end, _)) in expected.iter().skip(11).step_by(4).enumerate() {
+        let cut = end - u64::from(next() % 18);
+        let (_, model) = expected.iter().rev().find(|(record, _)| *record <= cut).unwrap();
+        let image = Temp::new();
+        copy_tree(&tmp.0, &image.0);
+        fs::OpenOptions::new().write(true).open(image.journal()).unwrap().set_len(cut).unwrap();
+        let (s, report) = image.open();
+        assert!(report.missing.is_empty());
+        let names: BTreeMap<_, _> = s.names(ROOT).unwrap().map(|(name, ino)| (name.to_vec(), ino)).collect();
+        assert_eq!(names, model.names, "cut {limit} at {cut}");
+        for &ino in names.values() {
+            let stat = s.stat(ino).unwrap();
+            let (bytes, mode, uid, synced) = &model.files[&ino];
+            let links = model.names.values().filter(|&&i| i == ino).count() as u32;
+            assert_eq!((stat.size, stat.mode, stat.uid, stat.nlink), (bytes.len() as i64, *mode, *uid, links));
+            // This workload only appends. A later write can add a tail but cannot
+            // change previously synced bytes; replay must discard that tail.
+            if *synced { assert_eq!(body(&s, ino), *bytes); }
+        }
+    }
+}
+
+#[test]
 fn metadata_persists_links_case_sensitive_names_and_ids() {
     let tmp = Temp::new();
     let (mut s, _) = tmp.open();

@@ -253,5 +253,13 @@ impl Instance {
     }
 }
 
+fn absolute_exe(fs: &Vfs, cwd: Option<&crate::fs::DirPath>, path: &[u8]) -> Vec<u8> {
+    if path.starts_with(b"/") { return path.to_vec(); }
+    let Ok(mut base) = fs.cwd(cwd) else { return path.to_vec(); };
+    if base.len() > 1 { base.push(b'/'); }
+    base.extend(path);
+    base
+}
+
 fn neg(errno: i32) -> i64 { -i64::from(errno) }
 use process::{Call, trace};

@@ -49,7 +49,7 @@ impl Instance {
         k.fs.set_pid(id);
         let cwd = cwd.map(|p| k.fs.open(None, p, abi::O_DIRECTORY, 0)).transpose()?.and_then(|f| f.dir);
         k.fs.set_pid(0);
-        let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, cwd.as_ref(), path, argv, env, self.interpreter.as_deref())?;
+        let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, cwd.as_ref(), path, argv, env, self.interpreter.as_deref(), None)?;
         signal::map_trampoline(&mut image.mm)?;
         let cached = k.caches.take(&image);
         let reuse = cached.is_some();
@@ -58,6 +58,7 @@ impl Instance {
         let mut syscalls = Syscalls::with_stdio(&mut k.files, fds, strict)?;
         syscalls.cwd = cwd;
         syscalls.pid = id;
+        syscalls.exe = absolute_exe(&k.fs, syscalls.cwd.as_ref(), &image.path);
         let inst = self.clone();
         if Self::worker(id).spawn(move || inst.run_task(id)).is_err() {
             let mut syscalls = syscalls;

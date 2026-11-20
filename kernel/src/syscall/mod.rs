@@ -10,6 +10,7 @@ mod locks;
 mod pipe;
 mod path;
 mod poll;
+mod procfd;
 pub(crate) use files::Files;
 use files::{Descriptor, Fd};
 use io::{IoError, IoResult};
@@ -30,6 +31,7 @@ pub(crate) struct Syscalls {
     fds: Vec<Option<Descriptor>>,
     pub(crate) cwd: Option<DirPath>,
     pub(crate) pid: u32,
+    pub(crate) exe: Vec<u8>,
     pub(crate) deadline: Option<std::time::Instant>,
     umask: u32,
     pub(crate) clear_child_tid: u64,
@@ -55,12 +57,12 @@ impl Syscalls {
         let fds = stdio.into_iter().map(|s| {
             s.map(|s| files.new_open(Fd::Host(Arc::new(s), Vec::new()), false))
         }).collect();
-        Ok(Self { fds, cwd: None, pid: 0, deadline: None, umask: 0o022, clear_child_tid: 0 })
+        Ok(Self { fds, cwd: None, pid: 0, exe: Vec::new(), deadline: None, umask: 0o022, clear_child_tid: 0 })
     }
 
     pub(crate) fn fork(&self, files: &mut Files) -> Self {
         for desc in self.fds.iter().flatten() { files.retain(*desc); }
-        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, deadline: None, umask: self.umask, clear_child_tid: 0 }
+        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, exe: self.exe.clone(), deadline: None, umask: self.umask, clear_child_tid: 0 }
     }
 
     pub(crate) fn close_on_exec(&mut self, files: &mut Files) {
@@ -104,6 +106,7 @@ impl Syscalls {
             PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
             SYS_READ | SYS_WRITE | READV | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
             FLOCK => return self.flock(files, args[0], args[1] as u32).into(),
+            MEMFD_CREATE => self.memfd(files, mm, fs, args[0], args[1]),
             PPOLL => return self.ppoll(files, mm, args).into(),
             NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
             CLOCK_GETTIME | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),
@@ -141,8 +144,15 @@ impl Syscalls {
             OPENAT => {
                 let flags = c as u32;
                 let path = user_path(mm, b)?;
+                if let Some(r) = self.open_magic(files, fs, &path, flags) {
+                    return r.map(|n| (n, Change::default()));
+                }
+                let path = if self.proc_exe(&path) {
+                    if flags & O_NOFOLLOW != 0 { return Err(ELOOP); }
+                    self.exe.as_slice()
+                } else { &path };
                 let [fd] = self.slots()?;
-                let f = fs.open(self.dir(files, a, &path)?, &path, flags, d as u32 & !self.umask)?;
+                let f = fs.open(self.dir(files, a, path)?, path, flags, d as u32 & !self.umask)?;
                 self.set(fd, files.new_open(Fd::File(f), flags & O_CLOEXEC != 0));
                 fd as u64
             }
@@ -154,7 +164,11 @@ impl Syscalls {
                     self.fstat(files, fs, a)?
                 } else {
                     let path: &[u8] = if path.is_empty() && flags & AT_EMPTY_PATH != 0 { b"." } else { &path };
-                    fs.stat(self.dir(files, a, path)?, path, flags & AT_SYMLINK_NOFOLLOW == 0)?
+                    let follow = flags & AT_SYMLINK_NOFOLLOW == 0;
+                    match self.magic_stat(files, fs, path, follow) {
+                        Some(r) => r?,
+                        None => fs.stat(self.dir(files, a, path)?, path, follow)?,
+                    }
                 };
                 return mm.copy_out(c, &stat.encode()).map(|change| (0, change));
             }
@@ -213,7 +227,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         FCNTL => "fcntl", FLOCK => "flock", IOCTL => "ioctl", OPENAT => "openat", CLOSE => "close",
         GETDENTS64 => "getdents64", SYS_WRITE => "write", WRITEV => "writev", NEWFSTATAT => "newfstatat",
         DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", READV => "readv", SENDFILE => "sendfile",
-        STATFS => "statfs", FSTATFS => "fstatfs",
+        STATFS => "statfs", FSTATFS => "fstatfs", MEMFD_CREATE => "memfd_create",
         EXIT_GROUP => "exit_group", SET_TID_ADDRESS => "set_tid_address", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
         MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", UNAME => "uname",

@@ -36,6 +36,8 @@ trait Fs: Send {
     fn open(&self, n: Node, ty: u32) -> Result<(Node, OpenData), i32>;
     fn writable(&self) -> bool { false }
     fn statfs(&self) -> (u64, u64) { (0x01021994, 0) }
+    fn anonymous(&mut self) -> Result<Node, i32> { Err(abi::ENOSYS) }
+    fn pin(&self, _: &Node) -> Option<Arc<crate::mm::TmpObject>> { None }
     fn create(&mut self, _: &Node, _: &[u8], _: u32, _: Vec<u8>, _: u64) -> Result<Node, i32> { Err(abi::EROFS) }
     fn unlink(&mut self, _: &Node, _: &[u8], _: bool) -> Result<(), i32> { Err(abi::EROFS) }
     fn rename(&mut self, _: &Node, _: &[u8], _: &Node, _: &[u8]) -> Result<(), i32> { Err(abi::EROFS) }
@@ -51,7 +53,7 @@ trait Fs: Send {
     fn close(&mut self, _: bool) -> Result<(), i32> { Ok(()) }
 }
 
-pub(crate) struct Vfs { mounts: Vec<Mount>, covers: BTreeMap<CoverKey, usize>, pid: u32 }
+pub(crate) struct Vfs { mounts: Vec<Mount>, covers: BTreeMap<CoverKey, usize>, pid: u32, anon_mount: Option<usize> }
 enum Walk { Found(Node), Missing(Node, Vec<u8>) }
 
 impl Vfs {
@@ -139,17 +141,7 @@ impl Vfs {
             OpenData::Virtual => (st, fs.map_file(&local)?),
         };
         let source = FileSource::new(source, st);
-        let size = usize::try_from(st.size).ok().filter(|&n| n <= 128 << 20).ok_or(abi::EOVERFLOW)?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(size).map_err(|_| abi::ENOMEM)?;
-        bytes.resize(size, 0);
-        let mut off = 0;
-        while off < size {
-            let n = source.read_at(&mut bytes[off..], off as u64)?;
-            if n == 0 { return Err(abi::EIO); }
-            off += n;
-        }
-        Ok((bytes, source))
+        Ok((source.read_all()?, source))
     }
     pub(crate) fn cwd(&self, base: Option<&Node>) -> Result<Vec<u8>, i32> {
         base.map_or_else(|| Ok(b"/".to_vec()), |n| self.node_path(n))

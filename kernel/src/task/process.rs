@@ -120,8 +120,10 @@ impl Instance {
         let env = read_strings(&mut task.image.mm, a[2], &mut left)?;
         let argv: Vec<_> = argv.iter().map(Vec::as_slice).collect();
         let env: Vec<_> = env.iter().map(Vec::as_slice).collect();
+        let source = task.syscalls.exec_source(&k.files, &k.fs, &path)?;
+        let path = if task.syscalls.proc_exe(&path) { &task.syscalls.exe } else { &path };
         let mm = task.image.mm.empty_peer()?;
-        let mut image = loader::load_in(mm, &k.fs, task.syscalls.cwd.as_ref(), &path, &argv, &env, self.interpreter.as_deref())?;
+        let mut image = loader::load_in(mm, &k.fs, task.syscalls.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source)?;
         signal::map_trampoline(&mut image.mm)?;
         let saved = k.caches.take(&image);
         let same = saved.is_none() && cache::matches(&task.image, &image) && Arc::strong_count(&task.state.cache) == 1
@@ -142,6 +144,7 @@ impl Instance {
         task.state.cache = arena;
         task.syscalls.close_on_exec(&mut k.files);
         task.syscalls.clear_child_tid = 0;
+        task.syscalls.exe = absolute_exe(&k.fs, task.syscalls.cwd.as_ref(), &task.image.path);
         let proc = k.procs.get_mut(&pid).unwrap();
         proc.execed = true;
         proc.signals.exec();

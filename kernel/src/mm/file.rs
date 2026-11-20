@@ -32,6 +32,20 @@ impl FileSource {
         PageKey { dev: st.dev, ino: st.ino, times: [st.times[1], st.times[2]], size: st.size.max(0) as u64, offset }
     }
 
+    pub(crate) fn read_all(&self) -> Result<Vec<u8>, i32> {
+        let size = usize::try_from(self.st.size).ok().filter(|&n| n <= 128 << 20).ok_or(abi::EOVERFLOW)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(|_| abi::ENOMEM)?;
+        bytes.resize(size, 0);
+        let mut off = 0;
+        while off < size {
+            let n = self.read_at(&mut bytes[off..], off as u64)?;
+            if n == 0 { return Err(abi::EIO); }
+            off += n;
+        }
+        Ok(bytes)
+    }
+
     pub(crate) fn read_at(&self, data: &mut [u8], off: u64) -> Result<usize, i32> {
         match &self.reader {
             Reader::Host(f) => f.read_at(data, off),

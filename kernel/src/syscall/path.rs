@@ -60,7 +60,9 @@ impl Syscalls {
             READLINKAT => {
                 if d as i32 <= 0 { return Err(EINVAL); }
                 let path = user_path(mm, b)?;
-                let target = fs.readlink(self.dir(files, a, &path)?, &path)?;
+                let target = match self.read_magic(files, &path) {
+                    Some(r) => r?, None => fs.readlink(self.dir(files, a, &path)?, &path)?,
+                };
                 let len = target.len().min(d as i32 as usize);
                 return mm.copy_out(c, &target[..len]).map(|ch| (len as u64, ch));
             }
@@ -124,7 +126,7 @@ impl Syscalls {
         Ok((result, Change::default()))
     }
 
-    fn file<'a>(&self, files: &'a Files, fd: u64) -> Result<&'a OpenNode, i32> {
+    pub(super) fn file<'a>(&self, files: &'a Files, fd: u64) -> Result<&'a OpenNode, i32> {
         if let Fd::File(f) = files.kind(self.fd(fd)?) { Ok(f) } else { Err(EBADF) }
     }
 }

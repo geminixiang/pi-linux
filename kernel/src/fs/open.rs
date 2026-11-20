@@ -10,6 +10,8 @@ pub(crate) struct OpenNode {
     node: Node,
     pub dir: Option<DirPath>,
     data: OpenData,
+    _pin: Option<Arc<crate::mm::TmpObject>>,
+    pub(crate) name: Vec<u8>,
     cursor: Option<Cursor>,
     pub offset: u64,
     pub flags: u32,
@@ -42,12 +44,34 @@ impl Vfs {
         if ty != S_IFDIR && flags & O_DIRECTORY != 0 { return Err(ENOTDIR); }
         if ty == S_IFDIR && write { return Err(EISDIR); }
         if flags & O_TRUNC != 0 && ty == S_IFREG { self.backend_mut(&n).truncate(n.local(), 0)?; }
+        let name = if base.is_none() || path.starts_with(b"/") {
+            if path.starts_with(b"/") { path.to_vec() } else { [b"/", path].concat() }
+        } else {
+            let mut cwd = self.cwd(base)?;
+            if cwd.len() > 1 { cwd.push(b'/'); }
+            cwd.extend(path);
+            cwd
+        };
+        self.open_node(n, ty, flags, name)
+    }
+
+    pub(crate) fn anonymous(&mut self, name: &[u8]) -> Result<OpenNode, i32> {
+        if name.len() > 249 { return Err(EINVAL); }
+        let mount = self.anon_mount.ok_or(ENOSYS)?;
+        let root = self.root_node(mount);
+        let node = self.backend_mut(&root).anonymous()?;
+        self.open_node(Node::in_mount(mount, node), S_IFREG, 2, [b"/memfd:", name, b" (deleted)"].concat())
+    }
+
+    fn open_node(&self, n: Node, ty: u32, flags: u32, name: Vec<u8>) -> Result<OpenNode, i32> {
+        let st = self.getattr(&n)?;
         let (local, data) = self.backend(&n).open(n.local().clone(), ty)?;
         let node = Node::in_mount(n.mount(), local);
         let dir = (ty == S_IFDIR).then(|| node.clone());
         let st = match &data { OpenData::Host(f, _) => f.stat()?, OpenData::Virtual => st };
         let key = (st.dev, st.ino);
-        Ok(OpenNode { node, dir, data, cursor: None, offset: 0, flags, key })
+        let pin = self.backend(&node).pin(node.local());
+        Ok(OpenNode { node, dir, data, _pin: pin, name, cursor: None, offset: 0, flags, key })
     }
 
     pub(crate) fn list(&mut self, base: Option<&DirPath>, path: &[u8]) -> Result<Vec<HostDirent>, i32> {
@@ -64,6 +88,19 @@ impl Vfs {
 }
 
 impl OpenNode {
+    pub(crate) fn reopen(&self, fs: &mut Vfs, flags: u32) -> Result<Self, i32> {
+        let st = self.stat(fs)?;
+        if flags & O_DIRECTORY != 0 && self.dir.is_none() { return Err(ENOTDIR); }
+        if flags & O_CREAT != 0 && flags & O_EXCL != 0 { return Err(EEXIST); }
+        let write = flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0;
+        if write && !fs.backend(&self.node).writable() { return Err(EROFS); }
+        if self.dir.is_some() && write { return Err(EISDIR); }
+        if flags & O_TRUNC != 0 { fs.backend_mut(&self.node).truncate(self.node.local(), 0)?; }
+        let data = match &self.data { OpenData::Host(f, m) => OpenData::Host(f.clone(), *m), OpenData::Virtual => OpenData::Virtual };
+        Ok(Self { node: self.node.clone(), dir: self.dir.clone(), data, _pin: self._pin.clone(),
+            name: self.name.clone(), cursor: None, offset: 0, flags, key: (st.dev, st.ino) })
+    }
+
     pub(crate) fn map_file(&self, fs: &Vfs) -> Result<Arc<FileSource>, i32> {
         if self.flags & O_ACCMODE == O_WRONLY { return Err(EACCES); }
         let st = self.stat(fs)?;

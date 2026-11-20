@@ -1,13 +1,14 @@
 use super::{Fs, Node, OpenData, SetAttr, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use super::store::{now, table::*};
 use crate::{abi, host::HostDirent, mm::{FileReader, PoolFrames, TmpObject}};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 pub(super) struct TmpFs {
     dev: u64,
     pool: PoolFrames,
     table: Table,
     objects: BTreeMap<u64, Arc<TmpObject>>,
+    orphans: BTreeSet<u64>,
 }
 
 fn ino(n: &Node) -> Result<u64, i32> { if let Node::Inode(i) = n { Ok(*i) } else { Err(abi::EIO) } }
@@ -16,11 +17,24 @@ impl TmpFs {
     pub fn new(dev: u64, pool: PoolFrames, mode: u32) -> Self {
         let mut table = Table::new(now());
         table.nodes.get_mut(&ROOT).unwrap().attr.mode = S_IFDIR | mode;
-        Self { dev, pool, table, objects: BTreeMap::new() }
+        Self { dev, pool, table, objects: BTreeMap::new(), orphans: BTreeSet::new() }
     }
 
     fn object(&self, i: u64) -> Result<&Arc<TmpObject>, i32> {
         self.objects.get(&i).ok_or(if self.table.attr(i)?.kind() == S_IFDIR { abi::EISDIR } else { abi::ENXIO })
+    }
+
+    fn orphan(&mut self, i: u64) {
+        if self.objects.contains_key(&i) && self.table.attr(i).is_ok_and(|a| a.links == 0) { self.orphans.insert(i); }
+    }
+
+    fn collect_orphans(&mut self) {
+        self.orphans.retain(|i| {
+            if Arc::strong_count(&self.objects[i]) != 1 { return true; }
+            self.objects.remove(i);
+            self.table.nodes.remove(i);
+            false
+        });
     }
 
     fn attr(&mut self, i: u64) -> Result<&mut Attr, i32> {
@@ -43,6 +57,22 @@ impl Fs for TmpFs {
         Ok((n, OpenData::Virtual))
     }
     fn writable(&self) -> bool { true }
+    fn pin(&self, n: &Node) -> Option<Arc<TmpObject>> { self.objects.get(&ino(n).ok()?).cloned() }
+    fn anonymous(&mut self) -> Result<Node, i32> {
+        self.collect_orphans();
+        let i = self.table.next;
+        if i == u64::MAX { return Err(abi::ENOSPC); }
+        let mut a = Attr::new(S_IFREG | 0o777, 0, vec![], 0, now());
+        a.links = 0;
+        self.table.apply(vec![Edit::Put(i, a)])?;
+        self.objects.insert(i, Arc::new(TmpObject::default()));
+        self.orphans.insert(i);
+        Ok(Node::Inode(i))
+    }
+    fn maintain(&mut self, periodic: bool) -> Result<(), i32> {
+        if periodic { self.collect_orphans(); }
+        Ok(())
+    }
     fn create(&mut self, dir: &Node, name: &[u8], mode: u32, target: Vec<u8>, rdev: u64) -> Result<Node, i32> {
         let ty = mode & S_IFMT;
         if ty == S_IFLNK && (target.is_empty() || target.contains(&0)) { return Err(abi::ENOENT); }
@@ -54,10 +84,19 @@ impl Fs for TmpFs {
         Ok(Node::Inode(i))
     }
     fn unlink(&mut self, dir: &Node, name: &[u8], rmdir: bool) -> Result<(), i32> {
-        self.table.apply(self.table.unlink(ino(dir)?, name, rmdir, now())?)
+        let dir = ino(dir)?;
+        let i = self.table.lookup(dir, name)?;
+        self.table.apply(self.table.unlink(dir, name, rmdir, now())?)?;
+        self.orphan(i);
+        self.collect_orphans();
+        Ok(())
     }
     fn rename(&mut self, from: &Node, src: &[u8], to: &Node, dst: &[u8]) -> Result<(), i32> {
-        self.table.apply(self.table.rename(ino(from)?, src, ino(to)?, dst, now())?)
+        let to = ino(to)?;
+        let prev = self.table.lookup(to, dst).ok();
+        self.table.apply(self.table.rename(ino(from)?, src, to, dst, now())?)?;
+        if let Some(i) = prev { self.orphan(i); self.collect_orphans(); }
+        Ok(())
     }
     fn link(&mut self, n: &Node, dir: &Node, name: &[u8]) -> Result<(), i32> {
         self.table.apply(self.table.link(ino(n)?, ino(dir)?, name, now())?)

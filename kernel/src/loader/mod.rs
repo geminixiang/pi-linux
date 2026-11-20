@@ -134,17 +134,21 @@ impl<'a> Elf<'a> {
 pub(crate) fn load(
     fs: &Vfs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
 ) -> Result<Image, i32> {
-    load_in(Mm::new(1 << 30)?, fs, None, path, argv, env, interpreter)
+    load_in(Mm::new(1 << 30)?, fs, None, path, argv, env, interpreter, None)
 }
 
 pub(crate) fn load_in(
     mut mm: Mm, fs: &Vfs, cwd: Option<&DirPath>, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
+    mut opened: Option<Arc<FileSource>>,
 ) -> Result<Image, i32> {
     let mut resolved = path.to_vec();
     let mut args: Vec<Vec<u8>> = argv.iter().map(|arg| arg.to_vec()).collect();
     let mut depth = 0;
     let (bytes, source) = loop {
-        let (bytes, source) = fs.read_elf(cwd, &resolved)?;
+        let (bytes, source) = match opened.take() {
+            Some(source) => (source.read_all()?, source),
+            None => fs.read_elf(cwd, &resolved)?,
+        };
         let Some(script) = bytes.strip_prefix(b"#!") else { break (bytes, source); };
         if depth == 5 { return Err(crate::abi::ELOOP); }
         depth += 1;
