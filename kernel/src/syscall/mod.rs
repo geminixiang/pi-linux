@@ -138,7 +138,7 @@ impl Syscalls {
             IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | FSTAT | GETDENTS64 | DUP | DUP3 | LSEEK => self.file_call(files, mm, fs, nr, args),
             GETCWD | CHDIR | FCHDIR | MKNODAT | MKDIRAT | UNLINKAT | SYMLINKAT | LINKAT | RENAMEAT | RENAMEAT2
             | FACCESSAT | FACCESSAT2 | READLINKAT | FCHMOD | FCHMODAT | FCHOWNAT | FCHOWN | UTIMENSAT
-            | SYNC | FSYNC | FDATASYNC | TRUNCATE | FTRUNCATE | UMASK | STATFS | FSTATFS => self.path_call(files, mm, fs, nr, args),
+            | SYNC | FSYNC | FDATASYNC | TRUNCATE | FTRUNCATE | FALLOCATE | UMASK | STATFS | FSTATFS => self.path_call(files, mm, fs, nr, args),
             // Live execve and the process and signal calls are dispatched by the task loop.
             _ => return Outcome::Unsupported,
         };
@@ -243,7 +243,7 @@ impl Syscalls {
         let Fd::File(file) = files.kind(self.fd(fd)?) else { return Err(if sharing == MAP_SHARED { ENOTSUP } else { EACCES }); };
         if sharing == MAP_PRIVATE { return mm.mmap_file(addr, len, prot, fixed, file.map_file(fs)?, off); }
         match file.map_shared_file(fs, mm.pool_frames(), prot)? {
-            SharedFile::Live(file) => mm.mmap_live(addr, len, prot, fixed, file, off),
+            SharedFile::Live { file, may_write } => mm.mmap_live(addr, len, prot, fixed, file, off, may_write),
             SharedFile::Snapshot(file) => mm.mmap_shared_snapshot(addr, len, prot, fixed, file, off),
         }
     }
@@ -274,7 +274,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         STATFS => "statfs", FSTATFS => "fstatfs", MEMFD_CREATE => "memfd_create",
         EXIT => "exit", EXIT_GROUP => "exit_group", GETTID => "gettid", SET_TID_ADDRESS => "set_tid_address", FUTEX => "futex", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
-        MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", PSELECT6 => "pselect6", UNAME => "uname",
+        FALLOCATE => "fallocate", MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", PSELECT6 => "pselect6", UNAME => "uname",
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
         CLOCK_GETRES => "clock_getres",
         GETTIMEOFDAY => "gettimeofday", GETRANDOM => "getrandom",

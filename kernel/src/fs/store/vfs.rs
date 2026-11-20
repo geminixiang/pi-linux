@@ -59,6 +59,7 @@ impl Fs for StoreFs {
     fn read_at(&self, n: &Node, buf: &mut [u8], off: u64) -> Result<usize, i32> { self.read_at(ino(n)?, buf, off) }
     fn write_at(&mut self, n: &Node, buf: &[u8], off: u64) -> Result<usize, i32> { self.write_at(ino(n)?, buf, off) }
     fn truncate(&mut self, n: &Node, size: u64) -> Result<(), i32> { self.truncate(ino(n)?, size) }
+    fn allocate(&mut self, n: &Node, off: u64, end: u64) -> Result<(), i32> { self.allocate(ino(n)?, off, end) }
     fn sync(&mut self) -> Result<(), i32> { self.sync() }
     fn maintain(&mut self, periodic: bool) -> Result<(), i32> { self.maintain(periodic) }
     fn close(&mut self, reliable: bool) -> Result<(), i32> {

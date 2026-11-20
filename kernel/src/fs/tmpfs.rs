@@ -39,8 +39,12 @@ impl TmpFs {
         });
     }
 
-    fn resize_live(&mut self, i: u64, size: u64) {
+    fn set_size(&mut self, i: u64, size: u64) -> Result<(), i32> {
+        let a = self.attr(i)?;
+        a.size = size;
+        a.times[1..].fill(now());
         if let Some(file) = self.live.get_mut().get(&i).and_then(Weak::upgrade) { file.resize(size); }
+        Ok(())
     }
 
     fn attr(&mut self, i: u64) -> Result<&mut Attr, i32> {
@@ -63,6 +67,7 @@ impl Fs for TmpFs {
         Ok((n, OpenData::Virtual))
     }
     fn writable(&self) -> bool { true }
+    fn writable_shared_maps(&self) -> bool { true }
     fn pin(&self, n: &Node) -> Option<Arc<TmpObject>> { self.objects.get(&ino(n).ok()?).cloned() }
     fn anonymous(&mut self) -> Result<Node, i32> {
         self.collect_orphans();
@@ -136,25 +141,23 @@ impl Fs for TmpFs {
     }
     fn write_at(&mut self, n: &Node, data: &[u8], off: u64) -> Result<usize, i32> {
         let i = ino(n)?;
-        let wrote = self.object(i)?.write_at(&self.pool, data, off)?;
-        if wrote != 0 {
-            let a = self.attr(i)?;
-            let size = a.size.max(off + wrote as u64);
-            a.size = size;
-            a.times[1..].fill(now());
-            self.resize_live(i, size);
-        }
+        let size = self.table.attr(i)?.size;
+        let wrote = self.object(i)?.write_at(&self.pool, data, off, size)?;
+        if wrote != 0 { self.set_size(i, size.max(off + wrote as u64))?; }
         Ok(wrote)
     }
     fn truncate(&mut self, n: &Node, len: u64) -> Result<(), i32> {
         if len > i64::MAX as u64 { return Err(abi::EOVERFLOW); }
         let i = ino(n)?;
-        self.object(i)?.truncate(len);
-        let a = self.attr(i)?;
-        a.size = len;
-        a.times[1..].fill(now());
-        self.resize_live(i, len);
-        Ok(())
+        self.object(i)?.truncate(self.table.attr(i)?.size, len);
+        self.set_size(i, len)
+    }
+
+    fn allocate(&mut self, n: &Node, off: u64, end: u64) -> Result<(), i32> {
+        let i = ino(n)?;
+        let size = self.table.attr(i)?.size;
+        self.object(i)?.allocate(&self.pool, off, end, size)?;
+        self.set_size(i, size.max(end))
     }
 }
 
@@ -169,7 +172,26 @@ mod tests {
         let mut fs = TmpFs::new(19, mm.pool_frames(), 0o777);
         let node = fs.create(&fs.root(), b"live", S_IFREG | 0o600, vec![], 0).unwrap();
         let live = fs.map_live(&node, mm.pool_frames()).unwrap();
-        mm.mmap_live(FLOOR, 8 * PAGE, READ, true, live.clone(), 0).unwrap();
+        mm.mmap_live(FLOOR, 8 * PAGE, READ, true, live.clone(), 0, false).unwrap();
         super::super::store::tests::live::exercise(&mut fs, &node, &live, &mut mm);
+    }
+
+    #[test]
+    fn failed_preallocation_leaves_tmpfs_bytes_size_and_frames_unchanged() {
+        let mm = Mm::new(4 * PAGE as usize).unwrap();
+        let mut fs = TmpFs::new(19, mm.pool_frames(), 0o777);
+        let node = fs.create(&fs.root(), b"live", S_IFREG | 0o600, vec![], 0).unwrap();
+        assert_eq!(fs.write_at(&node, b"keep", 0).unwrap(), 4);
+        assert_eq!(fs.allocate(&node, PAGE, 4 * PAGE), Err(abi::ENOSPC));
+        assert_eq!(fs.getattr(&node).unwrap().size, 4);
+        let live = fs.map_live(&node, mm.pool_frames()).unwrap();
+        let mut pages = 0;
+        live.inspect(|_, _, _| pages += 1);
+        assert_eq!(pages, 1);
+        assert_eq!(fs.allocate(&node, PAGE, 3 * PAGE), Ok(()));
+        assert_eq!(fs.getattr(&node).unwrap().size, 3 * PAGE as i64);
+        let mut got = [0; 4];
+        assert_eq!(fs.read_at(&node, &mut got, 0).unwrap(), 4);
+        assert_eq!(&got, b"keep");
     }
 }

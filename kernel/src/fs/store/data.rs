@@ -5,6 +5,29 @@ use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
+#[cfg(target_os = "android")]
+fn reserve(f: &File, off: u64, end: u64, _: u64) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let err = unsafe { libc::posix_fallocate(f.as_raw_fd(), off as i64, (end - off) as i64) };
+    if err == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(err)) }
+}
+
+#[cfg(not(target_os = "android"))]
+fn reserve(f: &File, mut off: u64, end: u64, old: u64) -> io::Result<()> {
+    // Darwin's F_PREALLOCATE starts at physical EOF, not an arbitrary logical
+    // range. Materialize the requested range without changing existing bytes.
+    let mut buf = [0; 64 * 1024];
+    while off < end {
+        let len = (end - off).min(buf.len() as u64) as usize;
+        let keep = old.saturating_sub(off).min(len as u64) as usize;
+        f.read_exact_at(&mut buf[..keep], off)?;
+        buf[keep..len].fill(0);
+        f.write_all_at(&buf[..len], off)?;
+        off += len as u64;
+    }
+    Ok(())
+}
+
 impl StoreFs {
     pub(super) fn bucket(&self, ino: u64) -> PathBuf { self.disk.obj.join(format!("{:02x}", ino & 255)) }
     pub(super) fn object_path(&self, ino: u64) -> PathBuf { self.bucket(ino).join(format!("{ino:016x}")) }
@@ -88,6 +111,26 @@ impl StoreFs {
             self.resize_live(ino, len);
             Ok(())
         }
+    }
+
+    pub(super) fn allocate(&mut self, ino: u64, off: u64, end: u64) -> Result<(), i32> {
+        #[cfg(feature = "xlat")]
+        let _phase = crate::profile::scope(crate::profile::STORE);
+        self.writable()?;
+        let mut a = self.regular(ino)?.clone();
+        let old = a.size;
+        a.size = old.max(end);
+        let size = a.size;
+        self.disk.before_object_changes()?;
+        let f = self.object(ino, true).map_err(map_error)?;
+        self.dirty.insert(ino);
+        if let Err(e) = reserve(&f, off, end, old) {
+            if size > old && f.set_len(old).is_err() { self.failed = true; }
+            return Err(map_error(e));
+        }
+        self.update_after_write(ino, a, &f, old)?;
+        self.resize_live(ino, size);
+        Ok(())
     }
 
     fn resize_live(&mut self, ino: u64, size: u64) {

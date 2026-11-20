@@ -49,10 +49,12 @@ trait Fs: Send {
     fn setattr(&mut self, _: &Node, _: SetAttr) -> Result<(), i32> { Err(abi::EROFS) }
     fn list(&self, _: &Node) -> Result<Vec<HostDirent>, i32> { Err(abi::ENOTDIR) }
     fn map_file(&self, _: &Node) -> Result<FileReader, i32> { Err(abi::ENOTSUP) }
+    fn writable_shared_maps(&self) -> bool { false }
     fn map_live(&self, _: &Node, _: PoolFrames) -> Result<Arc<LiveFile>, i32> { Err(abi::ENOTSUP) }
     fn read_at(&self, _: &Node, _: &mut [u8], _: u64) -> Result<usize, i32> { Err(abi::EBADF) }
     fn write_at(&mut self, _: &Node, _: &[u8], _: u64) -> Result<usize, i32> { Err(abi::EROFS) }
     fn truncate(&mut self, _: &Node, _: u64) -> Result<(), i32> { Err(abi::EROFS) }
+    fn allocate(&mut self, _: &Node, _: u64, _: u64) -> Result<(), i32> { Err(abi::ENOTSUP) }
     fn sync(&mut self) -> Result<(), i32> { Ok(()) }
     fn maintain(&mut self, _: bool) -> Result<(), i32> { Ok(()) }
     fn close(&mut self, _: bool) -> Result<(), i32> { Ok(()) }

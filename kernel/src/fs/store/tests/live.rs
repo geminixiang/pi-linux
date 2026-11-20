@@ -6,7 +6,7 @@ fn mapped(s: &StoreFs, ino: u64, mm: &mut Mm, len: u64) -> Arc<LiveFile> {
     let node = s.pinned_node(ino);
     let live = s.live_file(&node, mm.pool_frames()).unwrap();
     assert!(Arc::ptr_eq(&live, &s.live_file(&node, mm.pool_frames()).unwrap()));
-    mm.mmap_live(FLOOR, len, READ, true, live.clone(), 0).unwrap();
+    mm.mmap_live(FLOOR, len, READ, true, live.clone(), 0, false).unwrap();
     live
 }
 

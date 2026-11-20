@@ -9,6 +9,7 @@ pub(super) struct PageKey {
     // A new mapping after a content change must not acquire an old frame.
     times: [(i64, i64); 2],
     size: u64,
+    revision: u64,
     offset: u64,
 }
 
@@ -19,21 +20,24 @@ pub(crate) enum Reader {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FileId(u64, u64, i64, [(i64, i64); 2]);
+pub(crate) struct FileId(u64, u64, i64, [(i64, i64); 2], u64);
 
-pub(crate) struct FileSource { reader: Reader, st: abi::Stat }
+pub(crate) struct FileSource { reader: Reader, st: abi::Stat, revision: u64 }
 
 impl FileSource {
-    pub(crate) fn new(reader: Reader, st: abi::Stat) -> Arc<Self> { Arc::new(Self { reader, st }) }
+    pub(crate) fn new(reader: Reader, st: abi::Stat) -> Arc<Self> {
+        let revision = match &reader { Reader::Tmp(f) => f.snapshot_revision(), _ => 0 };
+        Arc::new(Self { reader, st, revision })
+    }
 
     pub(crate) fn identity(&self) -> FileId {
         let st = self.st;
-        FileId(st.dev, st.ino, st.size, [st.times[1], st.times[2]])
+        FileId(st.dev, st.ino, st.size, [st.times[1], st.times[2]], self.revision)
     }
 
     fn page(&self, offset: u64) -> PageKey {
         let st = self.st;
-        PageKey { dev: st.dev, ino: st.ino, times: [st.times[1], st.times[2]], size: st.size.max(0) as u64, offset }
+        PageKey { dev: st.dev, ino: st.ino, times: [st.times[1], st.times[2]], size: st.size.max(0) as u64, revision: self.revision, offset }
     }
 
     pub(crate) fn read_all(&self) -> Result<Vec<u8>, i32> {

@@ -34,9 +34,11 @@ impl OwnedPage {
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), (self.frame as *mut u8).add(offset), bytes.len()); }
     }
 
-    pub(crate) fn clear_tail(&mut self, offset: usize) {
-        assert!(offset <= PAGE as usize);
-        unsafe { std::ptr::write_bytes((self.frame as *mut u8).add(offset), 0, PAGE as usize - offset); }
+    pub(crate) fn clear_tail(&mut self, offset: usize) { self.zero(offset, PAGE as usize); }
+
+    pub(super) fn zero(&mut self, start: usize, end: usize) {
+        assert!(start <= end && end <= PAGE as usize);
+        unsafe { std::ptr::write_bytes((self.frame as *mut u8).add(start), 0, end - start); }
     }
 }
 

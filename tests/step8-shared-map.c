@@ -115,7 +115,7 @@ static void shrink_mapped_tail(long fd, Mapping p) {
     await_child(pid);
 }
 
-static void regular(const char *path, int pi) {
+static void regular(const char *path, int pi, int tmp) {
     long rw = open_file(path, OPEN_RDWR | OPEN_CREATE | OPEN_EXCL);
     long ro = open_file(path, OPEN_RDONLY);
     CHECK(rw >= 0 && ro >= 0);
@@ -132,7 +132,8 @@ static void regular(const char *path, int pi) {
     fork_writes(rw, ro, p);
     writable_never(ro, p);
     if (pi) {
-        CHECK(mapping(rw, PAGE, WRITE, 0) == -EINVAL && mapping(ro, PAGE, EXEC, 0) == -EINVAL);
+        if (!tmp) CHECK(mapping(rw, PAGE, WRITE, 0) == -EINVAL);
+        CHECK(mapping(ro, PAGE, EXEC, 0) == -EINVAL);
         CHECK(SYS(226,p,PAGE,EXEC,0) == -EINVAL);
         put(rw, 2*PAGE, "D", 1);
         shrink_mapped_tail(rw, p);
@@ -296,13 +297,98 @@ static void kill_workload(const char *path) {
     CHECK(SYS(81,0,0,0,0) == 0);
 }
 
+static void allocation(const char *path, int pi) {
+    long fd = open_file(path, OPEN_RDWR | OPEN_CREATE | OPEN_EXCL);
+    long ro = open_file(path, OPEN_RDONLY);
+    CHECK(fd >= 0 && ro >= 0);
+    put(fd, 0, "preserved", 9);
+    Mapping p = map(ro, 3*PAGE, 0);
+    CHECK(p[0] == 'p');
+    CHECK(SYS(47,fd,0,PAGE+17,PAGE+17) == 0);
+    CHECK(p[0] == 'p' && p[PAGE-1] == 0 && p[2*PAGE+33] == 0);
+    CHECK(SYS(47,fd,0,0,9) == 0);
+    CHECK(SYS(47,ro,0,0,PAGE) == -9);
+    CHECK(SYS(47,fd,0,0,0) == -EINVAL && SYS(47,fd,0,-1,1) == -EINVAL);
+    if (pi) CHECK(SYS(47,fd,1,3*PAGE,PAGE) == -95); // KEEP_SIZE is not needed by our Go
+    char c = 1;
+    CHECK(SYS(67,fd,&c,1,2*PAGE+33) == 1 && c == 0);
+    CHECK(SYS(67,fd,&c,1,2*PAGE+34) == 0);
+    CHECK(SYS(67,fd,&c,1,0) == 1 && c == 'p');
+    CHECK(SYS(215,p,3*PAGE,0,0) == 0);
+    shut(ro); shut(fd);
+    CHECK(SYS(35,-100,path,0,0) == 0);
+}
+
+static void writable_shared(long fd, int pi) {
+    put(fd, PAGE, "E", 1);
+    long snap = call(222,0,PAGE,READ,2,fd,PAGE);
+    CHECK(snap > 0);
+    Mapping old = (Mapping)snap;
+    CHECK(*old == 'E');
+    Mapping p = map(fd, 2*PAGE, PAGE);
+    CHECK(*p == 'E');
+    CHECK(SYS(226,p,PAGE,READ | WRITE,0) == 0);
+    *p = 'P';
+    char c;
+    CHECK(SYS(67,fd,&c,1,PAGE) == 1 && c == 'P');
+    if (pi) {
+        CHECK(*old == 'E');
+        CHECK(SYS(226,p,PAGE,READ | EXEC,0) == -EINVAL);
+        CHECK(mapping(fd,PAGE,READ | WRITE | EXEC,0) == -EINVAL);
+    }
+    long fresh = call(222,0,PAGE,READ,2,fd,PAGE);
+    CHECK(fresh > 0 && *(Mapping)fresh == 'P');
+    Mapping alias = (Mapping)mapping(fd, PAGE, READ | WRITE, PAGE);
+    CHECK((long)alias > 0);
+    long pid = SYS(220,17,0,0,0);
+    CHECK(pid >= 0);
+    if (!pid) {
+        CHECK(*p == 'P');
+        *p = 'C';
+        CHECK(*alias == 'C');
+        finish(0);
+    }
+    await_child(pid);
+    CHECK(*p == 'C' && *alias == 'C');
+    CHECK(SYS(67,fd,&c,1,PAGE) == 1 && c == 'C');
+    if (pi) {
+        trim(fd, PAGE);
+        CHECK(*p == 0 && *alias == 0);
+        expect_bus(map(fd,PAGE,PAGE)); // fresh PTE must still get BUS_ADRERR
+        *p = 'x'; // an out-of-range store through a retained PTE cannot promote file bytes
+        CHECK(SYS(67,fd,&c,1,PAGE) == 0);
+        trim(fd, PAGE+1);
+        CHECK(*p == 0 && *alias == 0);
+        p[1] = 'y';
+        put(fd, PAGE+2, "Z", 1); // clear the gap when a descriptor write extends EOF
+        CHECK(p[1] == 0 && p[2] == 'Z');
+        p[3] = 'w';
+        CHECK(SYS(47,fd,0,PAGE+3,1) == 0 && p[3] == 0);
+    }
+    shut(fd);
+    *alias = 'Q';
+    CHECK(*p == 'Q');
+    CHECK(SYS(215,p,2*PAGE,0,0) == 0 && SYS(215,alias,PAGE,0,0) == 0);
+    CHECK(SYS(215,snap,PAGE,0,0) == 0 && SYS(215,fresh,PAGE,0,0) == 0);
+}
+
 int guest_main(u64 argc, const char **argv) {
     CHECK(argc >= 2);
-    if (argc == 3 && argv[2][0] == 'k') kill_workload(argv[1]);
-    else if (argc == 3 && argv[2][0] == 'h') host_snapshot(argv[1]);
-    else {
-        regular(argv[1], argc == 3);
-        if (argc == 3) { concurrent(argv[1]); memfd(); }
+    const char *mode = argc == 3 ? argv[2] : "";
+    if (*mode == 'k') kill_workload(argv[1]);
+    else if (*mode == 'h') host_snapshot(argv[1]);
+    else if (*mode == 'a') allocation(argv[1], mode[1] == 'p');
+    else if (*mode == 'w') {
+        long fd = open_file(argv[1], OPEN_RDWR | OPEN_CREATE | OPEN_EXCL);
+        CHECK(fd >= 0);
+        writable_shared(fd, mode[1] == 'p');
+        CHECK(SYS(35,-100,argv[1],0,0) == 0);
+        fd = SYS(279,"writable",1,0,0);
+        CHECK(fd >= 0);
+        writable_shared(fd, mode[1] == 'p');
+    } else {
+        regular(argv[1], *mode == 'p', *mode == 'p' && mode[1] == 't');
+        if (*mode == 'p') { concurrent(argv[1]); memfd(); }
     }
     static const char ok[] = "shared map: passed\n";
     CHECK(SYS(64,1,ok,sizeof ok-1,0) == sizeof ok-1);

@@ -1,4 +1,4 @@
-# Live file pages: read-only shared file mappings that follow `write()`
+# Live file pages: shared mappings that follow `write()`
 
 Written 2026-11-21 for the [step 8 follow-up decision](decisions.md). It is a design; it changes no code. It answers the eight questions asked for this follow-up in order (§1–§8), then lists what was rejected and what I do not know. It was revised the same day for the user's four answers (below) and for the store's coming orphan model (§4). Where it differs from design.md §2 "Files in memory", which planned one page cache with writable shared mappings, this document is the newer one. Statements marked *measured* come from this repository's results or from `build/step8/` on the development Mac; everything else about cost is an estimate and says so.
 
@@ -15,14 +15,18 @@ The first version of this document asked four questions. The answers are recorde
 
 ## Summary
 
-**Decision.** A regular file that is mapped `MAP_SHARED` gets one *live file* object per inode. Its pages are pool frames found by `(device, inode, page index)`. Every shared mapping of the file, in every address space, maps those same frames read-only. The file system that owns the file keeps them equal to the file: StoreFs copies the bytes of each completed write into the frames that are resident, and TmpFs needs no copy because its file contents already are pool frames. Nothing is ever written back from a frame to a file, because no shared file mapping can be written.
+**Decision.** A regular file mapped `MAP_SHARED` on StoreFs or TmpFs gets one *live file* per inode. Its pages are pool frames found by `(device, inode, page index)` and shared by all mappers. StoreFs publishes descriptor writes into its read-only frames. TmpFs already stores the file in pool frames, so it can also map those frames writable without copying or writing anything back. HostFs still uses the read-only lazy snapshot cache.
 
 - **Truth stays where it is.** For StoreFs the object file and the journal are the truth, exactly as today; frames are a copy that can be dropped whenever no page table points at them. `read()` is not changed and does not look at frames.
 - **One lock orders everything.** Faults that fill a frame, writes that publish into it and truncates that zero or remove it all run under the kernel lock. Translated code reads frames without a lock, and what it can observe is what a Linux process observes when another process calls `write()` on a file it has mapped.
 - **Nothing here stops another address space.** Publishing bytes changes no page-table entry, and a shrink zeroes frames in place instead of unmapping them (U1).
 - **The snapshot cache is not touched.** Private mappings and every ELF segment keep using frames keyed by file revision, so a `write()` never changes bytes under translated code.
 
-Commits 1, 2, 4 and 5 are implemented. The [Step 8 rerun](step8-results.md#shared-mapping-results) found a new Go gate: the linker needs a writable mapping of its output under `/tmp`, not just a read-only mapping of archives. Writable mappings are still refused pending the decision recorded there.
+**Follow-up decision (2026-11-21): writable `MAP_SHARED` on TmpFs only.** The [native Go linker trace](step8-results.md#shared-mapping-results) showed a mode-0 `fallocate`, then a writable shared mapping of the output under `/tmp`. `/tmp`, `/dev/shm` and `memfd` may now be mapped writable from an `O_RDWR` descriptor, including a later `mprotect`. StoreFs and HostFs stay read-only, and `PROT_EXEC` is still refused on all shared mappings.
+
+- TmpFs maps the same object frames for `read`, `write` and mapped stores. A `SHARED` PTE survives fork unchanged; no dirty state, write-back or mapping-specific flush is needed. Mapped stores don't update file times. Once a file has a mapping that can write, new private/ELF snapshots get fresh revision keys rather than reusing data keyed only by timestamp.
+- Shrink still follows U1. Touched tail pages are cleared in place and keep their permissions. A later out-of-range store through a retained writable PTE can change what that alias reads, but it cannot grow the file. On growth, zero the newly exposed range before making it visible, except for bytes supplied by an extending descriptor write. A first fault beyond the rounded EOF still gets `SIGBUS`. This does not serialize racing guest stores.
+- `fallocate` mode 0 reserves the requested range and grows EOF if needed. TmpFs reserves missing pool frames before publishing a new size; insufficient space returns `ENOSPC` and drops the partial reservation. StoreFs reserves the object range before its usual metadata commit. Android uses `posix_fallocate`; Darwin materializes the requested bytes without changing existing data. The traced Go linker uses mode 0, so `FALLOC_FL_KEEP_SIZE` and other flags remain unsupported.
 
 ### Terms
 
@@ -77,11 +81,11 @@ struct FramePool { /* … */ live: BTreeMap<(u64, u64, u64), u64> }   // device,
 
 A frame is *mapped* exactly when its count is above 1. No list of mappers is kept.
 
-**The fault** (a read; a shared file `Vma` never has W or X, §5):
+**The fault** (read, or write on a writable TmpFs `Vma`; shared `Vma`s never have X, §5):
 
 1. Page index = `(live.offset + address − vma start) / 4096`. If `index × 4096 ≥ size`: fail with a bus error (§3).
 2. StoreFs: look `(device, inode, index)` up under the pool mutex. On a miss release the mutex, read `min(4096, size − index × 4096)` bytes from the object into a buffer (a short host read leaves zeros, as `FileSource::load` does), take the mutex again, look again, allocate, copy, insert. TmpFs: take the object's page at that offset; if it is a hole, put a zero page into the object first, so that a later `write()` lands in the frame that is mapped.
-3. Retain the frame and install `frame | SHARED | R`. The retain comes before the page-table path is allocated, because that allocation can reclaim (the comment in `ensure_file` says why).
+3. Retain the frame and install `frame | SHARED` with the VMA’s access bits. The retain comes before the page-table path is allocated, because that allocation can reclaim (the comment in `ensure_file` says why).
 
 This adds an entry and removes none, so it runs with sibling tasks in translated code, like any read fault today (`fault_needs_stop` is false for reads).
 
@@ -131,7 +135,7 @@ One rule covers every case:
 
 **The journal order is untouched.** Data-before-metadata is a statement about the object and the journal: the `pwrite` still comes before the record, a shrink still records before it cuts, and `fsync` still syncs object then journal. Frames are not durable state. They are updated last so that a mapping never shows bytes beyond a size that failed to commit. Recovery cannot see that frames ever existed.
 
-**Why no write-back and no dirty state.** A frame is only ever changed by step 3, after the object. So there is nothing to flush at `msync`, `munmap`, exit, `fsync` or `pl_close`, and the kill test's contract does not grow a clause. This is what keeping shared file mappings read-only buys, and it is the reason the design can be small.
+**Why no write-back and no dirty state.** A StoreFs frame is only changed after the object; a TmpFs frame already is the file data. There is nothing to write back at `munmap`, exit, `fsync` or `pl_close`, and the kill test's contract does not change.
 
 **Why copy from the caller's buffer.** The bytes are in hand; reading the pages back from the object would cost a host call per resident page and gain nothing, since the rule above already says exactly which bytes the object took.
 
@@ -171,7 +175,7 @@ One rule covers every case:
 
 **The fault beyond the end.** A fault is taken only for a page the address space has no entry for. If its index is at or beyond the page-rounded size, `Mm::fault` returns an error of its own, distinct from `EFAULT`, whether or not another process still holds a zeroed frame for that page. `translator_exit` turns it into `Event::fault(SIGBUS, 2, address)`. Today `SIGBUS` is raised only for alignment, with code 1. `copy_in` maps the error to `EFAULT` as it does every fault that is not `ENOMEM`.
 
-**Growing.** `ftruncate` to a larger size or a write beyond the end stores the new size; nothing else. The old last page already ends in zeros (it was filled that way, or zeroed by the last shrink, and no mapping could write it). A page beyond it is either not resident or a zeroed frame kept by an earlier shrink. A page that raised `SIGBUS` before is filled from the object, or mapped to the kept frame, when it is touched again.
+**Growing.** StoreFs only needs to publish size (and bytes from the descriptor write): its padding and retained tail already contain zeros. For TmpFs, clear newly exposed bytes that an out-of-range mapped store may have changed, as described in the follow-up above. A page that raised `SIGBUS` before can fault in after growth.
 
 **What the decision gives up.** A process that keeps reading a page it had touched, after another process cut the file below it, continues with zeros where Linux stops it. `MADV_DONTNEED` or a new `mmap` gets the Linux behaviour back for that process, because the entry is gone and the next touch faults. The trigger to revisit is in the decision table at the top.
 
@@ -207,19 +211,21 @@ One rule covers every case:
 | Mapping | Frames | Follows a later `write()` | W | X |
 | --- | --- | --- | --- | --- |
 | `MAP_PRIVATE` of a file; every ELF segment | snapshot cache, keyed by revision | no (accepted on 2026-11-20) | copy on write | yes, with the `CODE` note |
-| `MAP_SHARED` of a file | live frames | yes | never | never |
+| `MAP_SHARED` on StoreFs | live frames | yes | never | never |
+| `MAP_SHARED` on TmpFs | object frames | yes | from `O_RDWR` | never |
+| `MAP_SHARED` on HostFs | lazy snapshot | no guest writes | never | never |
 | `MAP_SHARED`, anonymous | the `Shared` object | — | yes | never |
 
 - **Why not one cache.** If private executable mappings used live frames, a `write()` would change bytes that blocks were translated from, in every space that mapped the file, and each of those spaces would need a stop and a flush of its arena. That is the problem design.md §9 gives for refusing executable anonymous shared memory. With two caches a live frame never has X, so the translator never reads code from it and never sets `CODE` on it; a snapshot frame never changes, so nothing translated from it goes stale. Writing to a program's file while it runs keeps today's behaviour: running images keep their snapshot, the next `exec` sees a new revision and new frames.
-- **Why shared mappings stay read-only.** A writable one would make the frame newer than the object. That brings dirty tracking, write-back at `msync`/`munmap`/exit/a timer, and an order for that write-back against the journal. None of it is needed for ICU or Go’s archive input. The user decided against it for v1; the rerun found that the Go linker needs a writable TmpFs output mapping.
+- **Why StoreFs stays read-only.** A writable StoreFs mapping would make its frame newer than the object. That needs dirty tracking and a write-back order against the journal. Writable TmpFs mappings don't have that problem: the frame is the object.
 
 | Request | Result here | Linux |
 | --- | --- | --- |
 | `mmap(MAP_SHARED)` of a regular file with `PROT_READ` or `PROT_NONE` | accepted: live on StoreFs and TmpFs, snapshot on HostFs (U3) | accepted |
 | the same with `PROT_WRITE`, descriptor not open for writing | `EACCES` | `EACCES` |
-| the same with `PROT_WRITE`, descriptor open read-write | `EINVAL`, as today; Go's telemetry falls back on it (*measured*, step 8) | accepted: deviation by decision |
+| the same with `PROT_WRITE`, descriptor open read-write | accepted on TmpFs; `EINVAL` on StoreFs (Go telemetry falls back) | accepted on writable filesystems |
 | the same with `PROT_EXEC` | `EINVAL`, as for anonymous shared memory | accepted: deviation by decision |
-| `mprotect` adding `PROT_WRITE` to a shared file mapping | `EACCES` | `EACCES` when the file was opened read-only, else accepted |
+| `mprotect` adding `PROT_WRITE` to a shared file mapping | accepted on TmpFs if mapped from `O_RDWR`; otherwise `EACCES` | `EACCES` when the file was opened read-only, else accepted |
 | `mprotect` adding `PROT_EXEC` to it | `EINVAL`: the existing check on `shared`, extended to `live` | accepted |
 | `mprotect` to `PROT_NONE` and back to `PROT_READ` | accepted; entries lose and regain R on the existing paths | accepted |
 | a write-only, `O_PATH` or non-regular descriptor | `EACCES`, `EBADF`, `ENOTSUP`: what `OpenNode::map_file` returns today | `EACCES`, `EBADF`, `ENODEV` |
@@ -243,7 +249,7 @@ One rule covers every case:
 
 **The one thing the kernel lock must order.** A fault that fills a frame reads the object and then inserts the frame; a write changes the object and then the frames. Both hold the kernel lock from start to end, so a fill never inserts bytes that a concurrent write has already replaced. The pool mutex alone would not give this (the fill releases it around the host read), which is why publishing is done by the store under the kernel lock and not by some later, lock-free step.
 
-**The copy-out fast path** of `9dbc7aa` is not affected. `check_copy_out` wants a private entry with W; a live entry has `SHARED` and no W, so a guest buffer inside a live mapping takes the stopped path and gets `EFAULT` there, like any read-only page.
+**The copy-out fast path** of `9dbc7aa` is not affected. `check_copy_out` wants a private entry with W. A live entry has `SHARED`, so a guest buffer inside one takes the stopped path. The stopped path respects the VMA permissions and does not COW a writable TmpFs frame.
 
 **What was not built.** Removing touched pages from every mapping on a shrink, so that they raise `SIGBUS`, is the only operation that would have needed a stop of other spaces. It is described under Rejected so that it can be picked up if the trigger of U1 fires.
 
@@ -332,7 +338,7 @@ Details and links are in [references.md](references.md#step-8-follow-up-shared-f
 ## Deviations from Linux this design adds or keeps
 
 - **After a file shrinks, a page beyond the new end that a process had already touched through a shared mapping reads as zeros instead of raising `SIGBUS`** (U1). A page it had not touched raises `SIGBUS` as on Linux. Revisit when a goal program relies on `SIGBUS` after a concurrent shrink; the mechanism is under Rejected.
-- A shared file mapping cannot be made writable or executable; `mmap` and `mprotect` refuse (table in §5).
+- Shared file mappings cannot be executable. Only TmpFs files mapped from `O_RDWR` can be made writable (table in §5). A writable TmpFs alias retained by U1 can still take stores beyond EOF; growth does not promote those bytes into the file.
 - A private mapping keeps its snapshot across a later `write()` and across a shrink (kept from step 4).
 - A mapped clean page is never evicted; a process that touches more shared file pages than the pool holds is killed (U4).
 - Futex words in a shared file mapping are keyed per process.

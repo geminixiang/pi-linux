@@ -4,7 +4,7 @@ use crate::host::DirStream;
 
 pub(super) enum OpenData { Host(Arc<HostFile>, bool), Virtual, Path, FifoRead }
 
-pub(crate) enum SharedFile { Snapshot(Arc<FileSource>), Live(Arc<LiveFile>) }
+pub(crate) enum SharedFile { Snapshot(Arc<FileSource>), Live { file: Arc<LiveFile>, may_write: bool } }
 
 fn path_flags(flags: u32) -> u32 {
     if flags & O_PATH != 0 { flags & (O_PATH | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW) } else { flags }
@@ -133,12 +133,13 @@ impl OpenNode {
     pub(crate) fn map_shared_file(&self, fs: &Vfs, pool: PoolFrames, prot: u8) -> Result<SharedFile, i32> {
         let st = self.mappable_stat(fs)?;
         if prot & crate::mm::EXEC != 0 { return Err(EINVAL); }
-        if prot & crate::mm::WRITE != 0 {
-            return Err(if self.flags & O_ACCMODE == O_RDONLY { EACCES } else { EINVAL });
-        }
+        let backend = fs.backend(&self.node);
+        let rw = self.flags & O_ACCMODE == O_RDWR;
+        let may_write = rw && backend.writable_shared_maps();
+        if prot & crate::mm::WRITE != 0 && !may_write { return Err(if rw { EINVAL } else { EACCES }); }
         match &self.data {
             OpenData::Host(file, _) => Ok(SharedFile::Snapshot(FileSource::new(FileReader::Host(file.clone()), st))),
-            OpenData::Virtual => fs.backend(&self.node).map_live(self.node.local(), pool).map(SharedFile::Live),
+            OpenData::Virtual => backend.map_live(self.node.local(), pool).map(|file| SharedFile::Live { file, may_write }),
             _ => Err(EBADF),
         }
     }
@@ -179,6 +180,10 @@ impl OpenNode {
         if self.flags & O_PATH != 0 { return Err(EBADF); }
         if self.flags & O_ACCMODE == O_RDONLY { return Err(EINVAL); }
         fs.backend_mut(&self.node).truncate(self.node.local(), len)
+    }
+    pub(crate) fn allocate(&self, fs: &mut Vfs, off: u64, end: u64) -> Result<(), i32> {
+        if self.flags & O_PATH != 0 || self.flags & O_ACCMODE == O_RDONLY { return Err(EBADF); }
+        fs.backend_mut(&self.node).allocate(self.node.local(), off, end)
     }
     pub(crate) fn setattr(&self, fs: &mut Vfs, attrs: SetAttr) -> Result<(), i32> { fs.backend_mut(&self.node).setattr(self.node.local(), attrs) }
 

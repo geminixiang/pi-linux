@@ -21,9 +21,9 @@ fn live_frame_identity_fork_split_remap_and_last_unmap() {
     let file = live(&a, 2 * PAGE, "identity");
     let LivePages::Store { file: object, .. } = &file.pages else { panic!("not StoreFs"); };
     object.write_at(b"second", PAGE).unwrap();
-    a.mmap_live(FLOOR, 2 * PAGE, READ, true, file.clone(), 0).unwrap();
+    a.mmap_live(FLOOR, 2 * PAGE, READ, true, file.clone(), 0, false).unwrap();
     let x = FLOOR + PAGE;
-    b.mmap_live(FLOOR, PAGE, READ, true, file, PAGE).unwrap();
+    b.mmap_live(FLOOR, PAGE, READ, true, file, PAGE, false).unwrap();
     a.fault(x, READ).unwrap();
     b.fault(FLOOR, READ).unwrap();
     let pte = a.pt.get(x);
@@ -60,8 +60,8 @@ fn live_profile_counts_distinct_store_and_tmp_frames_and_releases_aliases() {
     let mut mm = idle.empty_peer().unwrap();
     let store = live(&mm, PAGE, "profile");
     let tmp = Arc::new(LiveFile::tmp(12, 1, PAGE, Arc::new(Default::default()), mm.pool_frames()));
-    mm.mmap_live(FLOOR, PAGE, READ, true, store.clone(), 0).unwrap();
-    mm.mmap_live(FLOOR + PAGE, PAGE, READ, true, tmp, 0).unwrap();
+    mm.mmap_live(FLOOR, PAGE, READ, true, store.clone(), 0, false).unwrap();
+    mm.mmap_live(FLOOR + PAGE, PAGE, READ, true, tmp, 0, false).unwrap();
     mm.fault(FLOOR, READ).unwrap();
     mm.fault(FLOOR + PAGE, READ).unwrap();
     store.publish(33, b"publish", PAGE);
@@ -81,7 +81,7 @@ fn live_profile_counts_distinct_store_and_tmp_frames_and_releases_aliases() {
 fn reclaim_prefers_idle_live_then_snapshot_and_never_takes_mapped_frames() {
     let mut mm = Mm::new(6 * PAGE as usize).unwrap();
     let live = live(&mm, 2 * PAGE, "reclaim");
-    mm.mmap_live(FLOOR, 2 * PAGE, READ, true, live.clone(), 0).unwrap();
+    mm.mmap_live(FLOOR, 2 * PAGE, READ, true, live.clone(), 0, false).unwrap();
     let snap = FileSource::new(FileReader::Store { file: file(PAGE, "reclaim-snapshot"), _inode: Arc::new(42) },
         crate::abi::Stat { ino: 42, size: PAGE as i64, ..Default::default() });
     let addr = FLOOR + 2 * PAGE;
@@ -106,8 +106,8 @@ fn first_fault_past_eof_is_bus_even_if_a_peer_retains_the_page() {
     let mut a = Mm::new(16 * PAGE as usize).unwrap();
     let mut b = a.empty_peer().unwrap();
     let file = live(&a, 2 * PAGE, "eof");
-    a.mmap_live(FLOOR, 3 * PAGE, READ, true, file.clone(), 0).unwrap();
-    b.mmap_live(FLOOR, 3 * PAGE, READ, true, file.clone(), 0).unwrap();
+    a.mmap_live(FLOOR, 3 * PAGE, READ, true, file.clone(), 0, false).unwrap();
+    b.mmap_live(FLOOR, 3 * PAGE, READ, true, file.clone(), 0, false).unwrap();
     assert_eq!(a.fault(FLOOR + 2 * PAGE, READ), Err(FILE_BUS));
     a.fault(FLOOR + PAGE, READ).unwrap();
     file.size.store(PAGE, Relaxed); // unchanged zero page models a retained truncated tail

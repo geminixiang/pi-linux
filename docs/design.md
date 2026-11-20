@@ -197,7 +197,8 @@ The TLB stays as in probe 1: 256 entries of `{tag, addend}` per task, index from
 | write, entry without W, frame reference count 1 and not in the page cache | set W |
 | write, entry without W, frame shared | allocate, copy 4 KiB, point the entry at the copy with W, drop one reference |
 | write, entry has CODE | flush the mm's code cache, clear CODE, then one of the two rows above |
-| shared file mapping, write or execute | not permitted; `mmap` and `mprotect` cannot grant W or X |
+| shared file mapping, write | allowed on TmpFs from `O_RDWR`; update the object frame, no COW |
+| shared file mapping, execute | not permitted; `mmap` and `mprotect` cannot grant X |
 
 ### The operations
 
@@ -214,7 +215,7 @@ The TLB stays as in probe 1: 256 entries of `{tag, addend}` per task, index from
 There are two caches. See [live file pages](page-cache.md) for the Step 8 design and its limits.
 
 - Private file mappings and ELF segments share read-only snapshot frames keyed by device, inode, revision and page offset. A private write copies the frame. Descriptor writes do not update the snapshot frames.
-- Read-only shared StoreFs mappings share live frames keyed by device, inode and page offset. The object and journal are still authoritative: descriptor writes publish into resident frames after updating the object and metadata. A live mapping pins its inode through unlink. TmpFs maps its own object frames, so there is no extra copy. Neither backend writes pages back.
+- Read-only shared StoreFs mappings share live frames keyed by device, inode and page offset. The object and journal are still authoritative: descriptor writes publish into resident frames after updating the object and metadata. A live mapping pins its inode through unlink. TmpFs maps its own object frames and allows W from `O_RDWR`, so descriptor I/O and mapped stores see the same bytes. Neither backend writes pages back.
 - Shrinking clears mapped pages in place; it removes no PTEs and does not stop another address space. A first fault on a page wholly beyond EOF raises `SIGBUS`, even if a peer has that page mapped. Cache reclaim skips mapped frames.
 - Read-only shared HostFs mappings use the lazy snapshot cache. Host-side edits may show on a later page fill, but do not update an existing frame. There is no whole-file snapshot at `mmap` time.
 
@@ -890,7 +891,7 @@ Shared writable file mappings and truncation semantics; permission checks for no
 - Existing `MAP_PRIVATE` mappings can keep older cached pages after a file `write()`. POSIX leaves that visibility unspecified. Revisit if a program in the goal corpus privately maps a file and expects to see another process's `write()` to it.
 - Anonymous `MAP_SHARED` works for data and futexes, but `mmap` and `mprotect` reject `PROT_EXEC` on shared mappings with `EINVAL`. A write through another mm's alias cannot invalidate translated code with a stop confined to the writer's mm. Revisit for a guest JIT that maps the same memory writable and executable through shared aliases (as some JavaScript engines do); none of python3, git, curl, apk or BusyBox does this.
 - Truncating a privately mapped file can leave its existing snapshot pages unchanged. A shared StoreFs/TmpFs page wholly beyond the new EOF reads as zeros if that address space already touched it; a first touch raises `SIGBUS` as on Linux. Revisit when a goal program relies on `SIGBUS` after a concurrent shrink.
-- Shared file mappings cannot be writable or executable. Futex words on these mappings use a per-address-space key. A read-only shared HostFs mapping may see a host edit on first touch but does not see it on a resident frame.
+- Shared file mappings cannot be executable. Only TmpFs shared file mappings can be writable. Futex words on these mappings use a per-address-space key. A read-only shared HostFs mapping may see a host edit on first touch but does not see it on a resident frame.
 - The pool cannot reclaim a mapped clean page. If allocation still fails after reclaiming idle cache frames, the faulting process is killed instead of paging out another mapping.
 - A block that overwrites its own later instructions finishes with the old ones.
 - An unaligned SP used as a base does not raise `SIGBUS`.

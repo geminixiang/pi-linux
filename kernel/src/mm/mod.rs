@@ -203,10 +203,12 @@ impl Mm {
         self.map_range(addr, len, fixed, Vma { end: 0, prot, file: Some(file), shared: None, live: None })
     }
 
-    pub(crate) fn mmap_live(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Arc<LiveFile>, offset: u64) -> Result<(u64, Change), i32> {
-        if offset % PAGE != 0 || prot & (WRITE | EXEC) != 0 { return Err(errno::EINVAL); }
-        let live = live::LiveBacking { file, offset };
-        self.map_range(addr, len, fixed, Vma { end: 0, prot, file: None, shared: None, live: Some(live) })
+    pub(crate) fn mmap_live(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Arc<LiveFile>, offset: u64, may_write: bool) -> Result<(u64, Change), i32> {
+        if offset % PAGE != 0 || prot & EXEC != 0 || may_write && !file.is_tmp() || prot & WRITE != 0 && !may_write { return Err(errno::EINVAL); }
+        let live = live::LiveBacking { file: file.clone(), offset, may_write };
+        let mapped = self.map_range(addr, len, fixed, Vma { end: 0, prot, file: None, shared: None, live: Some(live) })?;
+        if may_write { file.mark_shared_writable(); }
+        Ok(mapped)
     }
 
     fn map_range(&mut self, addr: u64, len: u64, fixed: bool, mut vma: Vma) -> Result<(u64, Change), i32> {
@@ -260,8 +262,8 @@ impl Mm {
         let end = range(addr, page_up(len).ok_or(errno::ENOMEM)?)?;
         if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
         let spans = self.vmas.slice(addr, end);
-        if prot & EXEC != 0 && spans.iter().any(|(_, vma)| vma.shared.is_some() || vma.shared_file()) { return Err(errno::EINVAL); }
-        if prot & WRITE != 0 && spans.iter().any(|(_, vma)| vma.shared_file()) { return Err(crate::abi::EACCES); }
+        if prot & EXEC != 0 && spans.iter().any(|(_, vma)| vma.is_shared()) { return Err(errno::EINVAL); }
+        if prot & WRITE != 0 && spans.iter().any(|(_, vma)| vma.read_only_shared_file()) { return Err(crate::abi::EACCES); }
         self.vmas.remove(addr, end);
         let mut change = Change::default();
         let mut weakens = false;

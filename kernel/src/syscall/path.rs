@@ -111,6 +111,13 @@ impl Syscalls {
                 } else { self.file(files, a)?.truncate(fs, b)?; }
                 0
             }
+            FALLOCATE => {
+                if (c as i64) < 0 || (d as i64) <= 0 { return Err(EINVAL); }
+                if b as u32 != 0 { return Err(ENOTSUP); }
+                let end = c.checked_add(d).filter(|&n| n <= i64::MAX as u64).ok_or(EFBIG)?;
+                self.file(files, a)?.allocate(fs, c, end)?;
+                0
+            }
             STATFS | FSTATFS => {
                 let bytes = if nr == STATFS {
                     let path = user_path(mm, a)?;

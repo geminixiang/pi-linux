@@ -17,7 +17,7 @@ impl Mm {
         let len = page_up(new_len).ok_or(errno::ENOMEM)?;
         let keep = (old_end - from).min(len);
         let (_, old) = self.vmas.get(from).filter(|(_, v)| v.end >= old_end).ok_or(errno::EFAULT)?;
-        if old.shared.is_none() && old.prot & WRITE != 0 {
+        if !old.is_shared() && old.prot & WRITE != 0 {
             self.check_data_mapping(data_limit, None, len.saturating_sub(old_end - from))?;
         }
         if !fixed && len <= old_end - from {

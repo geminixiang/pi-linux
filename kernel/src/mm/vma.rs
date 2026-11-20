@@ -15,6 +15,12 @@ impl Vma {
 
     pub(super) fn shared_file(&self) -> bool { self.live.is_some() || self.file.as_ref().is_some_and(|f| f.shared) }
 
+    pub(super) fn is_shared(&self) -> bool { self.shared.is_some() || self.shared_file() }
+
+    pub(super) fn read_only_shared_file(&self) -> bool {
+        self.shared_file() && self.live.as_ref().is_none_or(|live| !live.may_write)
+    }
+
     pub(super) fn file_offset(&self) -> Option<u64> {
         self.file.as_ref().map(|f| f.offset).or_else(|| self.live.as_ref().map(|l| l.offset))
     }
@@ -90,7 +96,7 @@ impl Vmas {
     pub(super) fn private_writable_bytes(&self, start: u64, end: u64) -> u64 {
         if start >= end { return 0; }
         let first = self.get(start).map_or(start, |(i, _)| i);
-        self.0.range(first..end).filter(|(_, v)| v.shared.is_none() && v.prot & super::WRITE != 0)
+        self.0.range(first..end).filter(|(_, v)| !v.is_shared() && v.prot & super::WRITE != 0)
             .map(|(&base, v)| v.end.min(end) - base.max(start)).sum()
     }
 

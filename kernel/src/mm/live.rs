@@ -7,7 +7,7 @@ use std::{fs::File, os::unix::fs::FileExt, sync::{Arc, atomic::{AtomicU64, Order
 pub(super) type LiveKey = (u64, u64, u64);
 
 #[derive(Clone)]
-pub(super) struct LiveBacking { pub file: Arc<LiveFile>, pub offset: u64 }
+pub(super) struct LiveBacking { pub file: Arc<LiveFile>, pub offset: u64, pub may_write: bool }
 
 // The kernel lock serializes file writes and faults across all address spaces.
 // The pool lock only protects the index and frame ownership, not the file I/O.
@@ -37,6 +37,10 @@ impl LiveFile {
     fn end_key(&self) -> LiveKey { (self.dev, self.inode, u64::MAX) }
 
     pub(super) fn is_tmp(&self) -> bool { matches!(self.pages, LivePages::Tmp(_)) }
+
+    pub(super) fn mark_shared_writable(&self) {
+        if let LivePages::Tmp(object) = &self.pages { object.mark_shared_writable(); }
+    }
 
     pub(crate) fn publish(&self, off: u64, bytes: &[u8], size: u64) {
         debug_assert!(!self.is_tmp());
