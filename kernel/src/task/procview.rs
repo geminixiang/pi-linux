@@ -10,8 +10,9 @@ impl Kernel {
     pub(super) fn update_proc(&mut self, pid: u32) {
         let Some(table) = self.fs.proc_table() else { return; };
         let Some(p) = self.procs.get(&pid) else { table.remove(&pid); return; };
+        let threads = p.tids.iter().filter(|tid| !self.threads[tid].dying).count().max(1);
         table.insert(pid, ProcInfo {
-            ppid: p.ppid, pgid: p.group, sid: p.session,
+            ppid: p.ppid, pgid: p.group, sid: p.session, threads,
             comm: p.comm.clone(), exe: p.exe.clone(), cmdline: p.cmdline.clone(), zombie: p.zombie.is_some(),
         });
     }

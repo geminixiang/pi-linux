@@ -263,6 +263,7 @@ impl Instance {
         process.tids.remove(&tid);
         if thread.visible_tid == pid && !thread.dying { process.leader_exit = Some(status); }
         if !process.tids.is_empty() {
+            k.update_proc(pid);
             self.wake.notify_all();
             return;
         }
@@ -307,10 +308,8 @@ impl Kernel {
         if let Some(thread) = self.threads.remove(&tid) {
             let proc = self.procs.get_mut(&thread.pid).unwrap();
             proc.tids.remove(&tid);
-            if proc.tids.is_empty() {
-                self.procs.remove(&thread.pid);
-                self.update_proc(thread.pid);
-            }
+            if proc.tids.is_empty() { self.procs.remove(&thread.pid); }
+            self.update_proc(thread.pid);
         }
     }
 

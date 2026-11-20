@@ -12,6 +12,7 @@ pub(crate) struct ProcInfo {
     pub exe: Vec<u8>,
     pub cmdline: Arc<[u8]>,
     pub zombie: bool,
+    pub threads: usize,
 }
 
 const DEV: u64 = 4;
@@ -66,7 +67,9 @@ impl ProcFs {
                         let mut stat = format!("{pid} (").into_bytes();
                         stat.extend(&p.comm);
                         let state = if p.zombie { 'Z' } else { 'R' };
-                        stat.extend(format!(") {state} {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0\n", p.ppid, p.pgid, p.sid).bytes());
+                        // Field 20 is num_threads (including a zombie leader).
+                        stat.extend(format!(") {state} {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+                            p.ppid, p.pgid, p.sid, p.threads).bytes());
                         stat
                     }
                     2 => vec![], // maps is a placeholder until the VMA view is exposed
