@@ -63,11 +63,11 @@ fn frame(cpu: &xl::Cpu, event: Event, mask: u64, altstack: AltStack) -> [u8; FRA
 impl Signals {
     // `cpu` is the kernel's live translator state, held without a run lease.
     pub(crate) fn deliver(&mut self, actions: &mut Actions, mm: &mut Mm, cpu: &mut xl::Cpu, blocked: bool) -> Delivery {
-        let Some((event, disposition)) = self.take(actions) else { return Delivery::Idle; };
+        let Some((event, disposition)) = self.take(actions) else { self.end_wait_mask(); return Delivery::Idle; };
         match disposition {
             Disposition::Ignore => unreachable!(),
             Disposition::Terminate => return Delivery::Terminate(event.signo),
-            Disposition::Stop => { self.stopped = true; return Delivery::Stop; }
+            Disposition::Stop => { self.end_wait_mask(); self.stopped = true; return Delivery::Stop; }
             Disposition::Catch => (),
         }
         let action = actions.get(event.signo);
@@ -79,7 +79,8 @@ impl Signals {
         let Some(sp) = top.checked_sub(FRAME_SIZE as u64).map(|s| s & !15) else {
             return Delivery::Terminate(SIGSEGV);
         };
-        let bytes = frame(cpu, event, self.mask, self.altstack);
+        let saved_mask = self.wait_saved_mask.take().unwrap_or(self.mask);
+        let bytes = frame(cpu, event, saved_mask, self.altstack);
         let change = match mm.copy_out(sp, &bytes) {
             Ok(change) => change,
             Err(abi::ENOMEM) => return Delivery::Terminate(SIGKILL),

@@ -139,6 +139,7 @@ impl Actions {
 pub(crate) struct Signals {
     pending: VecDeque<Event>,
     mask: u64,
+    wait_saved_mask: Option<u64>,
     stopped: bool,
     altstack: AltStack,
 }
@@ -149,6 +150,14 @@ impl Signals {
     }
 
     pub(crate) fn exec(&mut self) { self.altstack = AltStack::default(); }
+
+    pub(crate) fn begin_wait_mask(&mut self, mask: u64) {
+        self.wait_saved_mask = Some(std::mem::replace(&mut self.mask, maskable(mask)));
+    }
+
+    pub(crate) fn end_wait_mask(&mut self) {
+        if let Some(mask) = self.wait_saved_mask.take() { self.mask = mask; }
+    }
 
     pub(crate) fn procmask(&mut self, mm: &mut Mm, [how, set, old, size, ..]: [u64; 6]) -> Result<Change, i32> {
         if size != 8 { return Err(abi::EINVAL); }

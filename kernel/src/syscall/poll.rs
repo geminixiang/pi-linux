@@ -2,9 +2,8 @@ use super::*;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 impl Syscalls {
-    pub(super) fn ppoll(&mut self, files: &Files, mm: &mut Mm, [ptr, count, limit, mask, _, _]: [u64; 6]) -> IoResult {
-        if count > 1024 || mask != 0 { return Err(EINVAL.into()); }
-        let started = Instant::now();
+    pub(super) fn ppoll(&mut self, files: &Files, mm: &mut Mm, [ptr, count, limit, ..]: [u64; 6]) -> IoResult {
+        if count > 1024 { return Err(EINVAL.into()); }
         let deadline = if limit != 0 { Some(self.wait_deadline(mm, limit, None)?) } else { None };
         let mut buf = vec![0; count as usize * 8];
         mm.copy_in(ptr, &mut buf)?;
@@ -21,16 +20,40 @@ impl Syscalls {
             if got != 0 { ready += 1; }
             fd[6..].copy_from_slice(&got.to_le_bytes());
         }
-        if ready != 0 || deadline.is_some_and(|d| d <= Instant::now()) {
-            return Ok((ready, mm.copy_out(ptr, &buf)?));
+        poll_ready(ready, host, deadline)?;
+        finish_poll(mm, ready, limit, deadline, [(ptr, buf.as_slice())])
+    }
+
+    pub(super) fn pselect(&mut self, files: &Files, mm: &mut Mm, [nfds, r, w, x, limit, _]: [u64; 6]) -> IoResult {
+        if nfds as u32 > 1024 { return Err(EINVAL.into()); }
+        let nfds = nfds as u32 as usize;
+        let deadline = if limit != 0 { Some(self.wait_deadline(mm, limit, None)?) } else { None };
+        let size = nfds.div_ceil(64) * 8;
+        let ptrs = [r, w, x];
+        let mut sets = ptrs.map(|ptr| if ptr != 0 { vec![0; size] } else { Vec::new() });
+        for (&ptr, buf) in ptrs.iter().zip(&mut sets) { mm.copy_in(ptr, buf)?; }
+        let events = [1, 4, 2];
+        let filters = [1 | 8 | 16, 4 | 8, 2];
+        let mut ready = 0;
+        let mut host = false;
+        for fd in 0..size * 8 {
+            let (index, bit) = (fd / 8, 1u8 << (fd % 8));
+            let interest = sets.iter().zip(events).fold(0, |mask, (s, event)|
+                if fd < nfds && s.get(index).is_some_and(|v| v & bit != 0) { mask | event } else { mask });
+            let got = if interest != 0 {
+                let desc = self.fd(fd as u64)?;
+                let (got, external) = files.poll_kind(files.kind(desc), interest)?;
+                host |= external;
+                got
+            } else { 0 };
+            for (i, set) in sets.iter_mut().enumerate() {
+                let Some(byte) = set.get_mut(index) else { continue; };
+                if interest & events[i] != 0 && got & filters[i] != 0 { ready += 1; }
+                else { *byte &= !bit; }
+            }
         }
-        // Host fds can change without any guest notification. This first ppoll
-        // path is only for inherited streams; keep retries bounded to 2 ms.
-        if host {
-            let next = started + Duration::from_millis(2);
-            return Err(IoError::Until(deadline.map_or(next, |end| end.min(next))));
-        }
-        Err(deadline.map_or(IoError::Block, IoError::Until))
+        poll_ready(ready, host, deadline)?;
+        finish_poll(mm, ready, limit, deadline, ptrs.into_iter().zip(sets.iter().map(Vec::as_slice)))
     }
 
     pub(super) fn wait_deadline(&mut self, mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<Instant, i32> {
@@ -47,6 +70,46 @@ impl Syscalls {
         };
         if at <= Instant::now() { Ok((0, Change::default())) } else { Err(IoError::Until(at)) }
     }
+}
+
+fn poll_ready(ready: u64, host: bool, deadline: Option<Instant>) -> Result<(), IoError> {
+    let now = Instant::now();
+    if ready != 0 || deadline.is_some_and(|d| d <= now) { return Ok(()); }
+    // External readiness may change without a guest notification. Waits may
+    // mix host and virtual fds, so don't park exclusively on either side.
+    if host {
+        let next = now + Duration::from_millis(2);
+        return Err(IoError::Until(deadline.map_or(next, |end| end.min(next))));
+    }
+    Err(deadline.map_or(IoError::Block, IoError::Until))
+}
+
+fn finish_poll<'a>(mm: &mut Mm, ready: u64, limit: u64, deadline: Option<Instant>,
+    outputs: impl IntoIterator<Item = (u64, &'a [u8])>,
+) -> IoResult {
+    let mut time = [0; 16];
+    if let Some(remaining) = deadline.map(|at| at.saturating_duration_since(Instant::now())) {
+        time[..8].copy_from_slice(&remaining.as_secs().to_le_bytes());
+        time[8..].copy_from_slice(&u64::from(remaining.subsec_nanos()).to_le_bytes());
+    }
+    let mut buffers: Vec<(u64, &[u8])> = outputs.into_iter().collect();
+    if limit != 0 { buffers.push((limit, &time)); }
+    Ok((ready, io::copy_outputs(mm, buffers)?))
+}
+
+#[cfg(feature = "xlat")]
+pub(crate) fn poll_mask(mm: &mut Mm, nr: u64, args: [u64; 6]) -> Result<Option<u64>, i32> {
+    let mut wire = [0; 16];
+    let (ptr, size) = if nr == PPOLL { (args[3], args[4]) }
+    else if args[5] == 0 { return Ok(None); }
+    else {
+        mm.copy_in(args[5], &mut wire)?;
+        (u64::from_le_bytes(wire[..8].try_into().unwrap()), u64::from_le_bytes(wire[8..].try_into().unwrap()))
+    };
+    if ptr == 0 { return Ok(None); }
+    if size != 8 { return Err(EINVAL); }
+    mm.copy_in(ptr, &mut wire[..8])?;
+    Ok(Some(u64::from_le_bytes(wire[..8].try_into().unwrap())))
 }
 
 impl Files {

@@ -50,6 +50,29 @@ static int udp(int family) {
     return 0;
 }
 
+static volatile int caught;
+static void handler(int sig) { caught = sig; }
+
+static int wait_mask(void) {
+    const u64 sig = 1u << 9, none = 0;
+    const u64 action[] = {(u64)handler, 0x10000000, 0, 0}; // SA_RESTART
+    CHECK(SYS(134,10,action,0,8) == 0);
+    CHECK(SYS(135,0,&sig,0,8) == 0);
+    CHECK(SYS(131,SYS(172,0,0,0,0),SYS(178,0,0,0,0),10,0) == 0 && caught == 0);
+    long timeout[2] = {1,0};
+    CHECK(SIX(73,0,0,timeout,&none,8,0) == -4 && caught == 10);
+    u64 original = 0;
+    CHECK(SYS(135,2,0,&original,8) == 0 && original == sig);
+    caught = 0;
+    CHECK(SYS(131,SYS(172,0,0,0,0),SYS(178,0,0,0,0),10,0) == 0 && caught == 0);
+    const u64 selectmask[] = {(u64)&none, 8};
+    timeout[0] = 1;
+    timeout[1] = 0;
+    CHECK(SIX(72,0,0,0,0,timeout,selectmask) == -4 && caught == 10);
+    CHECK(SYS(135,2,0,&original,8) == 0 && original == sig);
+    return 0;
+}
+
 static int tcp(void) {
     long listener = SYS(198,2,1,6,0), client = SYS(198,2,1,0,0);
     CHECK(listener >= 0 && client >= 0);
@@ -65,6 +88,16 @@ static int tcp(void) {
     CHECK(SIX(209,client,6,1,&option,&optlen,0) == 0 && option == 1 && optlen == 4);
     CHECK(SIX(209,client,1,4,&option,&optlen,0) == 0 && option == 0);
     CHECK(SYS(64,client,"xy",2,0) == 2);
+    u64 rfds = 1ul << server, wfds = 1ul << server, xfds = 1ul << server;
+    long timeout[2] = {1,0};
+    long selected = SIX(72,server+1,&rfds,&wfds,&xfds,timeout,0);
+    // TCP input may not have arrived by the first (write-ready) return.
+    if (selected == 1) {
+        CHECK(rfds == 0 && wfds != 0 && xfds == 0);
+        rfds = 1ul << server;
+        CHECK(SIX(72,server+1,&rfds,0,0,timeout,0) == 1);
+    } else CHECK(selected == 2);
+    CHECK(rfds == (1ul << server) && wfds == rfds && xfds == 0);
     char a = 0, b = 0;
     struct iov iov[] = {{&a,1},{&b,1}};
     long n = SYS(65,server,iov,2,0);
@@ -81,6 +114,7 @@ int guest_main(void) {
     int rc = udp(2);
     if (!rc) rc = udp(10);
     if (!rc) rc = tcp();
+    if (!rc) rc = wait_mask();
     if (rc) return rc;
     const char ok[] = "network: IPv4/IPv6 UDP, TCP and getrandom passed\n";
     return SYS(64,1,ok,sizeof ok - 1,0) == sizeof ok - 1 ? 0 : 1;

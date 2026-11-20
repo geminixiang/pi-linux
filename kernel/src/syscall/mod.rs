@@ -17,7 +17,7 @@ mod pipe;
 mod path;
 mod poll;
 #[cfg(feature = "xlat")]
-pub(crate) use poll::deadline;
+pub(crate) use poll::{deadline, poll_mask};
 mod procfd;
 mod socket;
 pub(crate) use files::Files;
@@ -122,6 +122,7 @@ impl Syscalls {
             GETRANDOM => io::getrandom(mm, args),
             SOCKET | BIND | LISTEN | ACCEPT | ACCEPT4 | CONNECT | GETSOCKNAME | GETPEERNAME | SENDTO
             | RECVFROM | SETSOCKOPT | GETSOCKOPT | SHUTDOWN | RECVMSG => return self.socket_call(files, mm, nr, args).into(),
+            PSELECT6 => return self.pselect(files, mm, args).into(),
             PPOLL => return self.ppoll(files, mm, args).into(),
             NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
             CLOCK_GETTIME | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),
@@ -249,7 +250,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         STATFS => "statfs", FSTATFS => "fstatfs", MEMFD_CREATE => "memfd_create",
         EXIT => "exit", EXIT_GROUP => "exit_group", GETTID => "gettid", SET_TID_ADDRESS => "set_tid_address", FUTEX => "futex", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
-        MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", UNAME => "uname",
+        MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", PSELECT6 => "pselect6", UNAME => "uname",
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
         GETTIMEOFDAY => "gettimeofday", GETRANDOM => "getrandom",
         SOCKET => "socket", BIND => "bind", LISTEN => "listen", ACCEPT => "accept", ACCEPT4 => "accept4",

@@ -234,6 +234,16 @@ impl Instance {
             if event == xl::SYSCALL {
                 let nr = unsafe { (*cpu).x[8] };
                 let args: [u64; 6] = unsafe { (&(*cpu).x)[..6].try_into().unwrap() };
+                let poll = matches!(nr, abi::PPOLL | abi::PSELECT6);
+                if poll {
+                    match crate::syscall::poll_mask(&mut k.spaces[space_id].mm, nr, args) {
+                        Ok(Some(mask)) => k.threads.get_mut(&pid).unwrap().signals.begin_wait_mask(mask),
+                        Ok(None) => {},
+                        Err(e) => { unsafe { (*cpu).x[0] = neg(e) as u64; } continue 'run; }
+                    }
+                    k.take_process_signals(tgid, pid);
+                }
+                let mut interrupted_poll = false;
                 loop {
                     let revoked;
                     k = self.await_resume(k, space_id);
@@ -309,8 +319,17 @@ impl Instance {
                         Call::Gone => break,
                         Call::Killed(sig) => break 'run self.exit_group(&mut k, tgid, i32::from(sig)),
                     }
-                    if k.exit_status(tgid, pid).is_some() || k.signal_ready(pid) { blocked = true; break; }
+                    if k.exit_status(tgid, pid).is_some() || k.signal_ready(pid) {
+                        if poll {
+                            // Linux never restarts these waits from a signal handler,
+                            // even for SA_RESTART. Delivery saves the pre-wait mask.
+                            unsafe { (*cpu).x[0] = neg(abi::EINTR) as u64; }
+                            interrupted_poll = true;
+                        } else { blocked = true; }
+                        break;
+                    }
                 }
+                if poll && !interrupted_poll { k.threads.get_mut(&pid).unwrap().signals.end_wait_mask(); }
                 if nr == abi::FUTEX { k.futexes.remove(pid); }
                 task.deadline = None;
             } else {

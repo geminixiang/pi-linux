@@ -22,7 +22,7 @@ pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
         // regardless of whether the syscall itself is a VM operation.
         MMAP => args[3] & u64::from(MAP_FIXED) != 0 || args[2] & 4 != 0,
         BRK | MUNMAP | MPROTECT | MADVISE | MREMAP | EXECVE | WAIT4 | RT_SIGACTION | RT_SIGPROCMASK
-        | SIGALTSTACK | PIPE2 | SYS_READ | READV | PREAD64 | PPOLL | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT
+        | SIGALTSTACK | PIPE2 | SYS_READ | READV | PREAD64 | PPOLL | PSELECT6 | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT
         | STATFS | FSTATFS | CLOCK_GETTIME | GETTIMEOFDAY | UNAME | GETRANDOM | ACCEPT | ACCEPT4 | GETSOCKNAME | GETPEERNAME | RECVFROM | GETSOCKOPT | RECVMSG => true,
         FCNTL => args[1] as u32 == F_GETLK,
         PRCTL => args[0] == control::PR_GET_NAME,
