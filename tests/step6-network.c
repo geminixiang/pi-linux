@@ -107,6 +107,23 @@ static int tcp(void) {
     return 0;
 }
 
+static int seqpacket(void) {
+    int fds[2], type = 0;
+    unsigned len = sizeof type;
+    char b[2];
+    CHECK(SYS(199,1,0x80005,0,fds) == 0);
+    CHECK(SYS(25,fds[0],1,0,0) == 1);
+    CHECK(SIX(209,fds[1],1,3,&type,&len,0) == 0 && type == 5);
+    CHECK(SYS(64,fds[0],"abc",3,0) == 3 && SYS(64,fds[0],"d",1,0) == 1);
+    CHECK(SYS(57,fds[0],0,0,0) == 0);
+    CHECK(SYS(63,fds[1],b,2,0) == 2 && b[0] == 'a' && b[1] == 'b');
+    CHECK(SYS(63,fds[1],b,2,0) == 1 && b[0] == 'd');
+    CHECK(SYS(63,fds[1],b,2,0) == 0);
+    CHECK(SIX(206,fds[1],"x",1,0x4000,0,0) == -32);
+    CHECK(SYS(57,fds[1],0,0,0) == 0);
+    return 0;
+}
+
 static int local_pairs(void) {
     int fds[2], duplicate;
     char b[2] = {0};
@@ -148,6 +165,7 @@ int guest_main(void) {
     if (!rc) rc = tcp();
     if (!rc) rc = wait_mask();
     if (!rc) rc = local_pairs();
+    if (!rc) rc = seqpacket();
     if (rc) return rc;
     const char ok[] = "network: INET, UNIX pairs, masked polls and getrandom passed\n";
     return SYS(64,1,ok,sizeof ok - 1,0) == sizeof ok - 1 ? 0 : 1;
