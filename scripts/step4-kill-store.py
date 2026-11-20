@@ -32,6 +32,9 @@ def run(args):
         label = 'offline apk add and package check'
     packages = args.check_package or ['pi-step4-fixture']
     results = args.out / 'kills.jsonl'
+    base_bytes = (args.baseline / 'meta/journal').stat().st_size
+    if base_bytes + args.max_journal >= 8 << 20:
+        raise ValueError('test window must not reach journal compaction')
     args.out.mkdir(parents=True, exist_ok=True)
     with results.open('x', buffering=1) as evidence, tempfile.TemporaryDirectory(dir=args.out) as scratch:
         store = Path(scratch) / 'store'
@@ -66,7 +69,7 @@ def run(args):
             restore()
             # Shared workload startup commits the durable orphan and prints its inode
             # before it reaches 4 KiB. The kill must land in the subsequent file I/O.
-            length = rng.randint(4096 if args.shared_fixture else 1, args.max_journal)
+            length = base_bytes + rng.randint(4096 if args.shared_fixture else 1, args.max_journal)
             journal = store / 'meta/journal'
             stdout = Path(scratch) / 'guest.out'
             start = time.monotonic()

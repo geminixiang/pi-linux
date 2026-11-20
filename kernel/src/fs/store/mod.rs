@@ -146,6 +146,16 @@ impl StoreFs {
         else { Ok(()) }
     }
 
+    fn seal_close(&mut self) -> Result<(), i32> {
+        self.writable()?;
+        if self.dirty.is_empty() && self.disk.at_clean_close() { return Ok(()); }
+        if self.disk.needs_checkpoint() { return self.snapshot(); }
+        // The existing snapshot plus the small, ordered journal is enough
+        // to recover. Reaped orphans can be forgotten again on replay.
+        self.sync()?;
+        self.disk.mark_clean()
+    }
+
     pub(crate) fn snapshot(&mut self) -> Result<(), i32> {
         self.writable()?;
         if self.dirty.is_empty() && !self.pruned && self.disk.at_clean_checkpoint() { return Ok(()); }

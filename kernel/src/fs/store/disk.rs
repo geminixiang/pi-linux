@@ -14,7 +14,15 @@ pub(super) struct Disk {
     len: u64,
     seq: u64,
     broken: bool,
-    clean: bool,
+    clean: bool,  // a marker may exist even if it does not describe this replay
+    sealed: bool, // the current snapshot + journal pair was synced before the marker
+}
+
+fn seal(seq: u64, len: u64) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    bytes[..8].copy_from_slice(&seq.to_le_bytes());
+    bytes[8..].copy_from_slice(&len.to_le_bytes());
+    bytes
 }
 
 pub(super) fn sync_dir(path: &Path) -> io::Result<()> { File::open(path)?.sync_all() }
@@ -40,12 +48,17 @@ impl Disk {
         fs::create_dir_all(&obj).map_err(map_error)?;
         sync_dir(root).map_err(map_error)?;
         let journal = options().read(true).append(true).create(true).open(meta.join("journal")).map_err(map_error)?;
-        let clean = match options().read(true).open(meta.join("clean")) {
-            Ok(_) => true,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        let marker = match options().read(true).open(meta.join("clean")) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take(17).read_to_end(&mut bytes).map_err(map_error)?;
+                Some(bytes)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(map_error(e)),
         };
-        let mut disk = Self { lock: Some(lock), meta, obj, journal, seq: 0, len: 0, broken: false, clean };
+        let mut disk = Self { lock: Some(lock), meta, obj, journal, seq: 0, len: 0, broken: false,
+            clean: marker.is_some(), sealed: false };
         let snap = fs::read(disk.meta.join("snapshot"));
         let (watermark, mut table) = match snap {
             Ok(bytes) => codec::read_snapshot(&bytes)?,
@@ -75,8 +88,14 @@ impl Disk {
         let recovery = Recovery { journal_tail: (bytes.len() - offset) as u64, ..Recovery::default() };
         // A surviving prefix already included in the snapshot is no longer needed.
         disk.len = if disk.seq == watermark { 0 } else { offset as u64 };
+        // Only a seal of the exact, fully replayed journal can fast-open it.
+        // An empty legacy marker is still valid, but only with an empty journal.
+        disk.sealed = bytes.len() == offset && bytes.len() as u64 == disk.len && marker.is_some_and(|stamp| {
+            (stamp.is_empty() && bytes.is_empty()) || stamp == seal(disk.seq, disk.len)
+        });
         // Do not truncate the disk journal until the recovered table has been checked.
-        Ok((disk, table, recovery, clean && bytes.is_empty()))
+        let sealed = disk.sealed;
+        Ok((disk, table, recovery, sealed))
     }
 
     pub fn trim_tail(&self) -> Result<(), i32> {
@@ -86,9 +105,11 @@ impl Disk {
         Ok(())
     }
 
-    pub fn at_clean_checkpoint(&self) -> bool { self.clean && self.len == 0 }
+    pub fn at_clean_close(&self) -> bool { self.sealed && !self.broken }
+    pub fn at_clean_checkpoint(&self) -> bool { self.at_clean_close() && self.len == 0 }
 
     pub fn before_object_changes(&mut self) -> Result<(), i32> {
+        self.sealed = false;
         if !self.clean { return Ok(()); }
         match fs::remove_file(self.meta.join("clean")) {
             Ok(()) => {},
@@ -103,13 +124,18 @@ impl Disk {
     }
 
     pub fn mark_clean(&mut self) -> Result<(), i32> {
-        debug_assert_eq!(self.len, 0);
-        if self.clean { return Ok(()); }
-        let stamp = options().write(true).create(true).truncate(false).open(self.meta.join("clean")).map_err(map_error)?;
+        if self.at_clean_close() { return Ok(()); }
+        let tmp = self.meta.join("clean.new");
+        let mut stamp = options().write(true).create(true).truncate(true).open(&tmp).map_err(map_error)?;
+        if self.len != 0 { stamp.write_all(&seal(self.seq, self.len)).map_err(map_error)?; }
+        stamp.sync_all().map_err(map_error)?;
+        fs::rename(tmp, self.meta.join("clean")).map_err(map_error)?;
         // A failed sync may still leave the marker visible. Invalidate it
-        // before a later data write even if this checkpoint reports failure.
+        // before a later data write even if this close reports failure.
         self.clean = true;
-        stamp.sync_all().and_then(|()| sync_dir(&self.meta)).map_err(map_error)
+        sync_dir(&self.meta).map_err(map_error)?;
+        self.sealed = true;
+        Ok(())
     }
 
     pub fn append(&mut self, edits: &[Edit]) -> Result<(), i32> {
@@ -118,6 +144,7 @@ impl Disk {
         if self.broken { return Err(abi::EIO); }
         let seq = self.seq.checked_add(1).ok_or(abi::EOVERFLOW)?;
         let bytes = codec::record(seq, edits)?;
+        self.sealed = false;
         let n = loop {
             match self.journal.write(&bytes) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -154,6 +181,7 @@ impl Disk {
         #[cfg(feature = "xlat")]
         let _phase = crate::profile::scope(crate::profile::STORE);
         self.sync_journal()?;
+        self.sealed = false;
         let to = self.meta.join("snapshot");
         let tmp = self.meta.join("snapshot.new");
         let mut out = options().write(true).create(true).truncate(true).open(&tmp).map_err(map_error)?;

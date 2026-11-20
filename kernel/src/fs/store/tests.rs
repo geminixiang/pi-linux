@@ -125,6 +125,50 @@ fn clean_checkpoint_skips_object_audit_but_explicit_fsck_still_repairs() {
 }
 
 #[test]
+fn one_file_close_seals_the_journal_without_rewriting_the_snapshot() {
+    let tmp = Temp::new();
+    let (mut s, _) = tmp.open();
+    let i = add(&mut s, b"file", b"base");
+    s.snapshot().unwrap();
+    let snap = tmp.0.join("meta/snapshot");
+    let original = fs::read(&snap).unwrap();
+    s.write_at(i, b"+", 4).unwrap();
+    crate::fs::Fs::close(&mut s, true).unwrap();
+    let committed = fs::read(tmp.journal()).unwrap();
+    assert!(!committed.is_empty());
+    assert_eq!(fs::read(&snap).unwrap(), original);
+    drop(s);
+
+    let (mut s, report) = tmp.open();
+    assert_eq!(report.journal_tail, 0);
+    assert!(s.dirty.is_empty(), "sealed replay must not scan live objects");
+    assert_eq!(body(&s, i), b"base+");
+    // Simulate a kill with a data extension but none of its metadata durable.
+    s.write_at(i, b"tail", 5).unwrap();
+    drop(s);
+    fs::write(tmp.journal(), committed).unwrap();
+    let (s, _) = tmp.open();
+    assert_eq!(fs::read(s.object_path(i)).unwrap(), b"base+");
+}
+
+#[test]
+fn journal_appended_after_seal_is_replayed_but_not_fast_opened() {
+    let tmp = Temp::new();
+    let (mut s, _) = tmp.open();
+    let i = add(&mut s, b"file", b"base");
+    crate::fs::Fs::close(&mut s, true).unwrap();
+    let marker = fs::read(tmp.0.join("meta/clean")).unwrap();
+    assert_eq!(marker.len(), 16);
+    let (mut s, _) = tmp.open();
+    s.setattr(i, SetAttr { mode: Some(0o600), ..SetAttr::default() }).unwrap();
+    assert_eq!(fs::read(tmp.0.join("meta/clean")).unwrap(), marker);
+    drop(s);
+    let (s, _) = tmp.open();
+    assert!(s.dirty.contains(&i), "unsealed journal suffix must trigger the audit");
+    assert_eq!(s.stat(i).unwrap().mode & 0o777, 0o600);
+}
+
+#[test]
 fn missing_journal_record_after_object_write_is_not_a_clean_checkpoint() {
     let tmp = Temp::new();
     let (mut s, _) = tmp.open();
