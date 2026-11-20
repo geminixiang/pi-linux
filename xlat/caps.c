@@ -38,10 +38,9 @@ uint64_t xl_host_hwcap(void) {
 }
 
 uint64_t xl_guest_hwcap(void) {
-    // Only the Mac has run the Step 6 native-vs-translated T1 gate. On
-    // Android hardware detection allows the oracle to run without opting
-    // untested extensions into the Linux auxiliary vector yet.
-#ifdef __APPLE__
+    // Step 6 T1 passed these classes on macOS and in the 16 KiB Android
+    // emulator's app and service processes. The S24 still needs its own run.
+#if defined(__APPLE__) || defined(__ANDROID__)
     return xl_host_hwcap() & (XL_HWCAP_BASE | XL_HWCAP_AES | XL_HWCAP_PMULL |
         XL_HWCAP_SHA1 | XL_HWCAP_SHA2 | XL_HWCAP_SHA512 | XL_HWCAP_CRC32 | XL_HWCAP_ATOMICS);
 #else

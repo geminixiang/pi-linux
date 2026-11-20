@@ -16,7 +16,7 @@ mkdir -p "$out"
 work=$(mktemp -d "$out/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-make NDK="$ndk" build/libpilinux.so
+make NDK="$ndk" build/libpilinux.so build/android/libxlat.a
 clang=("$ndk"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android34-clang)
 strip="$(dirname "${clang[0]}")/llvm-strip"
 mkdir -p "$work/classes" "$work/lib/arm64-v8a" "$work/assets"
@@ -26,6 +26,12 @@ lib=$work/lib/arm64-v8a
     -Wl,-z,max-page-size=16384,-soname,libpilinux_jni.so -L"$lib" \
     app/jni.c app/jni-store.c -lpilinux -llog -landroid -o "$lib/libpilinux_jni.so"
 "$strip" --strip-unneeded "$lib/libpilinux_jni.so"
+"${clang[0]}" -shared -O2 -Wall -Wextra -Werror -fvisibility=hidden -Ixlat/include \
+    -D_GNU_SOURCE -DXL_APP_TEST -DXL_TEST_HOOKS \
+    -Wl,-z,max-page-size=16384,-soname,libpilinux_oracle.so,--exclude-libs,ALL \
+    app/jni-oracle.c tests/t1.c tests/t1-native.S tests/xlat-shared.c \
+    xlat/cache.c xlat/table.c xlat/emit.c build/android/libxlat.a -o "$lib/libpilinux_oracle.so"
+"$strip" --strip-unneeded "$lib/libpilinux_oracle.so"
 javac --release 17 -Xlint:all -Werror -cp "$api" -d "$work/classes" app/src/*.java
 "$tools/d8" --min-api 34 --lib "$api" --output "$work" \
     $(find "$work/classes" -name '*.class')

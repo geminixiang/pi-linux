@@ -92,7 +92,7 @@ static void setup(XlCpu *s, uint8_t *data, const struct Case *t, unsigned sample
     s->x[13] = (uint64_t)t->index;
     s->pc = pc;
 }
-static void events(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint8_t *data) {
+static void events(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint8_t *data) {
     // LDAXR x14,[x12]; STLXR w15,x13,[x12]; SVC. Both result registers spill.
     const uint32_t a[] = {0xc85ffd8e, 0xc80ffd8d, 0xd4000001};
     const uint64_t old = 42, value = 43;
@@ -145,7 +145,7 @@ static void events(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint
     cpu->pc = pc;
     cpu->x[0] = 1;
     assert(xl_run(cpu) == XL_UNDEF && cpu->pc == pc + 4 && cpu->insn == code[1]);
-    puts("xlat events: exclusive success/CLREX, split-store precision, branch/BRK/UNDEF");
+    fputs("xlat events: exclusive success/CLREX, split-store precision, branch/BRK/UNDEF\n", out);
 }
 
 struct Kick { XlCpu *cpu; _Atomic uint32_t *ready; };
@@ -157,7 +157,7 @@ static void *kick_running(void *arg) {
     return NULL;
 }
 
-static void safe_points(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint8_t *data) {
+static void safe_points(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint8_t *data) {
     _Atomic uint32_t *ready = (void *)data;
     for (unsigned indirect = 0; indirect < 2; indirect++) {
         atomic_init(ready, 0);
@@ -177,10 +177,10 @@ static void safe_points(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc,
         assert(!pthread_join(thread, NULL));
         alarm(0);
     }
-    puts("xlat safe points: direct loop and indirect loop preserve PC and NZCV");
+    fputs("xlat safe points: direct loop and indirect loop preserve PC and NZCV\n", out);
 }
 
-static void cache_reuse(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc) {
+static void cache_reuse(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc) {
     xl_cache_flush(cache);
     code[0] = 0xd2800020; // mov x0, #1
     code[1] = 0xd4000001;
@@ -198,10 +198,10 @@ static void cache_reuse(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc)
     assert(!xl_cache_reuse(cpu));
     cpu->pc = pc;
     assert(xl_run(cpu) == XL_SYSCALL && cpu->x[0] == 2);
-    puts("xlat exec reuse: identical code hits, changed bytes invalidate");
+    fputs("xlat exec reuse: identical code hits, changed bytes invalidate\n", out);
 }
 
-static void distant_link(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint8_t *data) {
+static void distant_link(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint8_t *data) {
     xl_cache_flush(cache);
     code[0] = 0xb4000000 | (250u << 5); // cbz x0, target; initially untaken
     code[1] = code[250] = 0xd4000001;
@@ -226,10 +226,12 @@ static void distant_link(XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc
     }
     xl_cache_stats(cache, after);
     assert(after[0] == before[0] + 1);
-    puts("xlat chaining: patch an incoming edge on an older host page");
+    fputs("xlat chaining: patch an incoming edge on an older host page\n", out);
 }
 
-int main(void) {
+int t1_check(FILE *out) {
+    fprintf(out, "T1 host HWCAP=%#llx guest HWCAP=%#llx\n",
+            (unsigned long long)xl_host_hwcap(), (unsigned long long)xl_guest_hwcap());
     size_t host_page = (size_t)sysconf(_SC_PAGESIZE);
     size_t native_len = (uintptr_t)t1_native_end - (uintptr_t)t1_native_begin;
     assert(native_len < host_page);
@@ -258,7 +260,7 @@ int main(void) {
         if (required && !(xl_host_hwcap() & required)) continue;
         uint32_t word = variant(t);
         if (xl_classify(word) != t->cls) {
-            fprintf(stderr,"T1 fixture %zu: %08x class %d, want %d\n",i,word,xl_classify(word),t->cls);
+            fprintf(out,"T1 fixture %zu: %08x class %d, want %d\n",i,word,xl_classify(word),t->cls);
             return 1;
         }
         assert(!mprotect(native,host_page,PROT_READ|PROT_WRITE));
@@ -290,7 +292,7 @@ int main(void) {
         if (!pid) { ((void (*)(XlCpu *))(uintptr_t)native)(oracle); _exit(0); }
         int status;
         assert(waitpid(pid,&status,0) == pid);
-        if (status != 0) { fprintf(stderr,"T1 native fixture %zu word %08x wait=%x\n",i,word,status); return 1; }
+        if (status != 0) { fprintf(out,"T1 native fixture %zu word %08x wait=%x\n",i,word,status); return 1; }
         memcpy(post,data,DATA);
         memcpy(data,pre,DATA);
         code[0] = word;
@@ -301,7 +303,7 @@ int main(void) {
             memcmp(oracle->x,guest->x,sizeof guest->x) || oracle->sp != guest->sp ||
             oracle->nzcv != guest->nzcv || oracle->fpcr != guest->fpcr || oracle->fpsr != guest->fpsr ||
             memcmp(oracle->v,guest->v,sizeof guest->v) || memcmp(data,post,DATA)) {
-            fprintf(stderr,"T1 fixture %zu word %08x exit=%u pc=%llx fault=%llx\n",i,word,reason,
+            fprintf(out,"T1 fixture %zu word %08x exit=%u pc=%llx fault=%llx\n",i,word,reason,
                     (unsigned long long)guest->pc,(unsigned long long)guest->fault_addr);
             return 1;
         }
@@ -312,15 +314,20 @@ int main(void) {
         "AES","PMULL","SHA1","SHA256","SHA512","CRC32","LSE"};
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (names[i]) {
         assert(!(xl_guest_hwcap() & xl_class_hwcap(i)) || counts[i] > 0);
-        printf("T1 %-15s %u native comparisons\n",names[i],counts[i]);
+        fprintf(out,"T1 %-15s %u native comparisons\n",names[i],counts[i]);
     }
-    events(guest,cache,code,pc,data);
-    safe_points(guest,cache,code,pc,data);
-    cache_reuse(guest,cache,code,pc);
-    distant_link(guest,cache,code,pc,data);
+    events(out,guest,cache,code,pc,data);
+    safe_points(out,guest,cache,code,pc,data);
+    cache_reuse(out,guest,cache,code,pc);
+    distant_link(out,guest,cache,code,pc,data);
     xl_cpu_free(guest);
     xl_cache_free(cache);
     munmap(pool,POOL);
     munmap(native,host_page);
     munmap(oracle,sizeof *oracle);
+    return 0;
 }
+
+#ifndef XL_APP_TEST
+int main(void) { return t1_check(stdout); }
+#endif

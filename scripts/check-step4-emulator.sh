@@ -77,6 +77,10 @@ run_guest() {
     app_run "$id" "$host" "${options[@]}" "$@" --ez spool true --es argv "$argv"
     fetch_spool "$id"
 }
+if [[ ${EMU_ORACLES_ONLY:-0} == 1 ]]; then
+    source scripts/check-emulator-oracles.sh
+    exit 0
+fi
 for host in in service; do
     id=$host-bootstrap
     APP_TIMEOUT=90 app_run "$id" "$host" "${options[@]}" --es op bootstrap --ez spool true

@@ -18,7 +18,11 @@ final class Guest {
     private static boolean dual, guard, writable, raw;
 
     private static final class Native {
-        static { System.loadLibrary("pilinux_jni"); }
+        static {
+            System.loadLibrary("pilinux_jni");
+            System.loadLibrary("pilinux_oracle");
+        }
+        static native int oracle(boolean t1, int out);
         static native int open(String root, String store, long bytes, boolean dual, boolean guard,
                                boolean writable, boolean raw, long[] handle);
         static native int bootstrap(long instance, android.content.res.AssetManager assets, int out, int err);
@@ -44,7 +48,9 @@ final class Guest {
         try (ParcelFileDescriptor in = request.getParcelable("in", ParcelFileDescriptor.class);
              ParcelFileDescriptor out = request.getParcelable("out", ParcelFileDescriptor.class);
              ParcelFileDescriptor err = request.getParcelable("err", ParcelFileDescriptor.class)) {
-            if (op.equals("close")) {
+            if (op.equals("shared") || op.equals("t1")) {
+                rc = Native.oracle(op.equals("t1"), fd(out));
+            } else if (op.equals("close")) {
                 if (instance != 0) rc = close();
             } else {
                 long bytes = request.getLong("ram_bytes");

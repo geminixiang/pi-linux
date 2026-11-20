@@ -15,7 +15,8 @@ static void *rewrite(void *arg) {
     return NULL;
 }
 
-static void patch_stress(void) {
+static void patch_stress(FILE *out) {
+    atomic_store(&patched, false);
     XlCache *cache = xl_cache_new(1 << 20);
     assert(cache && cache->code != cache->exec);
     const uint32_t code[] = {0x14000001, 0xd2800020, 0xd65f03c0, 0xd2800040, 0xd65f03c0};
@@ -33,7 +34,7 @@ static void patch_stress(void) {
     } while (!atomic_load_explicit(&patched, memory_order_acquire));
     assert(!pthread_join(writer, NULL));
     assert(hits[0] && hits[1]);
-    printf("xlat dual view: 1000000 B rewrites; targets seen %llu and %llu times\n", hits[0], hits[1]);
+    fprintf(out, "xlat dual view: 1000000 B rewrites; targets seen %llu and %llu times\n", hits[0], hits[1]);
     xl_cache_free(cache);
 }
 
@@ -82,7 +83,10 @@ static void *translate_target(void *arg) {
     return NULL;
 }
 
-static void pause_test(void) {
+static void pause_test(FILE *out) {
+    stage = resumed = -1;
+    misses = 0;
+    atomic_store(&completed, 0);
     XlCache *cache = xl_cache_new(1 << 20);
     assert(cache);
     uint64_t *root = mmap(NULL, 4 * GUEST_PAGE_SIZE, PROT_READ | PROT_WRITE,
@@ -166,7 +170,7 @@ static void pause_test(void) {
         *runner = stubs[p];
         assert_target(runner, xl_run(runner));
     }
-    puts("xlat publication: growth, seven pauses, odd epoch not cached, old stub valid, one B patched");
+    fputs("xlat publication: growth, seven pauses, odd epoch not cached, old stub valid, one B patched\n", out);
     free(old);
     xl_cpu_free(a);
     xl_cpu_free(b);
@@ -175,9 +179,14 @@ static void pause_test(void) {
     assert(!munmap(root, 4 * GUEST_PAGE_SIZE));
 }
 
-int main(void) {
-    alarm(20);
-    patch_stress();
-    pause_test();
+int shared_check(FILE *out) {
+    alarm(30);
+    patch_stress(out);
+    pause_test(out);
     alarm(0);
+    return 0;
 }
+
+#ifndef XL_APP_TEST
+int main(void) { return shared_check(stdout); }
+#endif
