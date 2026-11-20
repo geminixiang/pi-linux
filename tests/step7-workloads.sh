@@ -22,7 +22,12 @@ finally:
 print(hashlib.sha256(b"x").hexdigest()[:8], subprocess.run(["echo", "hi"], capture_output=True, check=True).stdout)
 '
     ;;
-  tests) shift; exec python3 -m test "$@" ;;
+  tests)
+    shift
+    # Docker may add many root groups; pi-linux starts with none. Give both
+    # the same two so test_chown_gid executes instead of skipping in the guest.
+    exec python3 -c 'import os, sys; os.setgroups([0, 1]); os.execv(sys.executable, [sys.executable, "-m", "test", *sys.argv[1:]])' "$@"
+    ;;
   git)
     export GIT_AUTHOR_DATE='2026-01-02T03:04:05+0000' GIT_COMMITTER_DATE='2026-01-02T03:04:05+0000'
     git init -q -b main /root/step7-local
