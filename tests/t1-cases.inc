@@ -86,6 +86,24 @@ G(CRC32, 0x1ac24020, D|N|M), G(CRC32, 0x1ac24420, D|N|M),
 G(CRC32, 0x1ac24820, D|N|M), G(CRC32, 0x9ac24c20, D|N|M),
 G(CRC32, 0x1ac25020, D|N|M), G(CRC32, 0x1ac25420, D|N|M),
 G(CRC32, 0x1ac25820, D|N|M), G(CRC32, 0x9ac25c20, D|N|M),
+// Exercise acquire/release encodings, all operations, and byte through xword.
+MCASE(LSE, 0xb8200181, 0x00c00000, D|M, D|M, 4), // LDADD
+MCASE(LSE, 0xf8201181, 0x00c00000, D|M, D|M, 8), // LDCLR
+MCASE(LSE, 0x38202181, 0x00c00000, D|M, D|M, 1), // LDEOR
+MCASE(LSE, 0x78203181, 0x00c00000, D|M, D|M, 2), // LDSET
+MCASE(LSE, 0xb8204181, 0x00c00000, D|M, D|M, 4), // LDSMAX
+MCASE(LSE, 0xf8205181, 0x00c00000, D|M, D|M, 8), // LDSMIN
+MCASE(LSE, 0xf8206181, 0x00c00000, D|M, D|M, 8), // LDUMAX
+MCASE(LSE, 0x78207181, 0x00c00000, D|M, D|M, 2), // LDUMIN
+MCASE(LSE, 0x38208181, 0x00c00000, D|M, D|M, 1), // SWP
+T(LSE, 0xb860019f, 0, 0, 4, 0, 0), // STADDL with discarded result
+T(LSE, 0xb8a00180, 0, 0, 4, 0, 0), // LDADDA with aliased source/result
+MCASE(LSE, 0xc8a07d81, 0x00408000, D|M, D|M, 8), // CAS x
+MCASE(LSE, 0x08a07d81, 0x00408000, D|M, D|M, 1), // CAS b
+MCASE(LSE, 0x48a07d81, 0x00408000, D|M, D|M, 2), // CAS h
+MCASE(LSE, 0x88a07d81, 0x00408000, D|M, D|M, 4), // CAS w
+MCASE(LSE, 0x48387d9a, 0x00408000, 0, 0, 16),   // CASP x24,x25,x26,x27,[x12]
+MCASE(LSE, 0x08307d9c, 0x00408000, 0, 0, 8),    // CASP w16,w17,w28,w29,[x12]
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
 T(ORDERED, 0x08dffd81, D, D, 1, 0, 0), // ldarb w,[x12]

@@ -138,6 +138,48 @@ void cold_paths(Gen *g) {
     }
 }
 
+static void move_gpr(Gen *g, unsigned to, unsigned from) {
+    if (to != from && to != Z) emit(g, 0xaa0003e0 | from << 16 | to); // MOV, including ZR
+}
+
+static void casp(Gen *g, unsigned rs, unsigned rt) {
+    // A/T and H/S are two consecutive even-numbered pairs. x16 is a
+    // guest-mapped register, so borrow it only around this inline operation.
+    const unsigned base = 16;
+    str(g, base, C, G_DESIRED);
+    move_gpr(g, base, H);
+    const unsigned guest[] = {rs, rs + 1, rt, rt + 1};
+    const unsigned host[] = {A, T, H, S};
+    for (unsigned i = 0; i < 4; ++i) {
+        if (guest[i] == base) {
+            g->regs |= UINT32_C(1) << base;
+            ldr(g, host[i], C, G_DESIRED);
+        } else move_gpr(g, host[i], read_gpr(g, guest[i], host[i], false));
+    }
+    emit(g, (g->w & ~0x001f03ffu) | A << 16 | base << 5 | H);
+    ldr(g, base, C, G_DESIRED);
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned out = gpr_dest(g, guest[i], host[i], false);
+        move_gpr(g, out, host[i]);
+        save_gpr(g, guest[i], out);
+    }
+}
+
+void lse_insn(Gen *g) {
+    uint32_t w = g->w;
+    unsigned rn = bits(w, 5, 5), rs = bits(w, 16, 5), rt = w & 31;
+    bool exchange = (w & 0x30000000u) == 0;
+    bool pair = exchange && !bits(w, 23, 1);
+    unsigned bytes = pair ? 8u << bits(w, 30, 1) : 1u << (w >> 30);
+    addi(g, A, read_gpr(g, rn, T, true), 0);
+    helper(g, bytes | XL_WRITE << 8 | MM_ALIGNED, true);
+    if (pair) { casp(g, rs, rt); return; }
+    unsigned src = read_gpr(g, rs, T, false);
+    unsigned dst = exchange ? read_gpr(g, rt, S, false) : gpr_dest(g, rt, S, false);
+    emit(g, (w & ~0x001f03ffu) | src << 16 | H << 5 | dst);
+    if (exchange) save_gpr(g, rs, src); else save_gpr(g, rt, dst);
+}
+
 void atomic_insn(Gen *g, enum XlClass cls) {
     uint32_t w = g->w;
     unsigned rt = w & 31, rn = bits(w, 5, 5), bytes = 1u << (w >> 30);

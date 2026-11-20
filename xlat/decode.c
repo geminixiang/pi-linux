@@ -3,7 +3,7 @@
 // These checks reject the unallocated subencodings of otherwise shared masks.
 enum Check { ANY, LOGIMM, WIDE, BITFIELD, EXTRACT, EXTEND, SHIFT, LOGSHIFT,
              ONE, FP_TYPE, FP_ONE, FP_ZERO, FIXED, SIMD_COPY, SIMD_IMM, SIMD_DUP_SCALAR,
-             BARRIER, EXCL, MEMFORM, STRUCT, CRC };
+             BARRIER, EXCL, MEMFORM, STRUCT, CRC, RMW, CASP };
 typedef struct { uint32_t mask, value; uint8_t cls, fields, check; } Leaf;
 #define I(mask, val, regs, check) {mask, val, XL_INTEGER, regs, check}
 #define F(mask, val, regs, check) {mask, val, XL_FP, regs, check}
@@ -66,6 +66,9 @@ static const Leaf leaves[] = {
     {0xfffffc1f,0xd61f0000,XL_BRANCH,RN,ONE},
     {0xfffffc1f,0xd63f0000,XL_BRANCH,RN,ONE},
     {0xfffffc1f,0xd65f0000,XL_BRANCH,RN,ONE},
+    {0x3f200c00,0x38200000,XL_LSE,0,RMW}, // LDADD ... SWP
+    R(0x3fa07c00,0x08a07c00,XL_LSE), // CAS
+    {0xbfa07c00,0x08207c00,XL_LSE,0,CASP},
     {0x3fff7c00,0x085f7c00,XL_EXCLUSIVE,0,EXCL},
     {0x3fe07c00,0x08007c00,XL_EXCLUSIVE,0,EXCL},
     R(0x3fbffc00,0x089ffc00,XL_ORDERED),
@@ -192,6 +195,8 @@ static int valid(const Leaf *l, uint32_t w) {
     case MEMFORM: return memory(w);
     case STRUCT: return xl_struct_bytes(w) != 0;
     case CRC: return sf == (bits(w,10,2) == 3);
+    case RMW: return bits(w,12,4) <= 8;
+    case CASP: return !(w & ((1u << 16) | 1));
     }
     return 0;
 }

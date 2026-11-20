@@ -22,11 +22,13 @@ static const struct Case {
 #define A(c,w,r,i)     { XL_##c, w, i, r, r, 0, 0, 0 }
 #define V(c,w,r,g)     { XL_##c, w, 0, r, g, 0, 0, 0 }
 #define T(c,w,r,g,s,o,i) { XL_##c, w, 0, r, g, s, o, i }
+#define MCASE(c,w,mask,r,g,s) { XL_##c, w, mask, r, g, s, 0, 0 }
 #include "t1-cases.inc"
 #undef G
 #undef A
 #undef V
 #undef T
+#undef MCASE
 };
 extern const uint8_t t1_native_begin[], t1_native_word[], t1_native_end[];
 static uint64_t rng = 0x4317848f27d76302;
@@ -86,7 +88,7 @@ static void setup(XlCpu *s, uint8_t *data, const struct Case *t, unsigned sample
     s->fpsr = random64() & 31;
     s->sp = (uintptr_t)data + (sample & 1 ? PAGE-16 : PAGE+64);
     s->x[12] = (uintptr_t)data + (sample & 1 ? PAGE - t->off - (t->bytes+1)/2 : PAGE+64);
-    if (t->cls == XL_ORDERED) s->x[12] &= ~(uint64_t)(t->bytes-1);
+    if (t->cls == XL_ORDERED || t->cls == XL_LSE) s->x[12] &= ~(uint64_t)(t->bytes-1);
     s->x[13] = (uint64_t)t->index;
     s->pc = pc;
 }
@@ -269,6 +271,18 @@ int main(void) {
         for (size_t k = 0; k < DATA; k++) pre[k] = random64();
         memcpy(data,pre,DATA);
         setup(oracle,data,t,j,pc);
+        if (t->cls == XL_LSE && (word & 0x30000000) == 0 && (j & 2)) {
+            // Explicitly exercise CAS success, not just randomized misses.
+            unsigned rs = (word >> 16) & 31, len = t->bytes;
+            size_t off = oracle->x[12] - (uintptr_t)data;
+            if (!(word & (1u << 23))) {
+                len /= 2;
+                memcpy(pre + off + len, &oracle->x[rs+1], len);
+            }
+            uint64_t expected = rs == 31 ? 0 : oracle->x[rs];
+            memcpy(pre + off, &expected, len);
+            memcpy(data,pre,DATA);
+        }
         if ((word & ~31u) == 0xd51b4400) oracle->x[word & 31] &= 0x03c00000;
         *guest = *oracle;
         pid_t pid = fork();
@@ -295,7 +309,7 @@ int main(void) {
     }
     static const char *const names[] = {NULL,"integer","FP","SIMD","memory","vector memory","PC-relative",
         NULL,NULL,"ordered","system register","barrier","hint", NULL,NULL,NULL,"structure",
-        "AES","PMULL","SHA1","SHA256","SHA512","CRC32"};
+        "AES","PMULL","SHA1","SHA256","SHA512","CRC32","LSE"};
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (names[i]) {
         assert(!(xl_guest_hwcap() & xl_class_hwcap(i)) || counts[i] > 0);
         printf("T1 %-15s %u native comparisons\n",names[i],counts[i]);

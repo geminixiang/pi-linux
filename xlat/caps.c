@@ -18,6 +18,7 @@ static void detect_caps(void) {
         {"hw.optional.arm.FEAT_SHA256", XL_HWCAP_SHA2},
         {"hw.optional.arm.FEAT_SHA512", XL_HWCAP_SHA512},
         {"hw.optional.arm.FEAT_CRC32", XL_HWCAP_CRC32},
+        {"hw.optional.arm.FEAT_LSE", XL_HWCAP_ATOMICS},
     };
     caps = XL_HWCAP_BASE;
     for (size_t i = 0; i < sizeof features / sizeof *features; i++) {
@@ -42,7 +43,7 @@ uint64_t xl_guest_hwcap(void) {
     // untested extensions into the Linux auxiliary vector yet.
 #ifdef __APPLE__
     return xl_host_hwcap() & (XL_HWCAP_BASE | XL_HWCAP_AES | XL_HWCAP_PMULL |
-        XL_HWCAP_SHA1 | XL_HWCAP_SHA2 | XL_HWCAP_SHA512 | XL_HWCAP_CRC32);
+        XL_HWCAP_SHA1 | XL_HWCAP_SHA2 | XL_HWCAP_SHA512 | XL_HWCAP_CRC32 | XL_HWCAP_ATOMICS);
 #else
     return XL_HWCAP_BASE;
 #endif
@@ -56,6 +57,7 @@ uint64_t xl_class_hwcap(int cls) {
     case XL_SHA2: return XL_HWCAP_SHA2;
     case XL_SHA512: return XL_HWCAP_SHA512;
     case XL_CRC32: return XL_HWCAP_CRC32;
+    case XL_LSE: return XL_HWCAP_ATOMICS;
     default: return 0;
     }
 }

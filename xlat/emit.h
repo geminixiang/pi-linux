@@ -77,6 +77,7 @@ void cold_paths(Gen *);
 void poll_exit(Gen *, uint64_t pc);
 void memory_insn(Gen *);
 void atomic_insn(Gen *, enum XlClass);
+void lse_insn(Gen *);
 bool instruction(Gen *, Decode);
 Block *block_slot(XlCache *, uint64_t pc); // translator lock held
 Pos xl_lookup(const XlCache *, uint64_t pc); // returns code_plus1, or zero
