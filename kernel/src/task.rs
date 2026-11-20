@@ -121,6 +121,7 @@ struct Kernel {
     store_sync: Instant,
     started: Instant,
     pool: crate::mm::Mm,
+    vdso: Option<loader::vdso::Vdso>,
     failure: Option<String>,
     files: Files,
     procs: BTreeMap<u32, Process>,

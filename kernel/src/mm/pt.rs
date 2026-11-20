@@ -160,11 +160,12 @@ impl PageTable {
     }
 
     #[cfg(any(test, feature = "xlat"))]
-    pub(super) fn audit_idle(&self) -> Result<usize, i32> {
+    pub(super) fn audit_idle(&self, pinned: Option<(u64, u32)>) -> Result<usize, i32> {
         let pool = self.pool.lock().unwrap();
         if !pool.live.is_empty() || pool.live_profile.as_ref().is_some_and(|p| !p.idle()) { return Err(errno::EIO); }
         let mut expected = vec![0; pool.refs.len()];
         expected[pool.index(self.root)] = 1;
+        if let Some((frame, refs)) = pinned { expected[pool.index(frame)] += refs; }
         for &frame in pool.file.values() { expected[pool.index(frame)] += 1; }
         let mut seen = vec![false; expected.len()];
         for &Reverse(i) in pool.free.iter() {

@@ -1,3 +1,4 @@
+pub(crate) mod clock;
 mod fs;
 mod stdio;
 pub(crate) mod socket;

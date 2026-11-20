@@ -9,6 +9,8 @@ mod remap;
 mod shared;
 mod tmp;
 mod vma;
+#[cfg(feature = "xlat")]
+mod vvar;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +19,7 @@ pub(crate) use owned::PoolFrames;
 pub(crate) use live::LiveFile;
 #[cfg(feature = "xlat")]
 pub(crate) use live::profile::LiveStats;
-use owned::OwnedPage;
+pub(crate) use owned::OwnedPage;
 pub(crate) use tmp::TmpObject;
 use file::Backing;
 use pt::{PageTable, FLAGS};
@@ -96,7 +98,9 @@ impl Mm {
     pub(crate) fn share_code(&mut self, active: bool) { self.code_shared = active; }
 
     #[cfg(feature = "xlat")]
-    pub(crate) fn audit_idle_pool(&self) -> Result<usize, i32> { self.pt.audit_idle() }
+    pub(crate) fn audit_idle_pool(&self, vvar: Option<&OwnedPage>) -> Result<usize, i32> {
+        self.pt.audit_idle(vvar.map(|page| (page.addr(), 2)))
+    }
     #[cfg(feature = "xlat")]
     pub(crate) fn peak_pool_bytes(&self) -> usize { self.pt.peak_pool_bytes() }
 

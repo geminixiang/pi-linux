@@ -49,7 +49,7 @@ fn live_frame_identity_fork_split_remap_and_last_unmap() {
     b.munmap(FLOOR, PAGE).unwrap();
     assert_eq!(refs(), 0);
     drop((a, b));
-    assert_eq!(idle.pt.audit_idle(), Ok(1));
+    assert_eq!(idle.pt.audit_idle(None), Ok(1));
 }
 
 #[cfg(feature = "xlat")]
@@ -74,7 +74,7 @@ fn live_profile_counts_distinct_store_and_tmp_frames_and_releases_aliases() {
     let p = idle.live_stats();
     assert_eq!((p.mapped_peak, p.store_mapped_peak, p.tmp_mapped_peak), (2, 1, 1));
     assert_eq!((p.store_cached_peak, p.store_fills, p.tmp_hole_fills, p.store_bytes_published), (1, 1, 1, 7));
-    assert_eq!(idle.pt.audit_idle(), Ok(1));
+    assert_eq!(idle.pt.audit_idle(None), Ok(1));
 }
 
 #[test]

@@ -222,7 +222,7 @@ impl Instance {
         let mm = mm.empty_peer()?;
         let [uid, euid, _] = io.creds.uid;
         let [gid, egid, _] = io.creds.gid;
-        let mut image = loader::load_in(mm, &k.fs, io.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source, [uid, euid, gid, egid])?;
+        let mut image = loader::load_in(mm, &k.fs, io.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source, [uid, euid, gid, egid], k.vdso.as_ref().map(|v| &v.mapping))?;
         signal::map_trampoline(&mut image.mm)?;
         let saved = k.caches.take(&image);
         let space = &k.spaces[prior];

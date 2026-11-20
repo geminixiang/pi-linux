@@ -30,12 +30,14 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
-check: build/step8-shared-map
+check: build/step8-shared-map build/vdso-counter build/vdso-clock
 check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
 	./build/t1-mac
 	./build/xlat-shared-mac
+	./build/pilinux-mac run --root . /build/vdso-counter
+	./build/pilinux-mac run --root . /build/vdso-clock
 	@status=0; ./build/pilinux-mac run --root . /build/write-stderr >build/write.stdout 2>build/write.stderr || status=$$?; \
 		test $$status = 1 && test ! -s build/write.stdout && \
 		printf 'ls: /unreadable: Permission denied\n' | diff -u - build/write.stderr
@@ -149,7 +151,19 @@ build/t1-android: tests/t1.c tests/t1-native.S tests/t1-cases.inc build/android/
 build/xlat-shared-mac: tests/xlat-shared.c xlat/cache.c xlat/table.c xlat/emit.c build/mac/libxlat.a
 	$(MAC_CC) $(XLAT_FLAGS) -DXL_TEST_HOOKS $^ -o $@
 
-RUST_FILES := $(shell find kernel/src cli -name '*.rs') kernel/build.rs kernel/Cargo.toml kernel/Cargo.lock
+build/vdso-counter: tests/vdso-counter.S | build
+	$(CLANG) $(GUEST_FLAGS) $< -o $@
+
+build/vdso-clock: tests/vdso-clock.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
+
+build/linux-vdso.so.1: vdso/clock.c vdso/clock.ld | build
+	$(CLANG) --target=aarch64-linux-gnu -O2 -ffreestanding -fPIC -mgeneral-regs-only \
+		-fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
+		$(WARN) -nostdlib -shared -fuse-ld=lld -Wl,--no-undefined,--hash-style=sysv,-soname,linux-vdso.so.1 \
+		-Wl,-z,max-page-size=4096,-T,vdso/clock.ld $< -o $@
+
+RUST_FILES := $(shell find kernel/src cli -name '*.rs') kernel/build.rs kernel/Cargo.toml kernel/Cargo.lock build/linux-vdso.so.1
 CARGO_BUILD = CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo build --locked --manifest-path kernel/Cargo.toml --release --features xlat
 build/pilinux-mac build/libpilinux.dylib: build/cargo/aarch64-apple-darwin/release/.pilinux-built
 	cp $(dir $<)$(if $(filter %.dylib,$@),libpilinux.dylib,pilinux) $@

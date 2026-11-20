@@ -1,4 +1,6 @@
 mod stack;
+#[cfg(feature = "xlat")]
+pub(crate) mod vdso;
 
 use crate::abi::{ENOEXEC, PATH_MAX};
 use crate::fs::{DirPath, Vfs};
@@ -148,12 +150,12 @@ impl<'a> Elf<'a> {
 pub(crate) fn load(
     fs: &Vfs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
 ) -> Result<Image, i32> {
-    load_in(Mm::new(1 << 30)?, fs, None, path, argv, env, interpreter, None, [0; 4])
+    load_in(Mm::new(1 << 30)?, fs, None, path, argv, env, interpreter, None, [0; 4], None)
 }
 
 pub(crate) fn load_in(
     mut mm: Mm, fs: &Vfs, cwd: Option<&DirPath>, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
-    mut opened: Option<Arc<FileSource>>, ids: [u32; 4],
+    mut opened: Option<Arc<FileSource>>, ids: [u32; 4], vvar: Option<&Arc<crate::mm::LiveFile>>,
 ) -> Result<Image, i32> {
     let mut resolved = path.to_vec();
     let mut args: Vec<Vec<u8>> = argv.iter().map(|arg| arg.to_vec()).collect();
@@ -195,8 +197,12 @@ pub(crate) fn load_in(
         if interp.kind != ET_DYN || interp.interp.is_some() { return Err(ENOEXEC); }
         Some(interp.map(&mut mm, INTERP_BASE, Some(&source))?)
     } else { None };
+    #[cfg(feature = "xlat")]
+    let vdso = if let Some(page) = vvar { mm.map_vdso(page, vdso::ELF)? } else { None };
+    #[cfg(not(feature = "xlat"))]
+    let vdso = { let _ = vvar; None };
     let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-    let (sp, _auxv) = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, &args, env, ids)?;
+    let (sp, _auxv) = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, &args, env, ids, vdso)?;
     let pc = interpreter.as_ref().unwrap_or(&main).entry;
     Ok(Image { mm, pc, sp, main, interpreter, interpreter_path: elf.interp.map(<[u8]>::to_vec),
         #[cfg(feature = "xlat")]

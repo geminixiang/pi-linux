@@ -39,8 +39,9 @@ impl Instance {
         let profiler = profile::Profiler::start(config.max_tasks as usize);
         let memory = profile::memory::MemoryTrace::start().map_err(crate::host::map_error)?;
         if memory.is_some() { pool.enable_live_profile(); }
+        let vdso = loader::vdso::Vdso::new(&pool)?;
         let inst = Arc::new(Self {
-            k: Mutex::new(Kernel { fs, store_sync: Instant::now(), started: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
+            k: Mutex::new(Kernel { fs, store_sync: Instant::now(), started: Instant::now(), pool, vdso, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
                 next_pid: REAPER_PID + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
                 futexes: futex::Futexes::default() }),
             wake: Condvar::new(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, memory, xlat_trace, log_fd: Mutex::new(log_fd),
@@ -61,7 +62,8 @@ impl Instance {
         k.fs.set_pid(id);
         let cwd = cwd.map(|p| k.fs.open(None, p, abi::O_DIRECTORY, 0)).transpose()?.and_then(|f| f.dir);
         k.fs.set_pid(0);
-        let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, cwd.as_ref(), path, argv, env, self.interpreter.as_deref(), None, [0; 4])?;
+        if let Some(vdso) = &mut k.vdso { vdso.refresh(); self.timer_wake.notify_one(); }
+        let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, cwd.as_ref(), path, argv, env, self.interpreter.as_deref(), None, [0; 4], k.vdso.as_ref().map(|v| &v.mapping))?;
         signal::map_trampoline(&mut image.mm)?;
         let cached = k.caches.take(&image);
         let reuse = cached.is_some();
@@ -109,10 +111,11 @@ impl Instance {
         self.kick_all(&k);
         while !k.procs.is_empty() { k = self.wait_lock(k); }
         k.caches.clear_idle();
+        k.vdso = None;
         let reliable = k.failure.is_none();
         let result = k.fs.close(reliable).and_then(|()| {
             if reliable && std::env::var_os("PL_CHECK_POOL").is_some() {
-                let pages = k.pool.audit_idle_pool()?;
+                let pages = k.pool.audit_idle_pool(None)?;
                 eprintln!("pool references consistent: {pages} retained frames");
             }
             Ok(())
@@ -161,7 +164,7 @@ impl Instance {
         let k = self.lock();
         Self::live(&k)?;
         if !k.threads.is_empty() { return Err(abi::EBUSY); }
-        let used = if audit { k.pool.audit_idle_pool()? * crate::mm::PAGE as usize }
+        let used = if audit { k.pool.audit_idle_pool(k.vdso.as_ref().map(|v| v.frame()))? * crate::mm::PAGE as usize }
                    else { k.pool.pool_bounds().1 - k.pool.pool_free() };
         Ok([used as u64, k.pool.peak_pool_bytes() as u64])
     }

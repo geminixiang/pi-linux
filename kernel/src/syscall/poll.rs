@@ -1,5 +1,6 @@
 use super::*;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+use crate::host::clock::read as host_clock;
 
 impl Syscalls {
     pub(super) fn ppoll(&mut self, files: &Files, mm: &mut Mm, [ptr, count, limit, ..]: [u64; 6]) -> IoResult {
@@ -140,23 +141,7 @@ pub(crate) fn deadline(mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<I
 }
 
 pub(super) fn time(clock: u64) -> Result<Duration, i32> {
-    if matches!(clock, 0 | 5) { return SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| EIO); }
     host_clock(clock, false)
-}
-
-fn host_clock(clock: u64, resolution: bool) -> Result<Duration, i32> {
-    let id = match clock {
-        0 | 5 => libc::CLOCK_REALTIME,
-        1 | 4 | 6 | 7 => libc::CLOCK_MONOTONIC,
-        2 => libc::CLOCK_PROCESS_CPUTIME_ID,
-        3 => libc::CLOCK_THREAD_CPUTIME_ID,
-        _ => return Err(EINVAL),
-    };
-    let call = if resolution { libc::clock_getres } else { libc::clock_gettime };
-    let mut ts = std::mem::MaybeUninit::<libc::timespec>::uninit();
-    if unsafe { call(id, ts.as_mut_ptr()) } != 0 { return Err(EINVAL); }
-    let ts = unsafe { ts.assume_init() };
-    Ok(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
 }
 
 pub(super) fn system_info(mm: &mut Mm, nr: u64, [a, b, ..]: [u64; 6]) -> Result<(u64, Change), i32> {

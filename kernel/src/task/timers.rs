@@ -87,8 +87,9 @@ impl Instance {
     pub(super) fn init_timer_worker(self: &Arc<Self>) -> Result<(), i32> {
         let instance = Arc::downgrade(self);
         let worker = std::thread::Builder::new().name("pl-timer".into()).spawn(move || {
+            let mut refreshed = None;
             while let Some(inst) = instance.upgrade() {
-                let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.timer_step()));
+                let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inst.timer_step(&mut refreshed)));
                 match step {
                     Ok(true) => (),
                     Ok(false) => return,
@@ -100,10 +101,17 @@ impl Instance {
         Ok(())
     }
 
-    fn timer_step(&self) -> bool {
+    fn timer_step(&self, refreshed: &mut Option<Instant>) -> bool {
         let mut k = self.lock_at(|| crate::profile::lock::Caller::Timer);
         if k.stopping { return false; }
         let now = Instant::now();
+        let refresh_vdso = k.vdso.is_some() && !k.threads.is_empty();
+        if refresh_vdso && let Some(vdso) = &mut k.vdso
+            && refreshed.is_none_or(|at| now.duration_since(at) >= loader::vdso::REFRESH)
+        {
+            vdso.refresh();
+            *refreshed = Some(now);
+        }
         let (mut due, fd_ready) = k.files.tick_timerfds(now);
         let mut alarms = Vec::new();
         let mut cpu_active = false;
@@ -126,6 +134,7 @@ impl Instance {
         if fd_ready { let _ = k.files.refresh_epoll(); }
         if notify { self.wake.notify_all(); }
         let max = if cpu_active { CPU_SAMPLE } else { Duration::from_secs(1) };
+        let max = if refresh_vdso { max.min(loader::vdso::REFRESH) } else { max };
         let delay = due.map_or(max, |at| at.saturating_duration_since(Instant::now()).min(max));
         // Keep the weak worker from owning an abandoned instance indefinitely.
         drop(self.recover(self.timer_wake.wait_timeout(k, delay), |p| &mut p.0));
