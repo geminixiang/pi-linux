@@ -32,6 +32,32 @@ fn body(s: &StoreFs, i: u64) -> Vec<u8> {
     v
 }
 
+#[cfg(feature = "xlat")]
+#[test]
+fn unchanged_resolver_config_keeps_a_clean_store() {
+    let tmp = Temp::new();
+    let original = b"nameserver 1.1.1.1\n";
+    let updated = b"nameserver 9.9.9.9\n";
+    let (mut store, _) = tmp.open();
+    let etc = store.create(ROOT, b"etc", DIR | 0o755, Vec::new(), 0).unwrap();
+    let ino = store.create(etc, b"resolv.conf", FILE | 0o644, Vec::new(), 0).unwrap();
+    store.write_at(ino, original, 0).unwrap();
+    store.snapshot().unwrap();
+    drop(store);
+    assert_eq!(fs::metadata(tmp.journal()).unwrap().len(), 0);
+
+    let (mut vfs, _) = crate::fs::Vfs::open_store(&tmp.0).unwrap();
+    vfs.write_resolv_conf(original).unwrap();
+    assert_eq!(fs::metadata(tmp.journal()).unwrap().len(), 0);
+    assert!(tmp.0.join("meta/clean").exists());
+    vfs.write_resolv_conf(updated).unwrap();
+    vfs.close(true).unwrap();
+    drop(vfs);
+    let (store, _) = tmp.open();
+    assert_eq!(store.lookup(etc, b"resolv.conf"), Ok(ino));
+    assert_eq!(body(&store, ino), updated);
+}
+
 fn copy_tree(src: &Path, dst: &Path) {
     for e in src.read_dir().unwrap() {
         let e = e.unwrap();

@@ -25,7 +25,19 @@ pub(crate) fn resolv_conf<'a>(servers: impl IntoIterator<Item = &'a [u8]>) -> Re
 impl Vfs {
     pub(crate) fn write_resolv_conf(&mut self, contents: &[u8]) -> Result<(), i32> {
         if contents.is_empty() { return Ok(()); }
-        let f = self.open(None, b"/etc/resolv.conf", abi::O_CREAT | abi::O_TRUNC | abi::O_NOFOLLOW | abi::O_WRONLY, 0o644)?;
+        let path = b"/etc/resolv.conf";
+        // Do not dirty a clean store just to reinstall the same nameservers.
+        // Keep the existing write/error path for other backends, symlinks,
+        // short reads, and any change in the file.
+        if let Ok(node @ Node::Store(_)) = self.resolve(None, path, false)
+            && self.getattr(&node).is_ok_and(|st| st.mode & S_IFMT == S_IFREG && st.size == contents.len() as i64)
+        {
+            let mut current = vec![0; contents.len()];
+            if self.backend(&node).read_at(&node, &mut current, 0) == Ok(contents.len()) && current == contents {
+                return Ok(());
+            }
+        }
+        let f = self.open(None, path, abi::O_CREAT | abi::O_TRUNC | abi::O_NOFOLLOW | abi::O_WRONLY, 0o644)?;
         if f.write_at(self, contents, 0)?.0 != contents.len() { return Err(abi::EIO); }
         Ok(())
     }
