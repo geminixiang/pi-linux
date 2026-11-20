@@ -305,6 +305,116 @@ A task holds its mm's lease from just before `xl_run` until just after it return
 
 The invariant that makes the lock-free refill of §2 sound: **a TLB is read only by its owner while it holds the lease, and entries are removed or weakened only while no other lease exists.** A process with one thread never waits. Processes do not share an mm, so two busybox processes in a pipeline run on two cores and never revoke each other. The same revocation is used by fork (the parent's siblings must not write while entries lose W), exec and `exit_group` (the siblings die), a code-cache flush, and a copy-on-write break in a multi-threaded mm (a sibling may hold a read-only TLB entry for the old frame and would otherwise read stale data).
 
+### Code arenas and threads
+
+Added 2026-11-20 for step 5. It answers the question at the top of [step5-results.md](step5-results.md) and changes no code. Numbers marked *measured today* are explained at the end of this section; estimates are labelled.
+
+**Decision.** One code arena per mm, shared by all of its tasks and executed by them at the same time.
+
+- Between flushes an arena only grows. A task that needs a missing block takes the arena's *translator mutex*, writes the block into unused space through the writable view, and publishes it. Running tasks are not stopped and take no lock.
+- The only published word that is ever rewritten is the unconditional `B` of an edge that was not linked yet. It is replaced by another `B` with one aligned 32-bit store.
+- Everything that is not growth (a flush, leaving an arena shared with a fork sibling, freeing) happens under the mm stop of "Run leases", when no task of that mm is inside.
+- Every arena has two views of one memory object, one writable and one executable. No arena page ever changes protection.
+
+This is option (b) of the question with the exclusive mode made narrow: translators exclude each other, a flush excludes everyone, a translator excludes no runner. It is what §8 step 2.0 planned for the case that both views can be mapped, and they can: S24 and 16 KiB emulator, in the app process and in `:linux` (*measured*, step 3).
+
+**Why a runner needs no lock.** Every state a runner can observe is a correct program, and states only move down this table:
+
+| A runner sees | What it does |
+| --- | --- |
+| the block is not in the table, or its entry is not published yet | waits for the mutex, looks again, finds the block or translates it |
+| an edge that still points at its exit stub | leaves to the dispatcher, finds the block in the table, enters it |
+| the edge patched | branches straight to the block |
+
+- The stub of an edge is never removed before a flush, so the old `B` stays correct. A core that sees the new word late, or never, loses time and nothing else.
+- Old and new are both `B`. The Arm architecture lists `B` among the few instructions that may be rewritten while another core executes them, with the guarantee that the old or the new instruction runs (Arm ARM, "Concurrent modification and execution of instructions"; both the old and the new instruction must be on the list). Whether conditional branches are on it depends on the manual's revision. This design needs only `B`.
+- The translator already keeps to this. `xlat/emit.c` links a conditional branch only while its own block is being emitted, or sends it through a `B` of its own; the patch loop in `xlat/cache.c` writes only those `B` words. From now on that is a rule, not a habit.
+
+**Rules for `xlat/`.**
+
+1. Order under the mutex: look again; read the guest code and mark its page CODE; emit; synchronise the instruction cache for the new words in both views; publish the table entry; patch the waiting edges and synchronise each. Nothing refers to a block before its last word is written and synchronised. Today `code_plus1` is set before emission starts; it becomes the last store.
+2. The block table is insert-only between flushes. Key and code position are separate atomic stores, key first; a key without a position is a miss. The dispatcher's lookup only reads. Inserting the placeholder for a missing pc, which the lookup does today, moves under the mutex.
+3. `xl_enter` executes `ISB` before it branches into the arena. A task that enters after a flush, or that found a block in the table, has then synchronised its own core after that code was written. Cost not measured; it is paid per dispatcher entry, not per block.
+4. The mutex is a leaf lock: taken only inside `xl_run`, never held when `xl_run` returns, and its holder makes no system call (with two views there is no `mprotect`). It is held for one block.
+5. `xl_cache_flush`, snapshot, reuse and free keep today's contract: no task is inside. Register profiling stays a single-task tool; its counters are not atomic. The fault guard covers the whole reservation instead of the words up to `end`, which now moves under a runner.
+6. Two views are the only mode. Android uses the `memfd` views of step 3. Darwin needs an alias made with `mach_vm_remap`: POSIX shared memory maps there with `PROT_EXEC` but faults when executed (*measured today*). The RW→RX path and `PL_CACHE_DUAL` are deleted once both hosts pass; a host that refuses the second view fails `pl_open` with its errno. I do not want a second concurrency model that only untested devices run.
+
+**Rules for the kernel.**
+
+- The arena belongs to the mm (`Mm.cache`, as §2 already says), not to the task. Thread `clone` adds a task to the mm and so to its arena. A `vfork` child is a task of the parent's mm until it execs, also when the parent has other threads.
+- Step 4's arena lease (one runner per arena, FIFO hand-off, 200 µs quantum) is deleted, for fork siblings too. Tasks of different mms that share an arena after fork run at the same time. The translator mutex is the only arena lock and it lives in C.
+- A flush in place needs two things: this mm is the only one bound to the arena, and it is stopped with its leases drained. Then nobody is inside and the mutex is free.
+- If a fork sibling's mm is bound too, the mm that changed *detaches* instead, as in step 4: under its own stop, every one of its tasks is bound to a fresh arena before any re-enters. The sibling keeps running in the old one. Step 4's conservative trigger stays (`code_shared`: any write fault or mapping change in an executable mapping).
+- `XL_CACHE_FULL` is a flush or a detach by the same two rules. In a threaded mm it is therefore a stop.
+- One protocol, one order: the kernel lock, then the stop of "Run leases". The arena adds one line to step 3 of that protocol, which already says "flush the code cache if needed". A stop waits for a task that is queued on the translator mutex; that wait is bounded by the blocks queued ahead of it, microseconds each.
+- **The CODE bit needs a fix with any arena model.** `xl_code_page` sets CODE with a blind store, and the fault path sets W on the same entry. With two tasks in one mm the two can cross: W is set, CODE is lost, and the page is then written with translations of its old content still live. Both stores become compare-and-swap against the value their side examined; the loser reads again and decides again. If CODE won, the writer takes the flush row of §2's fault table. If W won, the translator returns `XL_CODE_WRITABLE`.
+
+**The options, weighed.** (a) is one arena per task. (b-strict) is one arena with every sibling stopped for each translation, patch and flush. The thread counts are a guess at the goal's worst ordinary case: 8 Python pool workers (CPython's default pool at `cpus` = 4), 4 git pack threads, one short resolver thread per curl lookup if Alpine's curl is built that way (not checked). The goal traces of Appendix A create one thread in total (*measured*).
+
+| | (a) arena per task | (b-strict) shared, stop to mutate | Chosen |
+| --- | --- | --- | --- |
+| New concurrency inside the arena | none | none | readers race one writer; correctness rests on the order in rule 1 |
+| First script of step5-results.md asserts | B writes only to its own arena | B is not admitted until A has left | B is admitted while A runs and writes one `B` word on A's page |
+| What a bug looks like | one of N arenas missed by a flush; otherwise slow or large, visible in a report | a stalled or livelocked mm | a rare wrong jump in the host process: the worst kind, contained only by `:linux` |
+| New machinery outside the arena | arena lifetime per task, flush of N arenas per mm event, a memory budget, a rule for which arena an image keeps | the stop protocol on the translation path | none; the step-4 arena lease is removed |
+| Code memory for 8 more threads | 8 × (1.75 MiB table + 1–3 MiB code) = 22–38 MiB (estimate) | 0 | 0 |
+| Start of a thread | new arena, and it translates everything it runs: about 1–2 ms on the Mac for 784 blocks, 13–60 ms on the S24 for a Python worker (estimate) | 0 | 0 |
+| Translating 9,792 blocks with 3 siblings running | 13 ms at the Mac's rate, in each thread that needs them | 13 ms, plus 9,792 × 3 stops at 5–20 µs = 0.15–0.6 s of stalled siblings (estimate) | 13 ms once; siblings keep running |
+| Flush after a write to code or `munmap` of code | under the stop, N arenas | under the stop | under the stop |
+| Needs two views | no | no | yes |
+
+Where the numbers come from:
+
+- **Size.** `sizeof(XlCache)` is 1,835,360 bytes without the code (*measured today*); the hashed table is touched all over after a few hundred blocks. Code is 191–222 bytes per block (*measured today*): `busybox true` 784 blocks and 0.16 MiB, `apk info` 9,792 blocks and 1.94 MiB. A Python worker's own code is not measured; I assume 5,000–15,000 blocks.
+- **Against the pool rule.** Code arenas are host memory outside `ram_bytes`, so the cap of [decisions.md](decisions.md) does not see them. The 22–38 MiB of (a) is 9–15% on top of the smallest pool (256 MiB) and 2.5–4% on top of the S24's 889 MiB. Worse than the amount is that it grows with the thread count, up to `max_tasks`. With one arena per mm, threads add nothing; processes still do, as today.
+- **Translation.** 1.1–1.3 µs per block on the Mac, and as much again for the two protection changes around it (*measured today*; the Mac is not the phone, I assume 2–3× for the S24). The second half disappears with two views. Step 4's suite spent 10.85 s of 182.90 s there (*measured*, step 4); if all of it goes the suite is at about 5.25× instead of 5.58× (estimate).
+- **A stop.** Kick, reach a safe point, save 63 registers, take the kernel lock, wake a condition variable, and the same back. 5–20 µs per sibling is my estimate; nothing measures it yet. Step 5's report will.
+
+How the choice meets the rest:
+
+- **Fork sharing.** Unchanged in what is shared and when it ends; changed in that siblings no longer take turns. A pipeline's stages run in parallel inside one arena. Step 4 measured 2.44 s of 182.90 s in lease bookkeeping and did not measure the serialisation itself.
+- **Image reuse.** Unchanged: an arena whose last mm is gone is kept under its image key and validated on reuse. It now holds what every thread translated. Under (a) only one thread's arena could be kept, and each new `python3` would translate its workers' code again.
+- **Revocation.** `munmap`, `mprotect` and writes to code keep the one protocol of "Run leases". There is no second lease whose order against the first must be defined, which was the cost of the shared path as [step5-results.md](step5-results.md) described it.
+- **The later performance step.** Sharing one TLB check across accesses changes what a block contains; the TLB stays per task and the block stays immutable once published, so the two do not meet. The constraint this section adds for later work: published code changes only by a `B` word, by publishing a new block and redirecting to it, or under the stop. Per-page invalidation fits the third. If the mutex shows up when many threads warm up at once, each translator can emit into its own chunk and take the mutex only to publish; the runner's side does not change.
+
+**Tests, in the order they are built.**
+
+1. *Before any kernel work*, in `xlat/` on the Mac, the S24 and the 16 KiB emulator (app process and `:linux`):
+   - the second view on Darwin;
+   - a patch stress: one thread runs through an edge while another rewrites its `B` between two valid targets through the writable view. Every pass must reach one of the two, both must be seen, nothing else may happen;
+   - a pause hook at five points of translation (first word emitted, last word emitted, synchronised, published, edge patched). At each, a second thread looks the pc up and runs the source block: a miss until "published", the stub until "edge patched", the same guest state every time. A third thread that misses on the same pc waits and then finds one block, not two.
+   - This replaces the first script proposed in step5-results.md. Its assertion becomes: B *is* admitted as translator while A runs; B's only store below the old end of the arena is one `B` word; no arena page changes protection; a second translator waits for B.
+2. *Fork siblings without the arena lease*: `make check`, the shared-cache fork fixture and BusyBox suite parity. This puts the arena protocol under every `a | b` of the step-4 corpus before any mm is shared.
+3. *T3*, with scripted leases: the second script of step5-results.md as proposed (two runners and one task in a futex wait, then `munmap`: no new lease after the stop, no frame freed after only the first runner left, no wait for the parked task, all three TLBs and the arena flushed before anyone re-enters). Added: a flush in place is refused while a fork sibling is bound; a detach rebinds every task of the mm before any re-enters; CODE against W in both orders; a `vfork` child of a threaded parent.
+4. *T2 and the step's exit test*: threads that keep translating new code with edges into pages their siblings execute, while one thread writes to and unmaps code. The translator's C runs under the thread sanitizer on the Mac; generated code is not instrumented.
+
+**Rejected.**
+
+- **(a) One arena per task.** The smallest change to `xlat/`, and my fallback. Rejected as the design because the mm stop, the TLB flushes and the CODE fix are needed anyway, so what (a) avoids is only rules 1–3, and it pays for that on every thread start and in memory that the pool cap does not bound.
+- **(b-strict) Stop siblings for every mutation.** No lock-free reader. Rejected: it puts the most expensive operation of §3 on the path of every new block, and step 2.0 was run precisely so that this would not be needed.
+- **(c) A frozen shared arena plus a private arena per task for new blocks.** Nothing published is ever written. Rejected: an edge out of the frozen part can never be linked, most of a worker's code is first reached after `clone` and is duplicated as in (a), and it adds a second table to every lookup.
+- **(c) No patching: every late edge goes through a table slot.** Published code becomes fully immutable. Rejected: a block's forward edges are almost always translated after it, so most hot edges would cost a load and an indirect branch for good, with generated code already the largest share of time (step 4). The architecture permits the one patch we need.
+
+**What would change this.** The patch stress fails on a CPU pi supports, or a supported Android version refuses the executable view. Then (a), with the same kernel rules; the difference is who owns the arena.
+
+**Unsure.**
+
+- A task that reaches fresh code through a patched edge has executed no `ISB` since that code was written. The code was synchronised before the edge was patched, and that is the order the architecture asks of the writer; the implementer should read the Arm ARM section again against rule 1. If the stress ever shows a stale instruction: `membarrier` with `MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE` at each flush where the app's seccomp filter allows it, or a fresh mapping per flush.
+- The block table reports `XL_CACHE_FULL` at 12,288 slots, placeholders for untranslated targets included, and `apk info` already translates 9,792 blocks (*measured today*). Python will overflow it, and in a threaded mm every overflow is a stop of the mm plus translating everything again. The table must grow before step 7 under any option.
+- Code memory has no instance-wide limit. Whether it needs one, and how large, is a rule like the pool's and is the user's.
+- Whether `memfd` views are allowed on Android versions older than the two tested, and whether macOS keeps allowing the alias. The second affects only the test host.
+
+**Measured today** (Mac, Apple M4, `build/pilinux-mac` at `1b9be30`, a copy of the step-4 installed store; scratch files in `/tmp/pi-linux-arena-work`, not in the repository). Blocks and bytes are from `--stats`; times are sums over 30 runs of the 1 ms wall sampler (`PL_WALL_PROFILE`), about 25 samples of translation for `true` and 390 for `apk info`, so they are coarse.
+
+| Command | Blocks | Host code bytes | Translation, µs per block | Protection changes, µs per block |
+| --- | ---: | ---: | ---: | ---: |
+| `busybox true` | 784 | 168,376 | 1.08 | 1.41 |
+| `busybox ls /` | 1,634 | 362,832 | — | — |
+| `apk --version` | 6,536 | 1,250,536 | — | — |
+| `apk info` | 9,792 | 2,037,472 | 1.34 | 1.27 |
+
+A short C probe mapped 1 MiB twice and ran the patch stress of test 1 for 20 s: 1.40 × 10¹⁰ passes through the edge during 7.5 × 10⁷ rewrites, every pass reached one of the two targets, both were seen. The alias made with `mach_vm_remap` and then set read-execute worked. A POSIX shared memory object mapped twice was accepted with `PROT_EXEC`, read back correctly, and raised `SIGBUS` on the first call. This is one CPU, one host and one pair of threads; it is why the test is first, not a substitute for it.
+
 ### Safe points
 
 `xl_kick` stores 1 into `cpu->poll`. Translated code reads that byte, with a scratch register and without touching NZCV, in two places: before every direct branch whose target is not after it, and in every indirect branch sequence. Any cycle of guest execution contains a backward direct branch or an indirect branch, so a kicked task leaves within one loop iteration. The dispatcher also checks the byte before entering a block. At these points all mapped registers are saved by the exit stub and the spilled ones are already in `XlCpu`, so the state is precise. Cost: two instructions per loop iteration and per call or return; I estimate 1–5% on tight loops and it must be measured on `bench/` before it is accepted (§8, step 2b).
