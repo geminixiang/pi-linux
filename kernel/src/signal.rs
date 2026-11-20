@@ -1,7 +1,9 @@
-//! Linux arm64 signal state. Step 2b has exactly one task per process, so the
-//! process's dispositions and pending queue live with that task's mask.
+//! Linux arm64 process dispositions and per-task signal state.
 use crate::{abi, mm::{Change, Mm}};
 use std::collections::VecDeque;
+
+mod altstack;
+use altstack::AltStack;
 
 #[cfg(feature = "xlat")]
 mod frame;
@@ -17,7 +19,7 @@ pub(crate) const SIGKILL: u8 = 9;
 pub(crate) const SIGSEGV: u8 = 11;
 pub(crate) const SIGPIPE: u8 = 13;
 pub(crate) const SIGCHLD: u8 = 17;
-const SIGCONT: u8 = 18;
+pub(crate) const SIGCONT: u8 = 18;
 const SIGSTOP: u8 = 19;
 const SIGURG: u8 = 23;
 const SIGWINCH: u8 = 28;
@@ -49,7 +51,7 @@ struct Action {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Event {
-    signo: u8,
+    pub(crate) signo: u8,
     code: i32,
     data: Data,
 }
@@ -59,10 +61,12 @@ enum Data {
     None,
     Fault(u64),
     Child { pid: u32, status: i32 },
+    Sender(u32),
 }
 
 impl Event {
     pub(crate) fn simple(signo: u8) -> Self { Self { signo, code: 0x80, data: Data::None } }
+    pub(crate) fn thread(signo: u8, pid: u32) -> Self { Self { signo, code: -6, data: Data::Sender(pid) } }
     pub(crate) fn fault(signo: u8, code: i32, addr: u64) -> Self { Self { signo, code, data: Data::Fault(addr) } }
     pub(crate) fn child(pid: u32, wait_status: i32) -> Self {
         let signal = wait_status & 0x7f;
@@ -75,26 +79,16 @@ impl Event {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Disposition { Ignore, Stop, Terminate, Catch }
 
-pub(crate) struct Signals {
-    actions: [Action; 64],
-    pending: VecDeque<Event>,
-    mask: u64,
-    stopped: bool,
+#[derive(Clone)]
+pub(crate) struct Actions([Action; 64]);
+
+impl Default for Actions {
+    fn default() -> Self { Self([Action::default(); 64]) }
 }
 
-impl Default for Signals {
-    fn default() -> Self {
-        Self { actions: [Action::default(); 64], pending: VecDeque::new(), mask: 0, stopped: false }
-    }
-}
-
-impl Signals {
-    pub(crate) fn fork(&self) -> Self {
-        Self { actions: self.actions, mask: self.mask, ..Self::default() }
-    }
-
+impl Actions {
     pub(crate) fn exec(&mut self) {
-        for action in &mut self.actions {
+        for action in &mut self.0 {
             if action.handler != SIG_IGN { action.handler = 0; }
             action.flags = 0;
             action.restorer = 0;
@@ -103,7 +97,12 @@ impl Signals {
         // Exec preserves the current thread's signal mask and pending signals.
     }
 
-    fn get(&self, signo: u8) -> Action { self.actions[usize::from(signo - 1)] }
+    fn get(&self, signo: u8) -> Action { self.0[usize::from(signo - 1)] }
+
+    pub(crate) fn ignored(&self, signo: u8) -> bool {
+        let handler = self.get(signo).handler;
+        handler == SIG_IGN || handler == 0 && matches!(signo, SIGCHLD | SIGCONT | SIGURG | SIGWINCH)
+    }
 
     pub(crate) fn auto_reap(&self) -> bool {
         let action = self.get(SIGCHLD);
@@ -130,13 +129,26 @@ impl Signals {
             change = mm.copy_out(old, &wire)?;
         }
         if let Some(value) = updated {
-            self.actions[usize::from(signo - 1)] = value;
-            if self.disposition(Event::simple(signo)) == Disposition::Ignore {
-                self.pending.retain(|event| event.signo != signo || event.synchronous());
-            }
+            self.0[usize::from(signo - 1)] = value;
         }
         Ok(change)
     }
+}
+
+#[derive(Default)]
+pub(crate) struct Signals {
+    pending: VecDeque<Event>,
+    mask: u64,
+    stopped: bool,
+    altstack: AltStack,
+}
+
+impl Signals {
+    pub(crate) fn fork(&self, share_vm: bool) -> Self {
+        Self { mask: self.mask, altstack: if share_vm { AltStack::default() } else { self.altstack }, ..Self::default() }
+    }
+
+    pub(crate) fn exec(&mut self) { self.altstack = AltStack::default(); }
 
     pub(crate) fn procmask(&mut self, mm: &mut Mm, [how, set, old, size, ..]: [u64; 6]) -> Result<Change, i32> {
         if size != 8 { return Err(abi::EINVAL); }
@@ -157,8 +169,8 @@ impl Signals {
         Ok(change)
     }
 
-    fn disposition(&self, event: Event) -> Disposition {
-        let handler = self.get(event.signo).handler;
+    fn disposition(&self, actions: &Actions, event: Event) -> Disposition {
+        let handler = actions.get(event.signo).handler;
         if event.synchronous() && (handler == SIG_IGN || self.mask & bit(event.signo) != 0) {
             return Disposition::Terminate;
         }
@@ -173,7 +185,7 @@ impl Signals {
         }
     }
 
-    pub(crate) fn post(&mut self, event: Event) {
+    pub(crate) fn post(&mut self, actions: &Actions, event: Event) {
         match event.signo {
             SIGCONT => {
                 self.stopped = false;
@@ -185,7 +197,7 @@ impl Signals {
         // Keep a blocked signal even if currently ignored: it might be caught by
         // the time it is unblocked. Standard signals coalesce; RT signals do not.
         if !event.synchronous() {
-            if self.mask & bit(event.signo) == 0 && self.disposition(event) == Disposition::Ignore { return; }
+            if self.mask & bit(event.signo) == 0 && self.disposition(actions, event) == Disposition::Ignore { return; }
             if event.signo < 32 && self.pending.iter().any(|e| e.signo == event.signo) { return; }
         }
         self.pending.push_back(event);
@@ -198,21 +210,32 @@ impl Signals {
         }).min_by_key(|&(_, event)| (!event.synchronous(), event.signo)).map(|(i, _)| i)
     }
 
-    fn take(&mut self) -> Option<(Event, Disposition)> {
+    fn take(&mut self, actions: &Actions) -> Option<(Event, Disposition)> {
         while let Some(i) = self.next_index() {
             let event = self.pending.remove(i).unwrap();
-            let disposition = self.disposition(event);
+            let disposition = self.disposition(actions, event);
             if disposition != Disposition::Ignore { return Some((event, disposition)); }
         }
         None
     }
 
-    pub(crate) fn ready(&self) -> bool {
+    pub(crate) fn ready(&self, actions: &Actions) -> bool {
         self.pending.iter().any(|&event| {
             (!self.stopped || event.signo == SIGKILL) &&
             (event.synchronous() || self.mask & bit(event.signo) == 0) &&
-            self.disposition(event) != Disposition::Ignore
+            self.disposition(actions, event) != Disposition::Ignore
         })
+    }
+
+    pub(crate) fn discard_ignored(&mut self, actions: &Actions, event: Event) {
+        if self.disposition(actions, event) == Disposition::Ignore {
+            self.pending.retain(|e| e.signo != event.signo || e.synchronous());
+        }
+    }
+
+    pub(crate) fn continue_(&mut self) {
+        self.stopped = false;
+        self.pending.retain(|e| !matches!(e.signo, SIGSTOP | 20..=22));
     }
 
     pub(crate) fn blocks(&self, event: Event) -> bool { self.mask & bit(event.signo) != 0 }

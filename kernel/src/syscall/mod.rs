@@ -236,7 +236,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         GETTIMEOFDAY => "gettimeofday",
         CLONE => "clone", WAIT4 => "wait4", GETPID => "getpid", GETPPID => "getppid",
         KILL => "kill", SETSID => "setsid", GETSID => "getsid", SETPGID => "setpgid", GETPGID => "getpgid",
-        RT_SIGACTION => "rt_sigaction", RT_SIGPROCMASK => "rt_sigprocmask", RT_SIGRETURN => "rt_sigreturn",
+        TKILL => "tkill", TGKILL => "tgkill", SIGALTSTACK => "sigaltstack", RT_SIGACTION => "rt_sigaction", RT_SIGPROCMASK => "rt_sigprocmask", RT_SIGRETURN => "rt_sigreturn",
         _ => "unknown",
     }
 }

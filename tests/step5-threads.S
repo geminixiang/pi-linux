@@ -11,8 +11,18 @@ _start:
     add x19, x19, :lo12:words
     syscall 172 // getpid
     mov x23, x0
+    adr x1, handler
+    sub sp, sp, #32
+    stp x1, xzr, [sp]
+    stp xzr, xzr, [sp, #16]
+    mov x0, #10 // SIGUSR1
+    mov x1, sp
+    mov x2, #0
+    mov x3, #8
+    syscall 134
+    cbnz x0, fail
     mov x0, #0
-    mov x1, #0x8000
+    mov x1, #0x10000
     mov x2, #3
     mov x3, #0x22
     mov x4, #-1
@@ -26,7 +36,7 @@ clone:
     movz x0, #0x0f00
     movk x0, #0x0039, lsl #16 // THREAD | SETTLS | PARENT_SETTID | CHILD_CLEARTID
     add x3, x22, #1
-    add x1, x20, x3, lsl #12
+    add x1, x20, x3, lsl #13
     add x2, x19, #4
     add x2, x2, x22, lsl #2
     mov x4, x2
@@ -36,6 +46,11 @@ clone:
     add x22, x22, #1
     cmp x22, #8
     b.ne clone
+    mov x0, x23
+    ldr w1, [x19, #4]
+    mov x2, #10
+    syscall 131 // tgkill worker zero only
+    cbnz x0, fail
     mov w1, #1
     add x3, x19, #36
     stlr w1, [x3]
@@ -77,6 +92,12 @@ worker:
 wait_gate:
     ldar w1, [x3]
     cbz w1, wait_gate
+    cbnz x22, begin_count
+    add x3, x19, #40
+wait_signal:
+    ldar w1, [x3]
+    cbz w1, wait_signal
+begin_count:
     mov x21, #5000
 add_one:
     ldaxr w1, [x19]
@@ -87,10 +108,19 @@ add_one:
     b.ne add_one
     mov x0, #0
     syscall 93
+handler:
+    cmp x0, #10
+    b.ne fail
+    mrs x1, tpidr_el0
+    cmp x1, #1
+    b.ne fail
+    add x3, x19, #40
+    stlr w1, [x3]
+    ret
 fail:
     mov x0, #100
     syscall 94
 .bss
 .p2align 4
 words:
-    .skip 40
+    .skip 44

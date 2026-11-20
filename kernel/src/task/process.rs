@@ -21,7 +21,7 @@ pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
         // Guest-buffer writes can break COW or invalidate translated code,
         // regardless of whether the syscall itself is a VM operation.
         BRK | MMAP | MUNMAP | MPROTECT | MADVISE | MREMAP | EXECVE | WAIT4 | RT_SIGACTION | RT_SIGPROCMASK
-        | PIPE2 | SYS_READ | READV | PREAD64 | PPOLL | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT
+        | SIGALTSTACK | PIPE2 | SYS_READ | READV | PREAD64 | PPOLL | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT
         | STATFS | FSTATFS | CLOCK_GETTIME | GETTIMEOFDAY | UNAME => true,
         FCNTL => args[1] as u32 == F_GETLK,
         _ => false,
@@ -59,13 +59,27 @@ impl Instance {
                 Err(e) => ret(neg(e)),
             },
             RT_SIGACTION => {
-                let t = k.threads.get_mut(&pid).unwrap();
-                let r = t.signals.action(&mut k.spaces[task.image.mm].mm, a);
-                if r.is_ok() && t.signals.auto_reap() {
-                    k.procs.retain(|_, child| child.ppid != tgid || child.zombie.is_none());
-                    k.reap_proc_view();
+                let r = k.procs.get_mut(&tgid).unwrap().actions.action(&mut k.spaces[task.image.mm].mm, a);
+                if r.is_ok() {
+                    if a[1] != 0 { k.discard_ignored(tgid, a[0] as u8); }
+                    if k.procs[&tgid].actions.auto_reap() {
+                        k.procs.retain(|_, child| child.ppid != tgid || child.zombie.is_none());
+                        k.reap_proc_view();
+                    }
                 }
                 result(r)
+            }
+            TGKILL | TKILL => {
+                let (target, sig) = if nr == TGKILL { (a[1] as i32, a[2] as i32) } else { (a[0] as i32, a[1] as i32) };
+                if target <= 0 || !(0..=64).contains(&sig) || nr == TGKILL && a[0] as i32 <= 0 { return ret(neg(EINVAL)); }
+                let target = target as u32;
+                if k.threads.get(&target).is_none_or(|t| nr == TGKILL && t.pid != a[0] as u32) { return ret(neg(ESRCH)); }
+                if sig != 0 { k.post_thread(target, Event::thread(sig as u8, tgid)); self.wake.notify_all(); }
+                ret(0)
+            }
+            SIGALTSTACK => {
+                let sp = unsafe { (*task.state.cpu.as_ptr()).sp };
+                result(k.threads.get_mut(&pid).unwrap().signals.sigaltstack(&mut k.spaces[task.image.mm].mm, sp, a[0], a[1]))
             }
             RT_SIGPROCMASK => result(k.threads.get_mut(&pid).unwrap().signals.procmask(&mut k.spaces[task.image.mm].mm, a)),
             RT_SIGRETURN => {
@@ -124,9 +138,10 @@ impl Instance {
         k.spaces[child_task.image.mm].attach(child, &child_task.state, regs);
         let parent = &k.procs[&tgid];
         let mut p = Process::new(child, tgid, group, session, &child_task, parent.comm.clone(), syscalls, None);
+        p.actions = parent.actions.clone();
         p.vfork_parent = vfork.then_some(pid);
         k.procs.insert(child, p);
-        k.threads.insert(child, Thread::new(child, child_task, k.threads[&pid].signals.fork()));
+        k.threads.insert(child, Thread::new(child, child_task, k.threads[&pid].signals.fork(false)));
         k.update_proc(child);
         k.next_pid = next;
         Ok((child, vfork))
@@ -172,6 +187,7 @@ impl Instance {
         proc.comm = comm;
         proc.exe = proc.syscalls.exe.clone();
         proc.cmdline = task.image.cmdline.clone();
+        proc.actions.exec();
         k.threads.get_mut(&pid).unwrap().signals.exec();
         k.update_proc(tgid);
         let space = &mut k.spaces[task.image.mm];
@@ -216,7 +232,7 @@ impl Instance {
         let status = proc.group_exit.or(proc.leader_exit).unwrap_or(status);
         if let Some(done) = &proc.completion { done.status.store(status, Relaxed); }
         let parent = proc.ppid;
-        let keep = k.procs.get(&parent).is_some_and(|p| p.tids.first().is_some_and(|tid| !k.threads[tid].signals.auto_reap()));
+        let keep = k.procs.get(&parent).is_some_and(|p| !p.tids.is_empty() && !p.actions.auto_reap());
         k.post_process(parent, Event::child(pid, status));
         if keep { k.procs.get_mut(&pid).unwrap().zombie = Some(status); }
         else { k.procs.remove(&pid); }
@@ -253,15 +269,49 @@ impl Kernel {
         }
     }
 
+    pub(super) fn signal_ready(&self, tid: u32) -> bool {
+        let t = &self.threads[&tid];
+        t.signals.ready(&self.procs[&t.pid].actions)
+    }
+
+    pub(super) fn post_thread(&mut self, tid: u32, event: Event) {
+        let t = self.threads.get_mut(&tid).unwrap();
+        let actions = &self.procs[&t.pid].actions;
+        let stopped = t.signals.stopped();
+        t.signals.post(actions, event);
+        if t.signals.ready(actions) || stopped && !t.signals.stopped() { t.kick(); }
+    }
+
     pub(super) fn post_process(&mut self, pid: u32, event: Event) {
-        let Some(tids) = self.procs.get(&pid).map(|p| &p.tids) else { return; };
-        let tid = tids.iter().find(|tid| !self.threads[tid].signals.blocks(event)).or_else(|| tids.first());
-        if let Some(tid) = tid {
-            let t = self.threads.get_mut(tid).unwrap();
-            let stopped = t.signals.stopped();
-            t.signals.post(event);
-            if t.signals.ready() || stopped && !t.signals.stopped() { t.kick(); }
+        let Some(p) = self.procs.get_mut(&pid) else { return; };
+        if event.signo == signal::SIGCONT {
+            for tid in &p.tids {
+                let t = self.threads.get_mut(tid).unwrap();
+                t.signals.continue_();
+                t.kick();
+            }
         }
+        if p.tids.is_empty() { return; }
+        if let Some(&tid) = p.tids.iter().find(|tid| !self.threads[tid].signals.blocks(event)) {
+            self.post_thread(tid, event);
+        } else if event.signo >= 32 || !p.pending.iter().any(|e| e.signo == event.signo) {
+            p.pending.push_back(event);
+        }
+    }
+
+    pub(super) fn take_process_signals(&mut self, pid: u32, tid: u32) {
+        let p = self.procs.get_mut(&pid).unwrap();
+        let task = &mut self.threads.get_mut(&tid).unwrap().signals;
+        p.pending.retain(|&e| {
+            if task.blocks(e) { true } else { task.post(&p.actions, e); false }
+        });
+    }
+
+    fn discard_ignored(&mut self, pid: u32, signo: u8) {
+        let p = self.procs.get_mut(&pid).unwrap();
+        if !p.actions.ignored(signo) { return; }
+        p.pending.retain(|e| e.signo != signo);
+        for tid in &p.tids { self.threads.get_mut(tid).unwrap().signals.discard_ignored(&p.actions, Event::simple(signo)); }
     }
 
     fn wait4(&mut self, pid: u32, space: space::SpaceId, [selector, status, flags, usage, ..]: [u64; 6]) -> Call {
@@ -401,6 +451,6 @@ impl Instance {
             }
             _ => { let _ = writeln!(k.log, "translator error {event} pc={:#x}", regs.pc); Event::simple(signal::SIGKILL) }
         };
-        k.threads.get_mut(&pid).unwrap().signals.post(signal);
+        k.post_thread(pid, signal);
     }
 }

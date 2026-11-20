@@ -1,5 +1,5 @@
-use crate::{abi, fs::Vfs, host::WakeFd, loader, mm::Change, signal::{self, Delivery, Event, Signals}, syscall::{self, Files, Outcome, Syscalls}, xl};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::{abi, fs::Vfs, host::WakeFd, loader, mm::Change, signal::{self, Actions, Delivery, Event, Signals}, syscall::{self, Files, Outcome, Syscalls}, xl};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -65,6 +65,8 @@ struct Process {
     cmdline: Arc<[u8]>,
     completion: Option<Arc<Completion>>,
     syscalls: Syscalls,
+    actions: Actions,
+    pending: VecDeque<Event>,
     tids: BTreeSet<u32>,
     vfork_parent: Option<u32>,
     zombie: Option<i32>,
@@ -77,6 +79,7 @@ impl Process {
         let exe = syscalls.exe.clone();
         let cmdline = task.image.cmdline.clone();
         Self { ppid, group, session, execed: false, comm, exe, cmdline, completion, syscalls,
+            actions: Actions::default(), pending: VecDeque::new(),
             tids: BTreeSet::from([pid]), vfork_parent: None, zombie: None, group_exit: None, leader_exit: None }
     }
 }
@@ -175,12 +178,13 @@ impl Instance {
             let space_id = task.image.mm;
             k = self.await_resume(k, space_id);
             if let Some(status) = k.exit_status(tgid) { break status; }
-            if k.threads[&pid].signals.ready() {
+            k.take_process_signals(tgid, pid);
+            if k.signal_ready(pid) {
                 let revoked;
                 (k, revoked) = self.revoke(k, space_id, pid);
-                let Kernel { threads, spaces, .. } = &mut *k;
+                let Kernel { procs, threads, spaces, .. } = &mut *k;
                 let space = &mut spaces[space_id];
-                let delivery = threads.get_mut(&pid).unwrap().signals.deliver(&mut space.mm, unsafe { &mut *cpu }, blocked);
+                let delivery = threads.get_mut(&pid).unwrap().signals.deliver(&mut procs.get_mut(&tgid).unwrap().actions, &mut space.mm, unsafe { &mut *cpu }, blocked);
                 if let Delivery::Handler(change) = delivery {
                     unsafe { xl::xl_clear_exclusive(cpu); }
                     if space.flush(change, self.config.dual, self.regprof).is_err() {
@@ -239,14 +243,14 @@ impl Instance {
                     if self.trace { trace(pid, nr, args, &outcome); }
                     match outcome {
                         Call::Io(Outcome::Until(at)) => {
-                            if !k.threads[&pid].signals.ready() { k = self.wait_until(k, at); }
+                            if !k.signal_ready(pid) { k = self.wait_until(k, at); }
                         }
                         Call::Io(Outcome::Block | Outcome::BlockUnlocked) => {
                             if matches!(outcome, Call::Io(Outcome::BlockUnlocked)) { self.wake.notify_all(); }
-                            if !k.threads[&pid].signals.ready() { k = self.wait_lock(k); }
+                            if !k.signal_ready(pid) { k = self.wait_lock(k); }
                         }
                         Call::Io(Outcome::HostWait(wait)) => {
-                            if !k.threads[&pid].signals.ready() {
+                            if !k.signal_ready(pid) {
                                 let wake = match WakeFd::new() {
                                     Ok(wake) => Arc::new(wake),
                                     Err(e) => { unsafe { (*cpu).x[0] = neg(e) as u64; } break; }
@@ -278,7 +282,7 @@ impl Instance {
                         Call::ThreadExit(code) => break 'run i32::from(code) << 8,
                         Call::Io(Outcome::Sigpipe) => {
                             unsafe { (*cpu).x[0] = neg(abi::EPIPE) as u64; }
-                            k.threads.get_mut(&pid).unwrap().signals.post(Event::simple(signal::SIGPIPE));
+                            k.post_thread(pid, Event::simple(signal::SIGPIPE));
                             break;
                         }
                         Call::Io(Outcome::Unsupported) => {
@@ -291,7 +295,7 @@ impl Instance {
                         Call::Gone => break,
                         Call::Killed(sig) => break 'run self.exit_group(&mut k, tgid, i32::from(sig)),
                     }
-                    if k.exit_status(tgid).is_some() || k.threads[&pid].signals.ready() { blocked = true; break; }
+                    if k.exit_status(tgid).is_some() || k.signal_ready(pid) { blocked = true; break; }
                 }
                 if nr == abi::FUTEX { k.futexes.remove(pid); }
                 task.deadline = None;
