@@ -362,7 +362,7 @@ enum XlExit xl_run_profile(XlCpu *guest, void (*phase)(int)) {
             if ((unsigned)translated != XL_DISPATCH) return translated;
         }
         const void *code = &cache->exec[pos - 1];
-        if (reason == XL_INDIRECT) cpu->ic[(guest->pc >> 2) & ((1 << IC_BITS) - 1)] = (IcEntry){guest->pc, code};
+        if (reason == XL_INDIRECT) cpu->ic[xl_ic_index(guest->pc)] = (IcEntry){guest->pc, code};
         if (phase) phase(3);
         reason = enter(cpu, code);
         if (phase) phase(0);

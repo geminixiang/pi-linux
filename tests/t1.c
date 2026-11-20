@@ -229,6 +229,32 @@ static void distant_link(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *code, 
     fputs("xlat chaining: patch an incoming edge on an older host page\n", out);
 }
 
+// T1 is serialized, like the PRNG and guest page-table fixture above.
+static unsigned entries;
+static void count_entries(int phase) { entries += phase == 3; }
+
+static void indirect_aliases(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc) {
+    xl_cache_flush(cache);
+    // The destinations are 512 instruction words apart, aliases even in a
+    // larger cache indexed by low bits. Both should stay hot after one run.
+    enum { FIRST = 0x100, SECOND = FIRST + 0x800 };
+    assert((pc & (PAGE - 1)) + SECOND < PAGE);
+    code[0] = 0xd61f0020;          // br x1
+    code[FIRST / 4] = 0xd65f03c0;  // ret
+    code[SECOND / 4] = 0xd4000001; // svc #0
+    for (unsigned run = 0; run < 2; run++) {
+        cpu->pc = pc;
+        cpu->x[1] = pc + FIRST;
+        cpu->x[30] = pc + SECOND;
+        cpu->nzcv = 0x90000000;
+        entries = 0;
+        assert(xl_run_profile(cpu, count_entries) == XL_SYSCALL);
+        assert(cpu->pc == pc + SECOND + 4 && cpu->nzcv == 0x90000000);
+        if (run) assert(entries == 1);
+    }
+    fputs("xlat indirect cache: low-bit aliases stay hot across BR and RET\n", out);
+}
+
 int t1_check(FILE *out) {
     fprintf(out, "T1 host HWCAP=%#llx guest HWCAP=%#llx\n",
             (unsigned long long)xl_host_hwcap(), (unsigned long long)xl_guest_hwcap());
@@ -320,6 +346,7 @@ int t1_check(FILE *out) {
     safe_points(out,guest,cache,code,pc,data);
     cache_reuse(out,guest,cache,code,pc);
     distant_link(out,guest,cache,code,pc,data);
+    indirect_aliases(out,guest,cache,code,pc);
     xl_cpu_free(guest);
     xl_cache_free(cache);
     munmap(pool,POOL);

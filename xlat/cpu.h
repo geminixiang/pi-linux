@@ -13,24 +13,32 @@
 #define G_POLL 816
 #define G_TLB 832
 #define G_IC 4928
-#define G_LEAVE 5952
-#define G_MMU 5960
-#define G_MON_ADDR 5968
-#define G_MON_VALUE 5976
-#define G_MON_SIZE 5984
-#define G_DESIRED 5992
+#define IC_BITS 9
+#define G_LEAVE (G_IC + (16 << IC_BITS))
+#define G_MMU (G_LEAVE + 8)
+#define G_MON_ADDR (G_MMU + 8)
+#define G_MON_VALUE (G_MON_ADDR + 8)
+#define G_MON_SIZE (G_MON_VALUE + 8)
+#define G_DESIRED (G_MON_SIZE + 8)
 
 #ifndef __ASSEMBLER__
 #include "include/xlat.h"
 #include <stdatomic.h>
 #include <stdbool.h>
 
-enum { GUEST_PAGE_BITS = 12, GUEST_PAGE_SIZE = 4096, TLB_BITS = 8, IC_BITS = 6,
+enum { GUEST_PAGE_BITS = 12, GUEST_PAGE_SIZE = 4096, TLB_BITS = 8,
        XL_DISPATCH = 8, XL_INDIRECT = 9 };
 #define GUEST_PAGE_MASK (~UINT64_C(4095))
 #define VA_LIMIT (UINT64_C(1) << 39)
 typedef struct { uint64_t tag, addend; } TlbEntry;
 typedef struct { uint64_t tag; const void *code; } IcEntry;
+_Static_assert(sizeof(IcEntry) == 16, "emitted indirect entry stride");
+
+// Fold the next group of instruction-address bits so hot code at a fixed
+// spacing (e.g. a PLT target and a return) need not share one entry.
+static inline unsigned xl_ic_index(uint64_t pc) {
+    return ((pc ^ (pc >> IC_BITS)) >> 2) & ((1u << IC_BITS) - 1);
+}
 typedef struct {
     XlCpu guest;
     _Atomic uint8_t poll;
