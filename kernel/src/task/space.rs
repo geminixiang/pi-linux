@@ -12,6 +12,7 @@ pub(super) struct Space {
     pub arena: cache::Arena,
     pub cpus: BTreeMap<u32, Arc<xl::State>>,
     pub leases: Leases,
+    pub membarrier: bool,
 }
 
 #[derive(Default)]
@@ -24,7 +25,7 @@ impl Spaces {
     pub fn insert(&mut self, mm: Mm, arena: cache::Arena) -> SpaceId {
         let id = SpaceId(self.next);
         self.next = self.next.checked_add(1).unwrap();
-        self.by_id.insert(id, Space { mm, arena, cpus: BTreeMap::new(), leases: Leases::default() });
+        self.by_id.insert(id, Space { mm, arena, cpus: BTreeMap::new(), leases: Leases::default(), membarrier: false });
         id
     }
 

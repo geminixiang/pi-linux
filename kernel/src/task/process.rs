@@ -24,6 +24,9 @@ pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
         | SIGALTSTACK | PIPE2 | SYS_READ | READV | PREAD64 | PPOLL | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT
         | STATFS | FSTATFS | CLOCK_GETTIME | GETTIMEOFDAY | UNAME => true,
         FCNTL => args[1] as u32 == F_GETLK,
+        PRCTL => args[0] == control::PR_GET_NAME,
+        SCHED_GETAFFINITY => true,
+        MEMBARRIER => control::is_barrier(args),
         _ => false,
     }
 }
@@ -34,6 +37,11 @@ impl Instance {
         match nr {
             GETPID => ret(i64::from(tgid)),
             GETTID => ret(i64::from(pid)),
+            PRCTL => result(Self::prctl(k, pid, task.image.mm, a)),
+            SCHED_GETAFFINITY => match self.affinity(k, task.image.mm, a) {
+                Ok((n, change)) => Call::Io(Outcome::Return(n, change)), Err(e) => ret(neg(e)),
+            },
+            MEMBARRIER => ret(Self::membarrier(k, task.image.mm, a)),
             EXIT => Call::ThreadExit(a[0] as u8),
             GETPPID => ret(i64::from(k.procs[&tgid].ppid)),
             GETPGID | GETSID | SETPGID | SETSID | KILL => {
@@ -141,7 +149,7 @@ impl Instance {
         p.actions = parent.actions.clone();
         p.vfork_parent = vfork.then_some(pid);
         k.procs.insert(child, p);
-        k.threads.insert(child, Thread::new(child, child_task, k.threads[&pid].signals.fork(false)));
+        k.threads.insert(child, Thread::new(child, child_task, k.threads[&pid].signals.fork(false), k.threads[&pid].comm));
         k.update_proc(child);
         k.next_pid = next;
         Ok((child, vfork))
@@ -188,7 +196,9 @@ impl Instance {
         proc.exe = proc.syscalls.exe.clone();
         proc.cmdline = task.image.cmdline.clone();
         proc.actions.exec();
-        k.threads.get_mut(&pid).unwrap().signals.exec();
+        let thread = k.threads.get_mut(&pid).unwrap();
+        thread.signals.exec();
+        thread.comm = control::name_bytes(&proc.comm);
         k.update_proc(tgid);
         let space = &mut k.spaces[task.image.mm];
         space.attach(pid, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });

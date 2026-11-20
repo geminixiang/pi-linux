@@ -9,6 +9,7 @@ const RUNNING: i32 = -1;
 #[derive(Clone, Copy)]
 pub(crate) struct Config {
     pub ram_bytes: usize,
+    pub cpus: u32,
     pub max_tasks: u32,
     pub dual: bool,
     pub fault_guard: bool,
@@ -16,7 +17,8 @@ pub(crate) struct Config {
 impl Default for Config {
     fn default() -> Self {
         let bytes = crate::host::pool::mem_total().unwrap_or(8 << 30);
-        Self { ram_bytes: (bytes / 8).clamp(256 << 20, 1 << 30) as usize, max_tasks: 512, dual: false, fault_guard: false }
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get().min(4)) as u32;
+        Self { ram_bytes: (bytes / 8).clamp(256 << 20, 1 << 30) as usize, cpus, max_tasks: 512, dual: false, fault_guard: false }
     }
 }
 
@@ -79,7 +81,7 @@ impl Instance {
             cpu_ns: measure_cpu.then(|| AtomicU64::new(u64::MAX)),
         });
         k.procs.insert(id, Process::new(id, 0, id, id, &task, procview::command_name(path), syscalls, Some(done.clone())));
-        k.threads.insert(id, Thread::new(id, task, Signals::default()));
+        k.threads.insert(id, Thread::new(id, task, Signals::default(), control::name_bytes(&procview::command_name(path))));
         k.update_proc(id);
         k.next_pid = next;
         if self.trace { eprintln!("[{id}] execve({:?}, ...) = 0", String::from_utf8_lossy(path)); }

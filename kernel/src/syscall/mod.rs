@@ -234,6 +234,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", UNAME => "uname",
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
         GETTIMEOFDAY => "gettimeofday",
+        PRCTL => "prctl", SCHED_GETAFFINITY => "sched_getaffinity", MEMBARRIER => "membarrier",
         CLONE => "clone", WAIT4 => "wait4", GETPID => "getpid", GETPPID => "getppid",
         KILL => "kill", SETSID => "setsid", GETSID => "getsid", SETPGID => "setpgid", GETPGID => "getpgid",
         TKILL => "tkill", TGKILL => "tgkill", SIGALTSTACK => "sigaltstack", RT_SIGACTION => "rt_sigaction", RT_SIGPROCMASK => "rt_sigprocmask", RT_SIGRETURN => "rt_sigreturn",

@@ -18,7 +18,7 @@ thread_local! { static ERROR: RefCell<CString> = RefCell::new(CString::default()
 pub struct Mount { host: *const c_char, guest: *const c_char, flags: u32 }
 #[repr(C)]
 pub struct Open {
-    abi: u32, store: *const c_char, ram: u64, max_tasks: u32, _cpus: u32, log: i32,
+    abi: u32, store: *const c_char, ram: u64, max_tasks: u32, cpus: u32, log: i32,
     mounts: *const Mount, nmounts: usize, _dns: *const *const c_char, ndns: usize, flags: u32,
 }
 #[repr(C)]
@@ -110,6 +110,8 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         }
         let mut config = Config::default();
         if cfg.ram != 0 { config.ram_bytes = usize::try_from(cfg.ram).map_err(|_| ARG)?; }
+        if cfg.cpus > 64 { return Err(ARG); }
+        if cfg.cpus != 0 { config.cpus = cfg.cpus; }
         if cfg.max_tasks != 0 { config.max_tasks = cfg.max_tasks; }
         config.dual = cfg.flags & 2 != 0;
         config.fault_guard = cfg.flags & 1 != 0;

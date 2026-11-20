@@ -15,6 +15,7 @@ mod instance;
 mod space;
 mod futex;
 mod clone;
+mod control;
 pub(crate) use instance::{Config, FAILED, Proc, panic_message};
 
 pub struct Report {
@@ -86,6 +87,7 @@ impl Process {
 
 struct Thread {
     pid: u32,
+    comm: [u8; 16],
     signals: Signals,
     starting: Option<Task>,
     running: Option<Lease>,
@@ -93,8 +95,8 @@ struct Thread {
 }
 
 impl Thread {
-    fn new(pid: u32, task: Task, signals: Signals) -> Self {
-        Self { pid, signals, starting: Some(task), running: None, host_wait: None }
+    fn new(pid: u32, task: Task, signals: Signals, comm: [u8; 16]) -> Self {
+        Self { pid, signals, comm, starting: Some(task), running: None, host_wait: None }
     }
 
     fn kick(&self) {

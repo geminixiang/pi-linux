@@ -21,6 +21,11 @@ _start:
     mov x3, #8
     syscall 134
     cbnz x0, fail
+    mov x0, #16 // register expedited private membarrier
+    mov x1, #0
+    mov x2, #0
+    syscall 283
+    cbnz x0, fail
     mov x0, #0
     mov x1, #0x10000
     mov x2, #3
@@ -46,6 +51,11 @@ clone:
     add x22, x22, #1
     cmp x22, #8
     b.ne clone
+    mov x0, #8 // drain mm runners at a safe point
+    mov x1, #0
+    mov x2, #0
+    syscall 283
+    cbnz x0, fail
     mov x0, x23
     ldr w1, [x19, #4]
     mov x2, #10

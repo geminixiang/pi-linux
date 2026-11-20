@@ -56,7 +56,7 @@ impl Instance {
         }
         space.attach(child, &task.state, regs);
         let signals = k.threads[&tid].signals.fork(true);
-        k.threads.insert(child, Thread::new(pid, task, signals));
+        k.threads.insert(child, Thread::new(pid, task, signals, k.threads[&tid].comm));
         k.procs.get_mut(&pid).unwrap().tids.insert(child);
         k.next_pid = next;
         if invalidation_failed { self.fail_locked(k, "failed to invalidate code after storing a clone TID".into()); }
