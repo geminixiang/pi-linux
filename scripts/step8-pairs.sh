@@ -28,7 +28,8 @@ reset() {
         npm-install) paths=(/step8/js/node_modules /step8/js/package-lock.json /root/.npm) ;;
         npm-test) paths=(/step8/js/node_modules /step8/js/package-lock.json) ;;
         go-download) paths=(/root/go/pkg/mod /root/go/pkg/sumdb /step8/go-dep/go.sum) ;;
-        go-build|go-test) paths=(/root/.cache/go-build) ;;
+        go-build) paths=(/root/.cache/go-build /step8/go/probe) ;;
+        go-test) paths=(/root/.cache/go-build) ;;
         cargo-new) paths=(/step8/rust/tiny) ;;
         cargo-build|cargo-test) paths=(/step8/rust/tiny/target) ;;
         cargo-crate) paths=(/step8/rust-dep/target /root/.cargo/registry) ;;
