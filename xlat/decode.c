@@ -2,7 +2,7 @@
 
 // These checks reject the unallocated subencodings of otherwise shared masks.
 enum Check { ANY, LOGIMM, WIDE, BITFIELD, EXTRACT, EXTEND, SHIFT, LOGSHIFT,
-             ONE, FP_TYPE, FP_ONE, FP_ZERO, FIXED, SIMD_COPY, SIMD_IMM,
+             ONE, FP_TYPE, FP_ONE, FP_ZERO, FIXED, SIMD_COPY, SIMD_IMM, SIMD_DUP_SCALAR,
              BARRIER, EXCL, MEMFORM };
 typedef struct { uint32_t mask, value; uint8_t cls, fields, check; } Leaf;
 #define I(mask, val, regs, check) {mask, val, XL_INTEGER, regs, check}
@@ -43,6 +43,10 @@ static const Leaf leaves[] = {
     #include "fp-leaves.inc"
 
     R(0xffc00000,0xf9800000,XL_HINT), // PRFM (unsigned immediate): no guest memory access
+    R(0xbfbff000,0x0c9f7000,XL_VECMEM), // one-register LD1/ST1, post-index immediate
+    R(0xbfbff000,0x0c007000,XL_VECMEM), // one-register LD1/ST1, no writeback
+    R(0xbfbff000,0x0c9fa000,XL_VECMEM), // two-register LD1/ST1, post-index immediate
+    R(0xbfbff000,0x0c00a000,XL_VECMEM), // two-register LD1/ST1, no writeback
     {0x3a000000,0x28000000,XL_MEM,0,MEMFORM}, // integer or SIMD pairs
     {0x3b000000,0x18000000,XL_MEM,0,MEMFORM}, // literals
     {0x3a000000,0x38000000,XL_MEM,0,MEMFORM}, // scalar load/store
@@ -134,6 +138,7 @@ static int valid(const Leaf *l, uint32_t w) {
         if (kind == 3) return q;
         return q ? size == 3 : size < 3;
     }
+    case SIMD_DUP_SCALAR: return (bits(w, 16, 5) & 15) != 0;
     case SIMD_IMM: {
         unsigned immh = bits(w,19,4);
         return immh && (immh < 8 || ((w & 0x40000000) && bits(w,10,6) != 41));

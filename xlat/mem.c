@@ -39,7 +39,16 @@ void memory_insn(Gen *g) {
     uint32_t w = g->w;
     unsigned op = bits(w, 22, 2), scale = w >> 30;
     Mem m = {.rt = w & 31, .rn = bits(w, 5, 5), .vec = bits(w, 26, 1)};
-    if ((w & 0x3b000000) == 0x18000000) {
+    if ((w & 0xbf000000) == 0x0c000000) { // validated LD1/ST1 multiple structures
+        bool q = w & (1u << 30);
+        m.pair = bits(w, 12, 4) == 10;
+        m.rt2 = (m.rt + 1) & 31;
+        m.bytes = (q ? 16 : 8) * (m.pair ? 2 : 1);
+        m.wb = w & (1u << 23) ? (int)m.bytes : 0;
+        m.perm = op & 1 ? XL_READ : XL_WRITE;
+        m.host_op = (m.pair ? (q ? 0xad000000 : 0x6d000000) : (q ? 0x3d800000 : 0xfd000000)) | (op & 1) << 22;
+        addi(g, A, read_gpr(g, m.rn, T, true), 0);
+    } else if ((w & 0x3b000000) == 0x18000000) {
         imm(g, A, g->pc + (int64_t)sext(bits(w, 5, 19), 19) * 4);
         unsigned sz = m.vec ? 2 + scale : scale == 1 ? 3 : 2;
         m.bytes = 1u << sz;

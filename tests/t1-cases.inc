@@ -52,6 +52,9 @@ T(VECMEM, 0x3cc10d81, D, 0, 16, 16, 0),// ldr q, [x12,#16]!
 T(VECMEM, 0x3c8107e1, D, 0, 16, 0, 0), // str q, [sp],#16
 T(VECMEM, 0xad7f0981, D|A, 0, 32, -32, 0),// ldp q,q,[x12,#-32]
 T(VECMEM, 0xad810be1, D|A, 0, 32, 32, 0), // stp q,q,[sp,#32]!
+T(VECMEM, 0x4cdf7181, D, 0, 16, 0, 0), // ld1 {v.16b},[x12],#16
+T(VECMEM, 0x4c9fa981, D, 0, 32, 0, 0), // st1 {v.4s,v.4s},[x12],#32
+T(VECMEM, 0x0c40a181, D, 0, 16, 0, 0), // ld1 {v.8b,v.8b},[x12]
 T(ORDERED, 0xc8dffd81, D, D, 8, 0, 0), // ldar x,[x12]
 T(ORDERED, 0x889ffd81, D, D, 4, 0, 0), // stlr w,[x12]
 T(ORDERED, 0x08dffd81, D, D, 1, 0, 0), // ldarb w,[x12]
@@ -82,6 +85,10 @@ V(SIMD, 0x4e183c41, D|N, D), // umov x,v.d[1]
 V(SIMD, 0x0e1d3c41, D|N, D), // umov w,v.b[14]
 V(SIMD, 0x6e0e7441, D|N, 0), // ins v.h[3],v.h[7]
 V(SIMD, 0x4ee38441, D|N|M, 0), // add v.2d,v.2d,v.2d
+V(SIMD, 0x4ea38441, D|N|M, 0), // add v.4s,v.4s,v.4s
+V(SIMD, 0x6e012004, D|N|M, 0), // ext v.16b,v.16b,v.16b,#4
+V(SIMD, 0x5e180473, D|N, 0), // dup d,v.d[1]
+V(SIMD, 0x6f395486, D|N, 0), // sli v.4s,v.4s,#25
 V(SIMD, 0x6ee31c41, D|N|M, 0), // bif v.16b,v.16b,v.16b
 V(SIMD, 0x4e205841, D|N, 0), // cnt v.16b,v.16b
 V(SIMD, 0x4e31b841, D|N, 0), // addv b,v.16b

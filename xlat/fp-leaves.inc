@@ -23,6 +23,7 @@ S(0xbfe0fc00,0x0e000c00,RN,SIMD_COPY), // DUP from GPR
 S(0xbfe0fc00,0x0e001c00,RN,SIMD_COPY), // INS from GPR
 S(0xbfe0fc00,0x0e003c00,RD,SIMD_COPY), // UMOV
 S(0xbfe0fc00,0x0e000400,0,SIMD_COPY), // DUP from element
+S(0xffe0fc00,0x5e000400,0,SIMD_DUP_SCALAR), // DUP scalar from element
 S(0xffe08400,0x6e000400,0,SIMD_COPY), // INS from element
 
 // Shape-specific vector leaves. The relaxed fields in these masks are either
@@ -39,16 +40,21 @@ V3(0x0e201c00), V3(0x4e201c00), // AND
 V3(0x0ea01c00), V3(0x4ea01c00), // ORR
 V3(0x2e201c00), V3(0x6e201c00), // EOR
 V3(0x2ee01c00), V3(0x6ee01c00), // BIF
-V3(0x4ee08400), V3(0x6ee08400), V3(0x6ee04400), // ADD/SUB/USHL .2d
+V3(0x0e208400), V3(0x4e208400), V3(0x0e608400), V3(0x4e608400), // ADD .8b/.16b/.4h/.8h
+V3(0x0ea08400), V3(0x4ea08400), V3(0x4ee08400), // ADD .2s/.4s/.2d
+V3(0x6ee08400), V3(0x6ee04400), // SUB/USHL .2d
 V3(0x6ea08c00), V3(0x6ea0a400), // CMEQ, UMAXP .4s
 V3(0x0e801800), V3(0x4e801800), V3(0x4ec01800), // UZP1
 V3(0x4e003800), V3(0x4e403800), V3(0x4e007800), V3(0x4e407800), // ZIP1/ZIP2
 V3(0x4e000000), // TBL (one register)
+S(0xffe08400,0x6e000000,0,ANY), // EXT .16b
 #undef V2
 #undef V3
 S(0xffc0fc00,0x7f400400,0,ANY), // USHR scalar .d
 S(0xffc0fc00,0x5f405400,0,ANY), // SHL scalar .d
 S(0xbf80fc00,0x0f005400,0,SIMD_IMM), // SHL vector
+S(0xbf80fc00,0x2f005400,0,SIMD_IMM), // SLI vector
+S(0xbf80fc00,0x2f004400,0,SIMD_IMM), // SRI vector
 S(0xbf80fc00,0x2f000400,0,SIMD_IMM), // USHR vector
 S(0xffc0fc00,0x0f00a400,0,SIMD_IMM), // SSHLL
 S(0xffc0fc00,0x2f00a400,0,SIMD_IMM), // USHLL
