@@ -72,6 +72,8 @@ impl OpenNode {
         Ok(FileSource::new(reader, st))
     }
 
+    pub(crate) fn statfs(&self, fs: &Vfs) -> [u8; 120] { fs.statfs_node(&self.node) }
+
     pub(crate) fn stat(&self, fs: &Vfs) -> Result<Stat, i32> {
         match &self.data {
             OpenData::Host(f, nomode) => f.stat().map(|st| hostfs::project(st, *nomode)),

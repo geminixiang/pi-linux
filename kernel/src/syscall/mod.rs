@@ -94,7 +94,7 @@ impl Syscalls {
     pub(crate) fn call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, args: [u64; 6]) -> Outcome {
         let r = match nr {
             EXIT_GROUP => return Outcome::Exit(args[0] as u8),
-            GETUID => Ok((0, Change::default())),
+            GETUID | GETEUID | GETGID | GETEGID => Ok((0, Change::default())),
             BRK => Ok(mm.brk(args[0])),
             MUNMAP => mm.munmap(args[0], args[1]).map(|change| (0, change)),
             MPROTECT => protection(args[2]).and_then(|p| mm.mprotect(args[0], args[1], p)).map(|change| (0, change)),
@@ -102,7 +102,7 @@ impl Syscalls {
             MREMAP => mm.mremap(args[0], args[1], args[2], args[3] as u32, args[4]),
             MADVISE => mm.madvise(args[0], args[1], args[2] as u32).map(|ch| (0, ch)),
             PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
-            SYS_READ | SYS_WRITE | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
+            SYS_READ | SYS_WRITE | READV | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
             FLOCK => return self.flock(files, args[0], args[1] as u32).into(),
             PPOLL => return self.ppoll(files, mm, args).into(),
             NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
@@ -111,7 +111,7 @@ impl Syscalls {
             IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | FSTAT | GETDENTS64 | DUP | DUP3 | SENDFILE | LSEEK => self.file_call(files, mm, fs, nr, args),
             GETCWD | CHDIR | FCHDIR | MKNODAT | MKDIRAT | UNLINKAT | SYMLINKAT | LINKAT | RENAMEAT | RENAMEAT2
             | FACCESSAT | FACCESSAT2 | READLINKAT | FCHMOD | FCHMODAT | FCHOWNAT | FCHOWN | UTIMENSAT
-            | SYNC | FSYNC | FDATASYNC | TRUNCATE | FTRUNCATE | UMASK => self.path_call(files, mm, fs, nr, args),
+            | SYNC | FSYNC | FDATASYNC | TRUNCATE | FTRUNCATE | UMASK | STATFS | FSTATFS => self.path_call(files, mm, fs, nr, args),
             // Live execve and the process and signal calls are dispatched by the task loop.
             _ => return Outcome::Unsupported,
         };
@@ -212,7 +212,8 @@ pub(crate) fn name(nr: u64) -> &'static str {
     match nr {
         FCNTL => "fcntl", FLOCK => "flock", IOCTL => "ioctl", OPENAT => "openat", CLOSE => "close",
         GETDENTS64 => "getdents64", SYS_WRITE => "write", WRITEV => "writev", NEWFSTATAT => "newfstatat",
-        DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", SENDFILE => "sendfile",
+        DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", READV => "readv", SENDFILE => "sendfile",
+        STATFS => "statfs", FSTATFS => "fstatfs",
         EXIT_GROUP => "exit_group", SET_TID_ADDRESS => "set_tid_address", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
         MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", UNAME => "uname",

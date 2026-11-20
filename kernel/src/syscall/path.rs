@@ -107,6 +107,13 @@ impl Syscalls {
                 } else { self.file(files, a)?.truncate(fs, b)?; }
                 0
             }
+            STATFS | FSTATFS => {
+                let bytes = if nr == STATFS {
+                    let path = user_path(mm, a)?;
+                    fs.statfs(self.cwd.as_ref(), &path)?
+                } else { self.file(files, a)?.statfs(fs) };
+                return mm.copy_out(b, &bytes).map(|c| (0, c));
+            }
             SYNC | FSYNC | FDATASYNC => {
                 if nr != SYNC { self.file(files, a)?; }
                 fs.sync()?;

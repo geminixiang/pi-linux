@@ -51,6 +51,7 @@ impl ProcFs {
 
 impl Fs for ProcFs {
     fn root(&self) -> Node { Node::Inode(ROOT) }
+    fn statfs(&self) -> (u64, u64) { (0x9fa0, 0) }
     fn lookup(&self, n: &Node, name: &[u8]) -> Result<Node, i32> {
         let i = ino(n)?;
         if entry(i).is_none_or(|(ty, _)| ty != S_IFDIR) { return Err(ENOTDIR); }

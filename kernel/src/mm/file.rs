@@ -14,10 +14,18 @@ pub(super) struct PageKey {
 
 pub(crate) enum Reader { Host(Arc<HostFile>), Store(File), Tmp(Arc<super::TmpObject>) }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileId(u64, u64, i64, [(i64, i64); 2]);
+
 pub(crate) struct FileSource { reader: Reader, st: abi::Stat }
 
 impl FileSource {
     pub(crate) fn new(reader: Reader, st: abi::Stat) -> Arc<Self> { Arc::new(Self { reader, st }) }
+
+    pub(crate) fn identity(&self) -> FileId {
+        let st = self.st;
+        FileId(st.dev, st.ino, st.size, [st.times[1], st.times[2]])
+    }
 
     fn page(&self, offset: u64) -> PageKey {
         let st = self.st;

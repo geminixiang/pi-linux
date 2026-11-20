@@ -11,6 +11,7 @@ impl Fs for StoreFs {
     fn readlink(&self, node: &Node) -> Result<Vec<u8>, i32> { Ok(self.readlink(ino(node)?)?.to_vec()) }
     fn open(&self, n: Node, _: u32) -> Result<(Node, OpenData), i32> { Ok((n, OpenData::Virtual)) }
     fn writable(&self) -> bool { true }
+    fn statfs(&self) -> (u64, u64) { (0xef53, 1 << 20) }
     fn create(&mut self, dir: &Node, name: &[u8], mode: u32, target: Vec<u8>, rdev: u64) -> Result<Node, i32> {
         self.create(ino(dir)?, name, mode, target, rdev).map(Node::Inode)
     }

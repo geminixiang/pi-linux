@@ -1,6 +1,7 @@
 use std::ffi::{c_int, c_void};
 use std::mem::{align_of, offset_of, size_of};
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
@@ -51,6 +52,7 @@ unsafe extern "C" {
     fn xl_abi_check(offsets: *const u32, count: usize) -> c_int;
     pub fn xl_cache_set_regprof(cache: *mut Cache, enable: c_int);
     pub fn xl_cache_snapshot(cpu: *mut Cpu) -> c_int;
+    pub fn xl_cache_saved_pages(cache: *const Cache, out: *mut u64, cap: usize) -> usize;
     pub fn xl_cache_reuse(cpu: *mut Cpu) -> c_int;
     pub fn xl_cache_stats(cache: *const Cache, out: *mut u64);
     pub fn xl_regprof(cache: *const Cache, out: *mut u64);
@@ -59,12 +61,14 @@ unsafe extern "C" {
 
 pub(crate) struct State {
     pub cpu: NonNull<Cpu>,
-    pub cache: CacheOwner,
+    pub cache: Arc<CacheOwner>,
 }
 
 pub(crate) struct CacheOwner(NonNull<Cache>);
-// Owning, non-shared arena; it only moves between tasks after their lease ends.
+// Access to the C arena (including stats/flush) requires the instance lock
+// and no outstanding lease, or the sole arena run lease outside that lock.
 unsafe impl Send for CacheOwner {}
+unsafe impl Sync for CacheOwner {}
 impl CacheOwner {
     pub fn new(dual: bool) -> Result<Self, i32> {
         let mut error = 0;
@@ -88,13 +92,11 @@ impl Drop for CacheOwner {
 unsafe impl Send for State {}
 
 impl State {
-    pub fn into_cache(self) -> CacheOwner {
-        let state = std::mem::ManuallyDrop::new(self);
-        // No run lease remains; destroy CPU before moving out the arena.
-        unsafe { xl_cpu_free(state.cpu.as_ptr()); std::ptr::read(&state.cache) }
+    pub fn new(dual: bool, guard: bool) -> Result<Self, i32> {
+        Self::with_cache(Arc::new(CacheOwner::new(dual)?), guard)
     }
 
-    pub fn new(dual: bool, guard: bool) -> Result<Self, i32> {
+    pub fn with_cache(cache: Arc<CacheOwner>, guard: bool) -> Result<Self, i32> {
         use crate::abi::{EINVAL, ENOMEM};
         let offsets = [size_of::<Cpu>(), align_of::<Cpu>(), offset_of!(Cpu, x),
             offset_of!(Cpu, sp), offset_of!(Cpu, pc), offset_of!(Cpu, nzcv),
@@ -104,7 +106,6 @@ impl State {
         // Both pointers are freed here or by the owner below, never by the C run loop.
         unsafe {
             if xl_abi_check(offsets.as_ptr(), offsets.len()) == 0 { return Err(EINVAL); }
-            let cache = CacheOwner::new(dual)?;
             let cpu = NonNull::new(xl_cpu_new()).ok_or(ENOMEM)?;
             xl_cpu_set_guard(cpu.as_ptr(), guard.into());
             Ok(Self { cpu, cache })

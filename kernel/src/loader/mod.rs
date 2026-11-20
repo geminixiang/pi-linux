@@ -21,6 +21,10 @@ pub(crate) struct Image {
     pub interpreter_path: Option<Vec<u8>>,
     #[cfg(feature = "xlat")]
     pub path: Vec<u8>,
+    #[cfg(feature = "xlat")]
+    pub key: crate::mm::FileId,
+    #[cfg(feature = "xlat")]
+    pub interp_key: Option<crate::mm::FileId>,
 }
 
 struct Elf<'a> {
@@ -163,8 +167,12 @@ pub(crate) fn load_in(
     // Tiny freestanding ELFs may omit mapped program headers; musl cannot.
     if elf.interp.is_some() && main.phdr.is_none() { return Err(ENOEXEC); }
     mm.set_brk_start(main.end).map_err(|_| ENOEXEC)?;
+    #[cfg(feature = "xlat")]
+    let mut interp_key = None;
     let interpreter = if let Some(path) = elf.interp {
         let (bytes, source) = fs.read_elf(cwd, interpreter.unwrap_or(path))?;
+        #[cfg(feature = "xlat")]
+        { interp_key = Some(source.identity()); }
         let interp = Elf::parse(&bytes)?;
         if interp.kind != ET_DYN || interp.interp.is_some() { return Err(ENOEXEC); }
         Some(interp.map(&mut mm, INTERP_BASE, Some(&source))?)
@@ -174,7 +182,11 @@ pub(crate) fn load_in(
     let pc = interpreter.as_ref().unwrap_or(&main).entry;
     Ok(Image { mm, pc, sp, main, interpreter, interpreter_path: elf.interp.map(<[u8]>::to_vec),
         #[cfg(feature = "xlat")]
-        path: resolved })
+        path: resolved,
+        #[cfg(feature = "xlat")]
+        key: source.identity(),
+        #[cfg(feature = "xlat")]
+        interp_key })
 }
 
 fn trim_left(bytes: &[u8]) -> &[u8] {

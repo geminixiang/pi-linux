@@ -44,6 +44,7 @@ void xl_kick(XlCpu *);
 int xl_abi_check(const uint32_t *offsets, size_t n);
 /* Save/reuse code only while no CPU is executing this cache. */
 int xl_cache_snapshot(XlCpu *);
+size_t xl_cache_saved_pages(const XlCache *, uint64_t *out, size_t cap);
 int xl_cache_reuse(XlCpu *);
 void xl_cache_stats(const XlCache *, uint64_t out[2]);
 /* Only before translation. Disabling is for single-task benchmarks. */

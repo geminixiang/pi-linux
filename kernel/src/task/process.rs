@@ -69,19 +69,30 @@ impl Instance {
         let (group, session) = (k.procs[&pid].group, k.procs[&pid].session);
         let child = k.next_pid;
         let next = child.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(EAGAIN)?;
-        let state = xl::State::new(self.config.dual, self.config.fault_guard)?;
-        let mm = if vfork { task.image.mm.empty_peer()? } else {
+        let share = !vfork && !self.regprof;
+        let arena = if share { task.state.cache.clone() } else { cache::fresh(self.config.dual, self.regprof)? };
+        let state = xl::State::with_cache(arena, self.config.fault_guard)?;
+        let mut mm = if vfork {
+            let empty = task.image.mm.empty_peer()?;
+            // The child's writes may change code before returning the parent's mm.
+            task.flush(Change { flush_tlb: true, flush_code: true }, self.config.dual, self.regprof)?;
+            empty
+        } else {
             let mm = task.image.mm.fork()?;
             // The parent lost W even if the host-thread allocation below fails.
-            task.flush(Change { flush_tlb: true, flush_code: false });
+            task.flush(Change { flush_tlb: true, flush_code: false }, self.config.dual, self.regprof)?;
             mm
         };
+        if share {
+            mm.share_code(true);
+            task.image.mm.share_code(true);
+        }
         let mut regs = unsafe { *task.state.cpu.as_ptr() };
         regs.x[0] = 0;
         if vfork && a[1] != 0 { regs.sp = a[1]; }
         let mut image = loader::Image { mm, pc: regs.pc, sp: regs.sp, main: task.image.main.clone(),
             interpreter: task.image.interpreter.clone(), interpreter_path: task.image.interpreter_path.clone(),
-            path: task.image.path.clone() };
+            path: task.image.path.clone(), key: task.image.key, interp_key: task.image.interp_key };
         let inst = self.clone();
         // The worker cannot take its initial Task until we release the lock.
         Self::worker(child)
@@ -92,10 +103,9 @@ impl Instance {
             // Transfer the mm rather than creating simultaneous aliases; the parent
             // cannot return from clone until the child's exec or exit returns it.
             std::mem::swap(&mut image.mm, &mut task.image.mm);
-            task.flush(Change { flush_tlb: true, flush_code: true });
         }
-        let child_task = Task { image, syscalls, state, execed: false };
-        child_task.bind(self.regprof, regs);
+        let child_task = Task { image, syscalls, state };
+        child_task.bind(regs);
         let mut p = Process::new(pid, group, session, child_task, k.procs[&pid].signals.fork(), None);
         p.vfork_parent = vfork.then_some(pid);
         k.procs.insert(child, p);
@@ -113,23 +123,30 @@ impl Instance {
         let mm = task.image.mm.empty_peer()?;
         let mut image = loader::load_in(mm, &k.fs, task.syscalls.cwd.as_ref(), &path, &argv, &env, self.interpreter.as_deref())?;
         signal::map_trampoline(&mut image.mm)?;
+        let saved = k.caches.take(&image);
+        let same = saved.is_none() && cache::matches(&task.image, &image) && Arc::strong_count(&task.state.cache) == 1
+            && unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) } != 0;
+        let reuse = saved.is_some() || same;
+        if same { k.account(&task.state.cache, self.regprof); }
+        let arena = match saved {
+            Some(arena) => arena,
+            None if same => task.state.cache.clone(),
+            None => cache::fresh(self.config.dual, self.regprof)?,
+        };
+        if !same {
+            k.account(&task.state.cache, self.regprof);
+            k.caches.save(task);
+        }
         // No guest-visible changes until the complete new image is viable.
         let prior = std::mem::replace(&mut task.image, image);
+        task.state.cache = arena;
         task.syscalls.close_on_exec(&mut k.files);
         task.syscalls.clear_child_tid = 0;
         let proc = k.procs.get_mut(&pid).unwrap();
         proc.execed = true;
         proc.signals.exec();
-        let reuse = k.idle_cache.as_ref().is_some_and(|(path, _)| *path == task.image.path);
-        if reuse {
-            k.account(&task.state.cache, self.regprof);
-            task.state.cache = k.idle_cache.take().unwrap().1;
-        } else {
-            task.flush(Change { flush_tlb: false, flush_code: true });
-        }
-        task.bind(self.regprof, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
-        if reuse { unsafe { xl::xl_cache_reuse(task.state.cpu.as_ptr()); } }
-        task.execed = true;
+        task.bind(xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        if reuse { task.reuse(); }
         k.return_vfork_mm(pid, prior.mm);
         self.wake.notify_all();
         Ok(())
@@ -143,14 +160,8 @@ impl Instance {
         }
         k.account(&task.state.cache, self.regprof);
         task.syscalls.close_all(&mut k.files);
-        if k.procs[&pid].vfork_parent.is_some() {
-            k.return_vfork_mm(pid, task.image.mm);
-        } else if task.execed && !k.stopping && unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) } != 0 {
-            let Task { image, state, .. } = task;
-            k.idle_cache = Some((image.path, state.into_cache()));
-        } else {
-            drop(task);
-        }
+        if k.procs[&pid].vfork_parent.is_some() { k.return_vfork_mm(pid, task.image.mm); }
+        else if !k.stopping { k.caches.save(&task); }
         k.procs.retain(|_, p| {
             if p.ppid != pid { return true; }
             p.ppid = 0;
@@ -177,7 +188,8 @@ impl Kernel {
         }
     }
 
-    fn account(&mut self, cache: &xl::CacheOwner, profile: bool) {
+    fn account(&mut self, cache: &cache::Arena, profile: bool) {
+        if Arc::strong_count(cache) != 1 { return; }
         let mut stats = [0; 2];
         unsafe { xl::xl_cache_stats(cache.as_ptr(), stats.as_mut_ptr()); }
         for (total, n) in self.stats.iter_mut().zip(stats) { *total += n; }
@@ -279,7 +291,10 @@ impl Instance {
                     let fix = if event == xl::FAULT { task.image.mm.fault(regs.fault_addr, regs.fault_access as u8) }
                         else { task.image.mm.protect_code(regs.fault_addr) };
                     match fix {
-                        Ok(change) => { task.flush(change); return; }
+                        Ok(change) => {
+                            if task.flush(change, self.config.dual, self.regprof).is_ok() { return; }
+                            Event::simple(signal::SIGKILL)
+                        }
                         Err(e) => {
                             let _ = writeln!(k.log, "fault pc={:#x} addr={:#x} access={} errno={e}", regs.pc, regs.fault_addr, regs.fault_access);
                             if e == ENOMEM { Event::simple(signal::SIGKILL) }
@@ -299,7 +314,10 @@ impl Instance {
                     String::from_utf8_lossy(loc.map_or(b"?", |l| l.0)), loc.map_or(0, |l| l.1));
                 Event::fault(if event == xl::UNDEF { signal::SIGILL } else { signal::SIGTRAP }, 1, regs.pc)
             }
-            xl::CACHE_FULL => { task.flush(Change { flush_code: true, flush_tlb: false }); return; }
+            xl::CACHE_FULL => {
+                if task.flush(Change { flush_code: true, flush_tlb: false }, self.config.dual, self.regprof).is_ok() { return; }
+                Event::simple(signal::SIGKILL)
+            }
             xl::POLL => return,
             xl::GUARD_FAULT => {
                 let signal = unsafe { xl::xl_cache_error(task.state.cache.as_ptr()) };

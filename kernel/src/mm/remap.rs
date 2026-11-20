@@ -24,8 +24,9 @@ impl Mm {
         if !fixed && from.checked_add(len).is_some_and(|end| end <= LIMIT && self.vmas.free(old_end, end)) {
             self.vmas.remove(from, old_end);
             span.end = from + len;
+            let flush_code = self.code_shared && span.prot & EXEC != 0;
             self.vmas.insert_vma(from, span);
-            return Ok((from, Change::default()));
+            return Ok((from, Change { flush_tlb: false, flush_code }));
         }
         if flags & MAYMOVE == 0 { return Err(errno::ENOMEM); }
         let dst = if fixed {
@@ -49,7 +50,11 @@ impl Mm {
         if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
         match advice {
             0..=3 | 8 | 16 | 17 => Ok(Change::default()), // hints do not change guest-visible bytes
-            4 => Ok(self.remove_ptes(addr, end)), // MADV_DONTNEED keeps the backing VMA
+            4 => { // MADV_DONTNEED keeps the backing VMA
+                let mut change = self.remove_ptes(addr, end);
+                change.flush_code |= self.code_shared && self.vmas.executable(addr, end);
+                Ok(change)
+            }
             _ => Err(errno::EINVAL),
         }
     }

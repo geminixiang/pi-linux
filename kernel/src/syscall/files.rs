@@ -27,9 +27,12 @@ pub(crate) struct Files {
     open: Vec<Option<Open>>,
     pub(super) pipes: Vec<Option<Pipe>>,
     pub(super) locks: locks::Locks,
+    pub(super) wake_pipe_peer: bool,
 }
 
 impl Files {
+    pub(crate) fn pipe_wake(&mut self) -> bool { std::mem::take(&mut self.wake_pipe_peer) }
+
     pub(super) fn new_open(&mut self, kind: Fd, cloexec: bool) -> Descriptor {
         let open = insert(&mut self.open, Open { refs: 1, kind });
         Descriptor { open, cloexec }

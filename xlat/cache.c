@@ -45,7 +45,8 @@ void xl_cpu_bind(XlCpu *guest, const uint64_t *pt_root, XlCache *cache) {
     Cpu *cpu = (Cpu *)guest;
     xl_tlb_flush(guest);
     memset(cpu->ic, 0, sizeof(cpu->ic));
-    cpu->generation = cache->generation;
+    // Binding never inspects the arena: a fork sibling may be running it.
+    cpu->generation = 0;
     cpu->root = pt_root;
     cpu->cache = cache;
     cpu->mon_size = 0;
@@ -175,6 +176,13 @@ int xl_cache_snapshot(XlCpu *guest) {
         cache->nsaved++;
     }
     return cache->nsaved != 0;
+}
+
+size_t xl_cache_saved_pages(const XlCache *cache, uint64_t *out, size_t cap) {
+    if (!out) return cache->nsaved;
+    if (cap > cache->nsaved) cap = cache->nsaved;
+    for (size_t i = 0; i < cap; i++) out[i] = cache->snapshot[i].va;
+    return cap;
 }
 
 int xl_cache_reuse(XlCpu *guest) {

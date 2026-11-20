@@ -7,7 +7,7 @@ mod vma;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use file::{FileSource, Reader as FileReader};
+pub(crate) use file::{FileId, FileSource, Reader as FileReader};
 pub(crate) use owned::PoolFrames;
 use owned::OwnedPage;
 pub(crate) use tmp::TmpObject;
@@ -48,6 +48,7 @@ pub(crate) struct Change {
 pub(crate) struct Mm {
     pt: PageTable,
     vmas: Vmas,
+    code_shared: bool,
     brk_start: u64,
     brk: u64,
 }
@@ -62,21 +63,23 @@ fn range(addr: u64, len: u64) -> Result<u64, i32> {
 
 impl Mm {
     pub(crate) fn new(ram_bytes: usize) -> Result<Self, i32> {
-        Ok(Self { pt: PageTable::new(ram_bytes)?, vmas: Vmas::default(), brk_start: 0, brk: 0 })
+        Ok(Self { pt: PageTable::new(ram_bytes)?, vmas: Vmas::default(), code_shared: false, brk_start: 0, brk: 0 })
     }
 
     /// Called with no run lease. Success revokes writable entries in the
     /// parent, so its TLB must be flushed before the next `xl_run`.
     #[allow(dead_code)] // Used by the step 2b process loop.
     pub(crate) fn fork(&mut self) -> Result<Self, i32> {
-        Ok(Self { pt: self.pt.fork()?, vmas: self.vmas.clone(), brk_start: self.brk_start, brk: self.brk })
+        Ok(Self { pt: self.pt.fork()?, vmas: self.vmas.clone(), code_shared: false, brk_start: self.brk_start, brk: self.brk })
     }
 
     /// Build an exec image in the same pool without touching this mm.
     #[allow(dead_code)] // Used by the step 2b loader.
     pub(crate) fn empty_peer(&self) -> Result<Self, i32> {
-        Ok(Self { pt: self.pt.empty_peer()?, vmas: Vmas::default(), brk_start: 0, brk: 0 })
+        Ok(Self { pt: self.pt.empty_peer()?, vmas: Vmas::default(), code_shared: false, brk_start: 0, brk: 0 })
     }
+
+    pub(crate) fn share_code(&mut self, active: bool) { self.code_shared = active; }
 
     pub(crate) fn root(&self) -> *mut u64 { self.pt.root() }
     pub(crate) fn pool_bounds(&self) -> (*mut u8, usize) { self.pt.bounds() }
@@ -134,6 +137,7 @@ impl Mm {
             }
         };
         self.vmas.insert_vma(start, Vma { end: start + len, prot, file });
+        change.flush_code |= self.code_shared && prot & EXEC != 0;
         Ok((start, change))
     }
 
@@ -143,8 +147,11 @@ impl Mm {
     }
 
     fn remove(&mut self, start: u64, end: u64) -> Change {
+        let executable = self.code_shared && self.vmas.executable(start, end);
         self.vmas.remove(start, end);
-        self.remove_ptes(start, end)
+        let mut change = self.remove_ptes(start, end);
+        change.flush_code |= executable;
+        change
     }
 
     fn remove_ptes(&mut self, start: u64, end: u64) -> Change {
@@ -164,11 +171,12 @@ impl Mm {
         if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
         let spans = self.vmas.slice(addr, end);
         self.vmas.remove(addr, end);
+        let mut change = Change::default();
         for (base, mut vma) in spans {
+            change.flush_code |= self.code_shared && (vma.prot ^ prot) & EXEC != 0;
             vma.prot = prot;
             self.vmas.insert_vma(base, vma);
         }
-        let mut change = Change::default();
         self.pt.change_range(addr, end, |old| {
             // Keep the backing frame across PROT_NONE. Permission additions are lazy.
             let mut new = old & !(u64::from(PERMS & !prot));
@@ -202,7 +210,7 @@ impl Mm {
         if !matches!(access, READ | WRITE | EXEC) { return Err(errno::EINVAL); }
         let prot = self.check(addr, access)?;
         let pte = self.ensure(addr, prot)?;
-        let mut change = Change::default();
+        let mut change = Change { flush_tlb: false, flush_code: self.code_shared && access == WRITE && prot & EXEC != 0 };
         if pte & u64::from(access) == 0 {
             if access == WRITE {
                 self.pt.make_private(page_down(addr), page_down(addr) + PAGE)?;
@@ -285,6 +293,7 @@ impl Mm {
         self.pt.make_private(page_down(addr), page_up(addr + bytes.len() as u64).unwrap())?;
         let mut change = Change::default();
         for (a, offset, n) in Self::segments(addr, bytes.len())? {
+            change.flush_code |= self.code_shared && self.vmas.prot(a).is_some_and(|p| p & EXEC != 0);
             self.enable_write(a, &mut change);
             let dst = self.host_addr(a);
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), dst, n) };

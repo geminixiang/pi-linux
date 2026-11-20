@@ -75,6 +75,11 @@ impl Vmas {
         self.0.insert(start, vma);
     }
 
+    pub(super) fn executable(&self, start: u64, end: u64) -> bool {
+        let first = self.get(start).map_or(start, |(i, _)| i);
+        self.0.range(first..end).any(|(_, v)| v.prot & super::EXEC != 0)
+    }
+
     pub(super) fn slice(&self, start: u64, end: u64) -> Vec<(u64, Vma)> {
         let first = self.get(start).map_or(start, |(i, _)| i);
         self.0.range(first..end).map(|(&i, v)| (i.max(start), v.clip(i, i.max(start), v.end.min(end)))).collect()

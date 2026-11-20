@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 mod process;
 mod group;
+mod cache;
 mod instance;
 pub(crate) use instance::{Config, FAILED, Proc, panic_message};
 
@@ -36,12 +37,11 @@ struct Task {
     image: loader::Image,
     syscalls: Syscalls,
     state: xl::State,
-    execed: bool,
 }
 
 // Only used by Process::running while the kernel lock is held. The Task
 // withdraws the pointer before it can drop State; xl_kick only writes C's atomic.
-struct Lease(*mut xl::Cpu);
+struct Lease(*mut xl::Cpu, usize, Instant);
 unsafe impl Send for Lease {}
 
 struct Completion {
@@ -70,7 +70,7 @@ impl Process {
     }
 
     fn kick(&self) {
-        if let Some(Lease(cpu)) = self.running { unsafe { xl::xl_kick(cpu); } }
+        if let Some(Lease(cpu, _, _)) = self.running { unsafe { xl::xl_kick(cpu); } }
         if let Some(wake) = &self.host_wait { wake.notify(); }
     }
 }
@@ -87,7 +87,7 @@ struct Kernel {
     log: Vec<u8>,
     stats: [u64; 2],
     regprof: [u64; 32],
-    idle_cache: Option<(Vec<u8>, xl::CacheOwner)>,
+    caches: cache::Caches,
 }
 
 pub(crate) struct Instance {
@@ -101,7 +101,7 @@ pub(crate) struct Instance {
 }
 
 impl Task {
-    fn bind(&self, regprof: bool, regs: xl::Cpu) {
+    fn bind(&self, regs: xl::Cpu) {
         let cpu = self.state.cpu.as_ptr();
         let cache = self.state.cache.as_ptr();
         let (base, len) = self.image.mm.pool_bounds();
@@ -109,14 +109,6 @@ impl Task {
             *cpu = regs;
             xl::xl_cpu_set_pool(cpu, base.cast(), len);
             xl::xl_cpu_bind(cpu, self.image.mm.root(), cache);
-            xl::xl_cache_set_regprof(cache, regprof.into());
-        }
-    }
-
-    fn flush(&self, change: Change) {
-        unsafe {
-            if change.flush_tlb { xl::xl_tlb_flush(self.state.cpu.as_ptr()); }
-            if change.flush_code { xl::xl_cache_flush(self.state.cache.as_ptr()); }
         }
     }
 }
@@ -162,7 +154,7 @@ impl Instance {
             match signals.deliver(&mut task.image.mm, unsafe { &mut *cpu }, blocked) {
                 Delivery::Handler(change) => {
                     unsafe { xl::xl_clear_exclusive(cpu); }
-                    task.flush(change);
+                    if task.flush(change, self.config.dual, self.regprof).is_err() { break i32::from(signal::SIGKILL); }
                 }
                 Delivery::Terminate(sig) => break i32::from(sig),
                 Delivery::Stop => if blocked { unsafe { (*cpu).pc -= 4; } },
@@ -171,11 +163,13 @@ impl Instance {
             blocked = false;
             if signals.stopped() { k = self.wait_lock(k); continue; }
 
-            k.procs.get_mut(&pid).unwrap().running = Some(Lease(cpu));
+            k = self.lease(k, pid, &task);
+            if k.stopping { break i32::from(signal::SIGKILL); }
+            if k.procs[&pid].running.is_none() { continue; }
             drop(k);
             let event = unsafe { xl::xl_run(cpu) };
             k = self.lock();
-            k.procs.get_mut(&pid).unwrap().running = None;
+            self.unlease(&mut k, pid);
             if k.stopping { break i32::from(signal::SIGKILL); }
             if event == xl::SYSCALL {
                 let nr = unsafe { (*cpu).x[8] };
@@ -207,8 +201,8 @@ impl Instance {
                         }
                         Call::Io(Outcome::Return(v, change)) => {
                             unsafe { (*cpu).x[0] = v as u64; }
-                            task.flush(change);
-                            if nr == abi::FLOCK || v >= 0 && matches!(nr, abi::CLOSE | abi::DUP3 | abi::FCNTL | abi::SYS_READ | abi::SYS_WRITE | abi::WRITEV) {
+                            if task.flush(change, self.config.dual, self.regprof).is_err() { break 'run i32::from(signal::SIGKILL); }
+                            if k.files.pipe_wake() || nr == abi::FLOCK || v >= 0 && matches!(nr, abi::CLOSE | abi::DUP3 | abi::FCNTL) {
                                 self.wake.notify_all();
                             }
                             break;
@@ -217,7 +211,7 @@ impl Instance {
                             while !k.stopping && k.procs[&pid].vfork_result.is_none() { k = self.wait_lock(k); }
                             if k.stopping { break 'run i32::from(signal::SIGKILL); }
                             task.image.mm = k.procs.get_mut(&pid).unwrap().vfork_result.take().unwrap();
-                            task.bind(self.regprof, unsafe { *cpu });
+                            task.bind(unsafe { *cpu });
                             unsafe { (*cpu).x[0] = u64::from(child); }
                             break;
                         }

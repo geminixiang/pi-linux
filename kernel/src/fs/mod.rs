@@ -35,6 +35,7 @@ trait Fs: Send {
     fn readlink(&self, n: &Node) -> Result<Vec<u8>, i32>;
     fn open(&self, n: Node, ty: u32) -> Result<(Node, OpenData), i32>;
     fn writable(&self) -> bool { false }
+    fn statfs(&self) -> (u64, u64) { (0x01021994, 0) }
     fn create(&mut self, _: &Node, _: &[u8], _: u32, _: Vec<u8>, _: u64) -> Result<Node, i32> { Err(abi::EROFS) }
     fn unlink(&mut self, _: &Node, _: &[u8], _: bool) -> Result<(), i32> { Err(abi::EROFS) }
     fn rename(&mut self, _: &Node, _: &[u8], _: &Node, _: &[u8]) -> Result<(), i32> { Err(abi::EROFS) }
@@ -101,6 +102,21 @@ impl Vfs {
     pub(crate) fn stat(&self, base: Option<&Node>, path: &[u8], follow: bool) -> Result<Stat, i32> {
         self.getattr(&self.resolve(base, path, follow)?)
     }
+    pub(crate) fn statfs(&self, base: Option<&Node>, path: &[u8]) -> Result<[u8; 120], i32> {
+        Ok(self.statfs_node(&self.resolve(base, path, true)?))
+    }
+
+    fn statfs_node(&self, node: &Node) -> [u8; 120] {
+        let (ty, count) = self.backend(node).statfs();
+        let mut out = [0; 120];
+        let flags = 0x20 | u64::from(!self.backend(node).writable()); // ST_VALID | ST_RDONLY
+        for (at, value) in [(0, ty), (8, 4096), (16, count), (24, count), (32, count),
+            (40, count), (48, count), (64, 255), (72, 4096), (80, flags)] {
+            out[at..at+8].copy_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
     pub(crate) fn set_pid(&mut self, pid: u32) { self.pid = pid; }
 
     fn link_target(&self, node: &Node) -> Result<Vec<u8>, i32> {

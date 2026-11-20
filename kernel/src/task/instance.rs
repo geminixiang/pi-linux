@@ -34,7 +34,7 @@ impl Instance {
         if system { fs.attach_system(&pool, config.ram_bytes)?; }
         Ok(Arc::new(Self {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(),
-                next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], idle_cache: None }),
+                next_pid: 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default() }),
             wake: Condvar::new(), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, log_fd: Mutex::new(log_fd),
         }))
     }
@@ -51,7 +51,10 @@ impl Instance {
         k.fs.set_pid(0);
         let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, cwd.as_ref(), path, argv, env, self.interpreter.as_deref())?;
         signal::map_trampoline(&mut image.mm)?;
-        let state = xl::State::new(self.config.dual, self.config.fault_guard)?;
+        let cached = k.caches.take(&image);
+        let reuse = cached.is_some();
+        let arena = match cached { Some(arena) => arena, None => cache::fresh(self.config.dual, self.regprof)? };
+        let state = xl::State::with_cache(arena, self.config.fault_guard)?;
         let mut syscalls = Syscalls::with_stdio(&mut k.files, fds, strict)?;
         syscalls.cwd = cwd;
         syscalls.pid = id;
@@ -61,8 +64,9 @@ impl Instance {
             syscalls.close_all(&mut k.files);
             return Err(abi::EAGAIN);
         }
-        let task = Task { image, syscalls, state, execed: false };
-        task.bind(self.regprof, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        let mut task = Task { image, syscalls, state };
+        task.bind(xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
+        if reuse { task.reuse(); }
         let done = Arc::new(Completion {
             status: AtomicI32::new(RUNNING),
             cpu_ns: measure_cpu.then(|| AtomicU64::new(u64::MAX)),
@@ -83,7 +87,7 @@ impl Instance {
         k.procs.retain(|_, p| p.zombie.is_none());
         self.kick_all(&k);
         while !k.procs.is_empty() { k = self.wait_lock(k); }
-        k.idle_cache = None;
+        k.caches.clear_idle();
         let reliable = k.failure.is_none();
         k.fs.close(reliable)
     }
@@ -102,7 +106,7 @@ impl Instance {
     pub(super) fn fail_locked(&self, k: &mut Kernel, message: String) {
         k.failure.get_or_insert(message);
         k.stopping = true;
-        k.idle_cache = None;
+        k.caches.clear_idle();
         k.procs.retain(|_, p| p.zombie.is_none());
         self.kick_all(k);
     }

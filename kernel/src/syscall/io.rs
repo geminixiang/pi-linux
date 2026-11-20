@@ -44,6 +44,13 @@ impl Syscalls {
         if positioned.is_some_and(|p| p > i64::MAX as u64) { return Err(EINVAL.into()); }
         if positioned.is_some() && !matches!(files.kind(desc), Fd::File(_)) { return Err(ESPIPE.into()); }
         if matches!(nr, SYS_READ | PREAD64) { return read(files, mm, fs, desc, addr, count, positioned); }
+        if nr == READV {
+            // Give a short read at the first non-empty segment. This avoids
+            // consuming pipe data for a destination that cannot be copied out.
+            let iov = iovecs(mm, addr, count as i32)?;
+            let (base, size) = iov.into_iter().find(|&(_, n)| n != 0).unwrap_or((0, 0));
+            return read(files, mm, fs, desc, base, size, None);
+        }
         let iov = if nr == WRITEV { iovecs(mm, addr, count as i32)? } else { vec![(addr, count)] };
         let len = iov.iter().fold(0, |acc: u64, (_, n)| acc.saturating_add(*n)).min(WRITE_CAP as u64) as usize;
         match files.kind_mut(desc) {
@@ -68,7 +75,10 @@ impl Syscalls {
                 let pipe = files.pipes[id].as_mut().unwrap();
                 let bytes = pipe.writable(len, nonblock)?;
                 let data = write_buffers(mm, &iov, bytes)?;
-                pipe.write(&data, bytes)
+                let empty = !pipe.has_input();
+                let result = pipe.write(&data, bytes);
+                files.wake_pipe_peer |= result.is_ok() && empty && bytes != 0;
+                result
             }
             _ => Err(EBADF.into()),
         }
@@ -79,7 +89,11 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
     let len = count.min(READ_CAP as u64) as usize;
     if let Fd::Pipe { id, write, nonblock } = *files.kind(d) {
         if write { return Err(EBADF.into()); }
-        return files.pipes[id].as_mut().unwrap().read(mm, addr, len as u64, nonblock);
+        let pipe = files.pipes[id].as_mut().unwrap();
+        let tight = pipe.below_atomic_write();
+        let result = pipe.read(mm, addr, len as u64, nonblock);
+        files.wake_pipe_peer |= tight && result.as_ref().is_ok_and(|(n, _)| *n != 0);
+        return result;
     }
     match files.kind_mut(d) {
         Fd::File(f) => {
