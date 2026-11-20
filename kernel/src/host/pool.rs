@@ -37,3 +37,20 @@ impl Drop for Mapping {
 pub(crate) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
     File::open("/dev/urandom")?.read_exact(buf)
 }
+
+#[cfg(all(feature = "xlat", any(target_os = "android", target_os = "linux")))]
+pub(crate) fn mem_total() -> Option<u64> {
+    let input = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = input.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    line.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024)
+}
+
+#[cfg(all(feature = "xlat", target_os = "macos"))]
+pub(crate) fn mem_total() -> Option<u64> {
+    let mut bytes = 0u64;
+    let mut n = std::mem::size_of_val(&bytes);
+    // SAFETY: sysctl copies at most n bytes to the aligned output buffer.
+    let rc = unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), (&mut bytes as *mut u64).cast(),
+        &mut n, std::ptr::null_mut(), 0) };
+    (rc == 0 && n == std::mem::size_of_val(&bytes)).then_some(bytes)
+}

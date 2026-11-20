@@ -13,6 +13,7 @@ pub(crate) struct OpenNode {
     cursor: Option<Cursor>,
     pub offset: u64,
     pub flags: u32,
+    pub(crate) key: (u64, u64),
 }
 
 impl Vfs {
@@ -31,14 +32,17 @@ impl Vfs {
             Walk::Found(n) => n,
             Walk::Missing(p, name) => self.backend.create(&p, &name, S_IFREG | (mode & 0o7777), vec![], 0)?,
         };
-        let ty = self.backend.getattr(&n)?.mode & S_IFMT;
+        let st = self.backend.getattr(&n)?;
+        let ty = st.mode & S_IFMT;
         if ty == S_IFLNK { return Err(ELOOP); }
         if ty != S_IFDIR && flags & O_DIRECTORY != 0 { return Err(ENOTDIR); }
         if ty == S_IFDIR && write { return Err(EISDIR); }
         if flags & O_TRUNC != 0 && ty == S_IFREG { self.backend.truncate(&n, 0)?; }
         let (node, data) = self.backend.open(n, ty)?;
         let dir = (ty == S_IFDIR).then(|| node.clone());
-        Ok(OpenNode { node, dir, data, cursor: None, offset: 0, flags })
+        let st = match &data { OpenData::Host(f) => f.stat()?, OpenData::Virtual => st };
+        let key = (st.dev, st.ino);
+        Ok(OpenNode { node, dir, data, cursor: None, offset: 0, flags, key })
     }
 
     pub(crate) fn list(&mut self, base: Option<&DirPath>, path: &[u8]) -> Result<Vec<HostDirent>, i32> {

@@ -38,7 +38,7 @@ fn directory_syscalls_resolve_guest_symlinks_and_retry_bad_buffers() {
 }
 
 fn pipe_fixture() -> (Syscalls, Files, Vfs, Mm, u64) {
-    let sys = Syscalls { fds: Vec::new(), cwd: None, umask: 0o022, clear_child_tid: 0 };
+    let sys = Syscalls { fds: Vec::new(), cwd: None, pid: 0, umask: 0o022, clear_child_tid: 0 };
     let fs = Vfs::open_root(std::path::Path::new(".")).unwrap();
     let mut mm = Mm::new(32 * PAGE as usize).unwrap();
     let (base, _) = mm.mmap(0, 16 * PAGE, 3, 0x22).unwrap();
@@ -66,6 +66,43 @@ fn pipe_retries_share_open_descriptions_and_preserve_unread_bytes() {
     let mut returned = [0; 8];
     mm.copy_in(a+8, &mut returned).unwrap();
     assert_eq!(returned, [0, 0, 0, 0, 1, 0, 0, 0]);
+}
+
+#[test]
+fn locks_follow_open_descriptions_and_per_process_inode_ownership() {
+    let path = std::env::temp_dir().join(format!("pl-locks-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let (mut parent, mut files, _, mut mm, a) = pipe_fixture();
+    let (mut fs, _) = Vfs::open_store(&path).unwrap();
+    parent.pid = 1;
+    let mut child = parent.fork(&mut files);
+    child.pid = 2;
+    mm.copy_out(a, b"/test\0").unwrap();
+    let run = |p: &mut Syscalls, m: &mut Mm, files: &mut Files, fs: &mut Vfs, nr, args| ret(p.call(files, m, fs, nr, args));
+    let open = [AT_FDCWD as u64, a, u64::from(O_CREAT | 2), 0o600, 0, 0];
+    let p = run(&mut parent, &mut mm, &mut files, &mut fs, OPENAT, open) as u64;
+    let c = run(&mut child, &mut mm, &mut files, &mut fs, OPENAT, open) as u64;
+    let dup = run(&mut parent, &mut mm, &mut files, &mut fs, DUP, [p,0,0,0,0,0]) as u64;
+    assert_eq!(run(&mut parent, &mut mm, &mut files, &mut fs, FLOCK, [p,2,0,0,0,0]), 0);
+    assert_eq!(run(&mut parent, &mut mm, &mut files, &mut fs, CLOSE, [p,0,0,0,0,0]), 0);
+    assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FLOCK, [c,5,0,0,0,0]), -i64::from(EAGAIN));
+    assert!(matches!(child.call(&mut files, &mut mm, &mut fs, FLOCK, [c,1,0,0,0,0]), Outcome::Block));
+    let at = a + 128;
+    let mut lock = [0; 32];
+    lock[..2].copy_from_slice(&1i16.to_le_bytes());
+    mm.copy_out(at, &lock).unwrap();
+    assert_eq!(run(&mut parent, &mut mm, &mut files, &mut fs, FCNTL, [dup,6,at,0,0,0]), 0);
+    assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FCNTL, [c,5,at,0,0,0]), 0);
+    mm.copy_in(at, &mut lock).unwrap();
+    assert_eq!(&lock[24..28], &1u32.to_le_bytes());
+    let spare = run(&mut parent, &mut mm, &mut files, &mut fs, OPENAT, open) as u64;
+    assert_eq!(run(&mut parent, &mut mm, &mut files, &mut fs, CLOSE, [spare,0,0,0,0,0]), 0);
+    assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FCNTL, [c,6,at,0,0,0]), 0);
+    assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FLOCK, [c,5,0,0,0,0]), -i64::from(EAGAIN));
+    parent.close_all(&mut files);
+    assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FLOCK, [c,5,0,0,0,0]), 0);
+    drop(fs);
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]

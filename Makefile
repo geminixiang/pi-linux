@@ -30,7 +30,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
-check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process
+check: check-local build/decode-check build/t1-mac build/t1-android build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups
 	CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib
 	./build/decode-check
 	./build/t1-mac
@@ -39,6 +39,7 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/pilinu
 		printf 'ls: /unreadable: Permission denied\n' | diff -u - build/write.stderr
 
 	./build/pilinux-mac run --root . /build/step2b-process
+	./build/pilinux-mac run --root . /build/step4-groups
 	./build/embed-check
 	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; ./build/store-embed --selftest "$$store" build/embed-read
 
@@ -52,6 +53,9 @@ build/embed-read: tests/embed-read.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
 build/step2b-process: tests/step2b-process.S | build
+	$(CLANG) $(GUEST_FLAGS) $< -o $@
+
+build/step4-groups: tests/step4-groups.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
 build/write-stderr: tests/write-stderr.S | build

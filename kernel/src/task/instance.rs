@@ -14,7 +14,10 @@ pub(crate) struct Config {
     pub fault_guard: bool,
 }
 impl Default for Config {
-    fn default() -> Self { Self { ram_bytes: 1 << 30, max_tasks: 512, dual: false, fault_guard: false } }
+    fn default() -> Self {
+        let bytes = crate::host::pool::mem_total().unwrap_or(8 << 30);
+        Self { ram_bytes: (bytes / 8).clamp(256 << 20, 1 << 30) as usize, max_tasks: 512, dual: false, fault_guard: false }
+    }
 }
 
 pub(crate) struct Proc {
@@ -48,6 +51,7 @@ impl Instance {
         let state = xl::State::new(self.config.dual, self.config.fault_guard)?;
         let mut syscalls = Syscalls::with_stdio(&mut k.files, fds, strict)?;
         syscalls.cwd = cwd;
+        syscalls.pid = id;
         let inst = self.clone();
         if Self::worker(id).spawn(move || inst.run_task(id)).is_err() {
             let mut syscalls = syscalls;
@@ -60,7 +64,7 @@ impl Instance {
             status: AtomicI32::new(RUNNING),
             cpu_ns: measure_cpu.then(|| AtomicU64::new(u64::MAX)),
         });
-        k.procs.insert(id, Process::new(0, id, task, Signals::default(), Some(done.clone())));
+        k.procs.insert(id, Process::new(0, id, id, task, Signals::default(), Some(done.clone())));
         k.next_pid = next;
         if self.trace { eprintln!("[{id}] execve({:?}, ...) = 0", String::from_utf8_lossy(path)); }
         Ok(Proc { instance: self.clone(), group: id, done })

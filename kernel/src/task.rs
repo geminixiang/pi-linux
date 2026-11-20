@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 mod process;
+mod group;
 mod instance;
 pub(crate) use instance::{Config, FAILED, Proc, panic_message};
 
@@ -50,6 +51,8 @@ struct Completion {
 struct Process {
     ppid: u32,
     group: u32,
+    session: u32,
+    execed: bool,
     completion: Option<Arc<Completion>>,
     signals: Signals,
     starting: Option<Task>,
@@ -59,8 +62,8 @@ struct Process {
 }
 
 impl Process {
-    fn new(ppid: u32, group: u32, task: Task, signals: Signals, completion: Option<Arc<Completion>>) -> Self {
-        Self { ppid, group, completion, signals, starting: Some(task), running: None, host_wait: None, zombie: None }
+    fn new(ppid: u32, group: u32, session: u32, task: Task, signals: Signals, completion: Option<Arc<Completion>>) -> Self {
+        Self { ppid, group, session, execed: false, completion, signals, starting: Some(task), running: None, host_wait: None, zombie: None }
     }
 
     fn kick(&self) {
@@ -178,7 +181,8 @@ impl Instance {
                     let outcome = self.syscall(&mut k, pid, &mut task, nr, args);
                     if self.trace { trace(pid, nr, args, &outcome); }
                     match outcome {
-                        Call::Io(Outcome::Block) => {
+                        Call::Io(Outcome::Block | Outcome::BlockUnlocked) => {
+                            if matches!(outcome, Call::Io(Outcome::BlockUnlocked)) { self.wake.notify_all(); }
                             if !k.procs[&pid].signals.ready() { k = self.wait_lock(k); }
                         }
                         Call::Io(Outcome::HostWait(wait)) => {
@@ -198,7 +202,7 @@ impl Instance {
                         Call::Io(Outcome::Return(v, change)) => {
                             unsafe { (*cpu).x[0] = v as u64; }
                             task.flush(change);
-                            if v >= 0 && matches!(nr, abi::CLOSE | abi::DUP3 | abi::SYS_READ | abi::SYS_WRITE | abi::WRITEV) {
+                            if nr == abi::FLOCK || v >= 0 && matches!(nr, abi::CLOSE | abi::DUP3 | abi::FCNTL | abi::SYS_READ | abi::SYS_WRITE | abi::WRITEV) {
                                 self.wake.notify_all();
                             }
                             break;

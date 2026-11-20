@@ -26,6 +26,7 @@ struct Open {
 pub(crate) struct Files {
     open: Vec<Option<Open>>,
     pub(super) pipes: Vec<Option<Pipe>>,
+    pub(super) locks: locks::Locks,
 }
 
 impl Files {
@@ -53,10 +54,12 @@ impl Files {
         self.open[d.open].as_mut().unwrap().refs += 1;
     }
 
-    pub(super) fn release(&mut self, d: Descriptor) {
+    pub(super) fn release(&mut self, d: Descriptor, pid: u32) {
         let open = self.open[d.open].as_mut().unwrap();
+        if let Fd::File(f) = &open.kind { self.locks.close_record(f.key, pid); }
         open.refs -= 1;
         if open.refs > 0 { return; }
+        self.locks.close_flock(d.open);
         if let Fd::Pipe { id, write, .. } = self.open[d.open].take().unwrap().kind {
             let p = self.pipes[id].as_mut().unwrap();
             if write { p.writer = false; } else { p.reader = false; }
@@ -157,7 +160,7 @@ impl Syscalls {
         let mut from = self.fd(old)?;
         from.cloexec = flags & O_CLOEXEC != 0;
         files.retain(from);
-        if let Some(prior) = self.set(new, from) { files.release(prior); }
+        if let Some(prior) = self.set(new, from) { files.release(prior, self.pid); }
         Ok(new as u64)
     }
 }

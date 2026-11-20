@@ -3,6 +3,7 @@ use super::*;
 pub(super) enum IoError {
     Errno(i32),
     Block,
+    BlockUnlocked,
     HostWait(HostWait),
     Sigpipe,
 }
@@ -24,6 +25,7 @@ impl From<IoResult> for Outcome {
             Ok((n, change)) => Self::Return(n as i64, change),
             Err(IoError::Errno(e)) => Self::Return(-i64::from(e), Change::default()),
             Err(IoError::Block) => Self::Block,
+            Err(IoError::BlockUnlocked) => Self::BlockUnlocked,
             Err(IoError::HostWait(w)) => Self::HostWait(w),
             Err(IoError::Sigpipe) => Self::Sigpipe,
         }

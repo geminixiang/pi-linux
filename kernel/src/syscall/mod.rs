@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 mod files;
 mod io;
+mod locks;
 mod pipe;
 mod path;
 pub(crate) use files::Files;
@@ -17,6 +18,7 @@ pub(crate) enum Outcome {
     Return(i64, Change),
     Exit(u8),
     Block,
+    BlockUnlocked,
     Sigpipe,
     HostWait(HostWait),
     Unsupported,
@@ -25,6 +27,7 @@ pub(crate) enum Outcome {
 pub(crate) struct Syscalls {
     fds: Vec<Option<Descriptor>>,
     pub(crate) cwd: Option<DirPath>,
+    pub(crate) pid: u32,
     umask: u32,
     pub(crate) clear_child_tid: u64,
 }
@@ -49,22 +52,22 @@ impl Syscalls {
         let fds = stdio.into_iter().map(|s| {
             s.map(|s| files.new_open(Fd::Host(Arc::new(s), Vec::new()), false))
         }).collect();
-        Ok(Self { fds, cwd: None, umask: 0o022, clear_child_tid: 0 })
+        Ok(Self { fds, cwd: None, pid: 0, umask: 0o022, clear_child_tid: 0 })
     }
 
     pub(crate) fn fork(&self, files: &mut Files) -> Self {
         for desc in self.fds.iter().flatten() { files.retain(*desc); }
-        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), umask: self.umask, clear_child_tid: 0 }
+        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, umask: self.umask, clear_child_tid: 0 }
     }
 
     pub(crate) fn close_on_exec(&mut self, files: &mut Files) {
         for slot in &mut self.fds {
-            if slot.is_some_and(|d| d.cloexec) { files.release(slot.take().unwrap()); }
+            if slot.is_some_and(|d| d.cloexec) { files.release(slot.take().unwrap(), self.pid); }
         }
     }
 
     pub(crate) fn close_all(&mut self, files: &mut Files) {
-        for desc in self.fds.drain(..).flatten() { files.release(desc); }
+        for desc in self.fds.drain(..).flatten() { files.release(desc, self.pid); }
     }
 
     fn slot(&mut self, fd: u64) -> Result<&mut Option<Descriptor>, i32> {
@@ -97,6 +100,8 @@ impl Syscalls {
             MADVISE => mm.madvise(args[0], args[1], args[2] as u32).map(|ch| (0, ch)),
             PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
             SYS_READ | SYS_WRITE | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
+            FLOCK => return self.flock(files, args[0], args[1] as u32).into(),
+            FCNTL if matches!(args[1] as u32, F_GETLK | F_SETLK | F_SETLKW) => return self.record_lock(files, mm, fs, args).into(),
             IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | FSTAT | GETDENTS64 | DUP | DUP3 | SENDFILE | LSEEK => self.file_call(files, mm, fs, nr, args),
             GETCWD | CHDIR | FCHDIR | MKNODAT | MKDIRAT | UNLINKAT | SYMLINKAT | LINKAT | RENAMEAT | RENAMEAT2
             | FACCESSAT | FACCESSAT2 | READLINKAT | FCHMOD | FCHMODAT | FCHOWNAT | FCHOWN | UTIMENSAT
@@ -117,7 +122,7 @@ impl Syscalls {
                 if b as u32 == TIOCGWINSZ { return Err(ENOTTY); }
                 return Err(EINVAL);
             }
-            CLOSE => { files.release(self.slot(a)?.take().unwrap()); 0 }
+            CLOSE => { files.release(self.slot(a)?.take().unwrap(), self.pid); 0 }
             FCNTL => self.fcntl(files, a, b as u32, c)?,
             DUP => self.dup(files, a, 0, false)?,
             DUP3 => self.dup3(files, a, b, c as u32)?,
@@ -199,13 +204,14 @@ pub(crate) fn user_path(mm: &mut Mm, mut ptr: u64) -> Result<Vec<u8>, i32> {
 
 pub(crate) fn name(nr: u64) -> &'static str {
     match nr {
-        FCNTL => "fcntl", IOCTL => "ioctl", OPENAT => "openat", CLOSE => "close",
+        FCNTL => "fcntl", FLOCK => "flock", IOCTL => "ioctl", OPENAT => "openat", CLOSE => "close",
         GETDENTS64 => "getdents64", SYS_WRITE => "write", WRITEV => "writev", NEWFSTATAT => "newfstatat",
         DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", SENDFILE => "sendfile",
         EXIT_GROUP => "exit_group", SET_TID_ADDRESS => "set_tid_address", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
         MREMAP => "mremap", MADVISE => "madvise",
         CLONE => "clone", WAIT4 => "wait4", GETPID => "getpid", GETPPID => "getppid",
+        KILL => "kill", SETSID => "setsid", GETSID => "getsid", SETPGID => "setpgid", GETPGID => "getpgid",
         RT_SIGACTION => "rt_sigaction", RT_SIGPROCMASK => "rt_sigprocmask", RT_SIGRETURN => "rt_sigreturn",
         _ => "unknown",
     }
