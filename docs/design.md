@@ -213,7 +213,7 @@ The TLB stays as in probe 1: 256 entries of `{tag, addend}` per task, index from
 A page cache maps `(inode, page index)` to a frame and holds one reference.
 
 - Private file mappings (every ELF segment) share cache frames read-only and copy on write. Running busybox a second time reads nothing and copies only the pages it writes.
-- `write()` to a file updates both the store and any cached frame of that range, so the store is always current for data written by system calls.
+- `write()` to a file updates the backing store. The private page cache keys clean frames by file revision; existing private mappings need not observe later file writes.
 - Shared writable file mappings write into the cache frame; the frame is written back on `msync`, `munmap`, exit and a timer. `read()` consults the cache first for inodes that have such mappings.
 - Known deviation: truncating a file does not take pages away from existing mappings; they keep the old content instead of raising `SIGBUS`. Doing it properly needs a reverse map from frame to mappings.
 
@@ -778,6 +778,7 @@ Shared writable file mappings and truncation semantics; permission checks for no
 
 - No address randomisation; 39-bit addresses; no vDSO.
 - An exclusive store succeeds if the value is the same as at the exclusive load, even if it changed in between.
+- Existing `MAP_PRIVATE` mappings can keep older cached pages after a file `write()`. POSIX leaves that visibility unspecified. Revisit if a program in the goal corpus privately maps a file and expects to see another process's `write()` to it.
 - Truncating a mapped file leaves existing mappings with the old pages.
 - A block that overwrites its own later instructions finishes with the old ones.
 - An unaligned SP used as a base does not raise `SIGBUS`.

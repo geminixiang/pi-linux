@@ -1,6 +1,6 @@
 # Step 4 results
 
-**Open decision: visibility of writes to existing `MAP_PRIVATE` mappings.** §2 calls for updating resident cache frames on `write()`. The implementation instead keys clean frames by file revision and never patches a frame already mapped in another address space. New mappings see new bytes. Existing private mappings may keep old bytes; a nonresident page fault can see current object bytes. Linux does not specify this visibility for `MAP_PRIVATE`, but this is stricter isolation than the project design promised. Keep versioned frames, or require coherent updates (which need coordination across all mms sharing the frame, including code-cache invalidation)? The code does not silently write into a frame another host task may be executing from.
+**`MAP_PRIVATE` decision:** existing private mappings may keep older pages after a file write. See [accepted deviations](design.md#known-deviations-from-linux-that-the-design-accepts).
 
 The **store recovery** decision is resolved: replay metadata strictly and keep contents in place. See [design §4](design.md#4-the-file-system) and [T3](design.md#t3-the-kernel-alone). An ordering probe reproduced why this matters on both macOS and Alpine: SIGKILL after an in-place truncate but before a journal append leaves the old record and an empty object. That probe is not counted in the 1,000-kill result.
 
