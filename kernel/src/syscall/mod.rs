@@ -126,7 +126,7 @@ impl Syscalls {
             PSELECT6 => return self.pselect(files, mm, args).into(),
             PPOLL => return self.ppoll(files, mm, args).into(),
             NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
-            CLOCK_GETTIME | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),
+            CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),
             FCNTL if matches!(args[1] as u32, F_GETLK | F_SETLK | F_SETLKW) => return self.record_lock(files, mm, fs, args).into(),
             IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | FSTAT | GETDENTS64 | DUP | DUP3 | SENDFILE | LSEEK => self.file_call(files, mm, fs, nr, args),
             GETCWD | CHDIR | FCHDIR | MKNODAT | MKDIRAT | UNLINKAT | SYMLINKAT | LINKAT | RENAMEAT | RENAMEAT2
@@ -145,8 +145,18 @@ impl Syscalls {
         let value = match nr {
             IOCTL => {
                 self.fd(a)?;
-                if b as u32 == TIOCGWINSZ { return Err(ENOTTY); }
-                return Err(EINVAL);
+                match b as u32 {
+                    FIOCLEX | FIONCLEX => self.fcntl(files, a, F_SETFD, if b as u32 == FIOCLEX { FD_CLOEXEC.into() } else { 0 })?,
+                    FIONBIO => {
+                        let mut value = [0; 4];
+                        mm.copy_in(c, &mut value)?;
+                        let old = self.fcntl(files, a, F_GETFL, 0)?;
+                        let nonblock = u64::from(O_NONBLOCK);
+                        self.fcntl(files, a, F_SETFL, (old & !nonblock) | if i32::from_le_bytes(value) != 0 { nonblock } else { 0 })?
+                    }
+                    TIOCGWINSZ => return Err(ENOTTY),
+                    _ => return Err(EINVAL),
+                }
             }
             CLOSE => { files.release(self.slot(a)?.take().unwrap(), self.pid); 0 }
             FCNTL => self.fcntl(files, a, b as u32, c)?,
@@ -253,6 +263,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
         MREMAP => "mremap", MADVISE => "madvise", PPOLL => "ppoll", PSELECT6 => "pselect6", UNAME => "uname",
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
+        CLOCK_GETRES => "clock_getres",
         GETTIMEOFDAY => "gettimeofday", GETRANDOM => "getrandom",
         SOCKET => "socket", SOCKETPAIR => "socketpair", BIND => "bind", LISTEN => "listen", ACCEPT => "accept", ACCEPT4 => "accept4",
         CONNECT => "connect", GETSOCKNAME => "getsockname", GETPEERNAME => "getpeername",

@@ -69,6 +69,34 @@ fn pipe_fixture() -> (Syscalls, Files, Vfs, Mm, u64) {
 }
 
 #[test]
+fn pipe_ioctls_update_descriptor_and_open_description_flags() {
+    let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();
+    mm.copy_out(a+8, &1_i32.to_le_bytes()).unwrap();
+    let mut call = |nr, args| ret(sys.call(&mut files, &mut mm, &mut fs, nr, args));
+    assert_eq!(call(PIPE2, [a, O_CLOEXEC.into(), 0, 0, 0, 0]), 0);
+    assert_eq!(call(IOCTL, [0, FIONCLEX.into(), 0, 0, 0, 0]), 0);
+    assert_eq!(call(FCNTL, [0, F_GETFD.into(), 0, 0, 0, 0]), 0);
+    assert_eq!(call(IOCTL, [0, FIOCLEX.into(), 0, 0, 0, 0]), 0);
+    assert_eq!(call(FCNTL, [0, F_GETFD.into(), 0, 0, 0, 0]), FD_CLOEXEC.into());
+    assert_eq!(call(DUP, [0; 6]), 2);
+    assert_eq!(call(IOCTL, [0, FIONBIO.into(), 0, 0, 0, 0]), -i64::from(EFAULT));
+    assert_eq!(call(IOCTL, [0, FIONBIO.into(), a+8, 0, 0, 0]), 0);
+    assert_eq!(call(FCNTL, [2, F_GETFL.into(), 0, 0, 0, 0]), O_NONBLOCK.into());
+}
+
+#[test]
+fn clock_getres_accepts_null_and_validates_the_clock() {
+    let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();
+    let mut call = |args| ret(sys.call(&mut files, &mut mm, &mut fs, CLOCK_GETRES, args));
+    assert_eq!(call([1, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(call([u64::MAX, 0, 0, 0, 0, 0]), -i64::from(EINVAL));
+    assert_eq!(call([1, a, 0, 0, 0, 0]), 0);
+    let mut res = [0; 16];
+    mm.copy_in(a, &mut res).unwrap();
+    assert_ne!(res, [0; 16]);
+}
+
+#[test]
 fn pipe_retries_share_open_descriptions_and_preserve_unread_bytes() {
     let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();
     let mut call = |s: &mut Syscalls, files: &mut Files, nr, args| s.call(files, &mut mm, &mut fs, nr, args);

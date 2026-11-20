@@ -145,14 +145,20 @@ pub(crate) fn deadline(mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<I
 
 pub(super) fn time(clock: u64) -> Result<Duration, i32> {
     if matches!(clock, 0 | 5) { return SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| EIO); }
+    host_clock(clock, false)
+}
+
+fn host_clock(clock: u64, resolution: bool) -> Result<Duration, i32> {
     let id = match clock {
+        0 | 5 => libc::CLOCK_REALTIME,
         1 | 4 | 6 | 7 => libc::CLOCK_MONOTONIC,
         2 => libc::CLOCK_PROCESS_CPUTIME_ID,
         3 => libc::CLOCK_THREAD_CPUTIME_ID,
         _ => return Err(EINVAL),
     };
+    let call = if resolution { libc::clock_getres } else { libc::clock_gettime };
     let mut ts = std::mem::MaybeUninit::<libc::timespec>::uninit();
-    if unsafe { libc::clock_gettime(id, ts.as_mut_ptr()) } != 0 { return Err(EINVAL); }
+    if unsafe { call(id, ts.as_mut_ptr()) } != 0 { return Err(EINVAL); }
     let ts = unsafe { ts.assume_init() };
     Ok(Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
 }
@@ -165,13 +171,13 @@ pub(super) fn system_info(mm: &mut Mm, nr: u64, [a, b, ..]: [u64; 6]) -> Result<
         }
         mm.copy_out(a, &buf)?
     } else {
-        let t = time(if nr == GETTIMEOFDAY { 0 } else { a })?;
+        let t = if nr == CLOCK_GETRES { host_clock(a, true)? } else { time(if nr == GETTIMEOFDAY { 0 } else { a })? };
         let nano = if nr == GETTIMEOFDAY { t.subsec_micros() } else { t.subsec_nanos() };
         let mut buf = [0; 16];
         buf[..8].copy_from_slice(&t.as_secs().to_le_bytes());
         buf[8..].copy_from_slice(&u64::from(nano).to_le_bytes());
         let addr = if nr == GETTIMEOFDAY { a } else { b };
-        if nr == GETTIMEOFDAY && addr == 0 { Change::default() } else { mm.copy_out(addr, &buf)? }
+        if matches!(nr, GETTIMEOFDAY | CLOCK_GETRES) && addr == 0 { Change::default() } else { mm.copy_out(addr, &buf)? }
     };
     Ok((0, ch))
 }
