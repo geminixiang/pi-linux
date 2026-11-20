@@ -10,7 +10,7 @@ The first version of this document asked four questions. The answers are recorde
 | --- | --- | --- | --- |
 | U1 | After a file shrinks, should a page that a process had already touched beyond the new end raise `SIGBUS` (Linux), or keep reading as zeros? | Zeros. Raising `SIGBUS` there needs a stop of every address space, and that is not worth building for a case none of our programs hits. | No operation of this design stops another space. Commit 3 of §8 is not built. The deviation is in the last section. **Revisit when** a goal program relies on `SIGBUS` after a concurrent shrink; the mechanism that was dropped is kept under Rejected. |
 | U2 | The request names StoreFs. Do `/tmp`, `/dev/shm` and `memfd` files (TmpFs) get the same mappings? | Yes, as commit 5. | A fresh `go build` compiles each package to `$WORK/bNNN/_pkg_.a` and `$WORK` is under `/tmp`, so the import archives the compiler maps should be TmpFs files. That is read from Go's source; the saved trace has no paths, so the first rerun still confirms it (§7). |
-| U3 | A shared read-only mapping of a HostFs file (a host directory pi attached read-only). | Allowed, through the existing snapshot cache, as `MAP_PRIVATE` is. | The guest cannot write HostFs, so there is no guest `write()` to follow; a change made on the host side is not seen by an existing mapping. Must be looked at again if HostFs becomes writable from the guest. |
+| U3 | A shared read-only mapping of a HostFs file (a host directory pi attached read-only). | Allowed, through the existing snapshot cache, as `MAP_PRIVATE` is. | The guest cannot write HostFs. The cache is lazy, as for HostFs `MAP_PRIVATE`: a host-side edit may show on first touch of a page, but never changes an already resident frame. Must be looked at again if HostFs becomes writable from the guest. |
 | U4 | A process that maps and touches more shared file pages than the pool can hold is killed (`SIGKILL`, the existing out-of-memory rule), where Linux would drop clean mapped pages and read them again. | Accept for v1 and measure. | The VM's `go` trace maps 375 files read-only shared, 90.5 MiB of address range in total, largest 12.4 MiB (*measured*, `build/step8/go.vm.strace`); how much of that is touched is not known. The reruns record the peak of live frames (§7). Evicting a mapped page would need its mappers found and stopped; it is not part of v1. |
 
 ## Summary
@@ -21,6 +21,8 @@ The first version of this document asked four questions. The answers are recorde
 - **One lock orders everything.** Faults that fill a frame, writes that publish into it and truncates that zero or remove it all run under the kernel lock. Translated code reads frames without a lock, and what it can observe is what a Linux process observes when another process calls `write()` on a file it has mapped.
 - **Nothing here stops another address space.** Publishing bytes changes no page-table entry, and a shrink zeroes frames in place instead of unmapping them (U1).
 - **The snapshot cache is not touched.** Private mappings and every ELF segment keep using frames keyed by file revision, so a `write()` never changes bytes under translated code.
+
+Commits 1, 2, 4 and 5 are implemented. The [Step 8 rerun](step8-results.md#shared-mapping-results) found a new Go gate: the linker needs a writable mapping of its output under `/tmp`, not just a read-only mapping of archives. Writable mappings are still refused pending the decision recorded there.
 
 ### Terms
 
@@ -194,7 +196,7 @@ One rule covers every case:
 - **A live file is a mapping reference.** While a `LiveFile` of an inode exists, the store must not delete the inode's object or drop the inode from its table, even with no link and no open descriptor. The store can see this without a callback: it holds `inode -> Weak<LiveFile>`, and the reference exists exactly as long as that `Weak` can be upgraded. When the last `Vma` goes, the `LiveFile` is dropped (its frames and its read handle with it), and the orphan becomes deletable at the store's next reclamation point, the way TmpFs sweeps an orphan once nothing but the table holds its object. `Drop` runs inside `mm` code that has no store in reach, so it cannot delete anything itself; whether the store notices at the next unlink, close or periodic maintenance is that change's choice.
 - **Why a reference, when the live file has its own read handle.** On the host, the handle alone would keep the bytes readable after the object's name is gone, so the reference is not what makes reads work. It is there so that one rule holds: an inode that anything still uses is whole (table entry, object, size), and the store never keeps a `Weak` entry for an inode it has deleted. It also keeps the design from leaning on a host property, reading an unlinked open file, that nothing else in the store relies on.
 - **Inode numbers are still never reused.** `Table.next` only grows, with or without orphan reclamation. So after an orphan is deleted, a later file cannot get its number, and `(device, inode)` in `FramePool.live` cannot name two files during one instance. The design depends on this; the orphan change must keep it, also across a checkpoint that forgets a deleted orphan while the instance stays open.
-- A private mapping's `FileSource` holds an open handle of the object and no reference the store can see. Whether that counts as a mapping reference is a question for the orphan change, not for this design; today's private mappings read through that handle and would keep working on the host after the object's name is gone.
+- In the implementation after `95360ee`, `LiveFile` and a private mapping's `FileSource` each retain the same StoreFs inode pin used by open descriptions. The reaper checks that pin, not the `Weak<LiveFile>` index (which is for finding the file on writes). A read handle alone is not used as a lifetime guarantee.
 
 **Futex words in a shared file mapping** keep the private key `(space, address)`. Two processes waiting and waking through read-only mappings of one file do not meet. Linux would pair them; no goal program does this and it is listed under deviations.
 
@@ -209,7 +211,7 @@ One rule covers every case:
 | `MAP_SHARED`, anonymous | the `Shared` object | — | yes | never |
 
 - **Why not one cache.** If private executable mappings used live frames, a `write()` would change bytes that blocks were translated from, in every space that mapped the file, and each of those spaces would need a stop and a flush of its arena. That is the problem design.md §9 gives for refusing executable anonymous shared memory. With two caches a live frame never has X, so the translator never reads code from it and never sets `CODE` on it; a snapshot frame never changes, so nothing translated from it goes stale. Writing to a program's file while it runs keeps today's behaviour: running images keep their snapshot, the next `exec` sees a new revision and new frames.
-- **Why shared mappings stay read-only.** A writable one would make the frame newer than the object. That brings dirty tracking, write-back at `msync`/`munmap`/exit/a timer, and an order for that write-back against the journal. None of it is needed for ICU or the Go toolchain, and the user decided against it for v1.
+- **Why shared mappings stay read-only.** A writable one would make the frame newer than the object. That brings dirty tracking, write-back at `msync`/`munmap`/exit/a timer, and an order for that write-back against the journal. None of it is needed for ICU or Go’s archive input. The user decided against it for v1; the rerun found that the Go linker needs a writable TmpFs output mapping.
 
 | Request | Result here | Linux |
 | --- | --- | --- |
@@ -323,10 +325,8 @@ Details and links are in [references.md](references.md#step-8-follow-up-shared-f
 
 ## Unsure
 
-- Where Go's import archives live in a real run (the reason for U2). Read from Go's source, not seen in a trace.
-- How many live frames `go build` keeps mapped at its peak (U4). The failing `go build` and `go test` runs peaked at 88 and 107 MiB of pool (*measured*, step 8) with a 312 MiB cap; the smallest default pool is 256 MiB.
+- How many live frames a **successful** `go build` keeps mapped at its peak (U4). [The reruns](step8-results.md#shared-mapping-results) confirmed TmpFs imports and measured 15,379 live frames in the build that reached the linker, not a completed build.
 - Whether any goal program calls `msync`, `mincore` or `MAP_POPULATE` on such a mapping. None is implemented.
-- The exact point at which the orphan change checks for a mapping reference, and whether it counts a private mapping's open handle as one (§4). That code does not exist in the repository yet; §4 states what this design needs from it, not how it does it.
 - Kernel-lock hold time for publishing a 16 MiB write into a fully resident file. One `memcpy` of at most 16 MiB (a few milliseconds, estimate) on top of the `pwrite` that is already under the lock.
 
 ## Deviations from Linux this design adds or keeps
@@ -336,4 +336,4 @@ Details and links are in [references.md](references.md#step-8-follow-up-shared-f
 - A private mapping keeps its snapshot across a later `write()` and across a shrink (kept from step 4).
 - A mapped clean page is never evicted; a process that touches more shared file pages than the pool holds is killed (U4).
 - Futex words in a shared file mapping are keyed per process.
-- A read-only shared mapping of a HostFs file does not see changes made on the host (U3).
+- A read-only shared mapping of a HostFs file uses the lazy snapshot cache (U3). Host-side edits may appear on first touch of a page (or on a later fault after its cached frame is reclaimed), never on a resident frame. This can give one mapping a mixed view, like HostFs `MAP_PRIVATE` today; it is not a whole-file snapshot at `mmap` time.

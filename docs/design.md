@@ -192,11 +192,12 @@ The TLB stays as in probe 1: 256 entries of `{tag, addend}` per task, index from
 | no `Vma`, or `prot` forbids the access | `SIGSEGV` (`SEGV_MAPERR` / `SEGV_ACCERR`) at the faulting pc |
 | just below a `grows_down` mapping and within the stack limit | extend the mapping, then as below |
 | anonymous, no entry | allocate a zero frame, set R/W/X from `prot` |
-| private file, no entry | take the page-cache frame for `(inode, pgoff)`, reading it from the store if absent; map without W |
+| private file, no entry | take the snapshot frame for `(device, inode, revision, offset)`, filling it from the file if absent; map without W |
+| shared regular file, no entry | take the live frame (snapshot on HostFs); first touch of a page beyond EOF is `SIGBUS` (`BUS_ADRERR`) |
 | write, entry without W, frame reference count 1 and not in the page cache | set W |
 | write, entry without W, frame shared | allocate, copy 4 KiB, point the entry at the copy with W, drop one reference |
 | write, entry has CODE | flush the mm's code cache, clear CODE, then one of the two rows above |
-| shared file mapping, write | mark dirty, set W |
+| shared file mapping, write or execute | not permitted; `mmap` and `mprotect` cannot grant W or X |
 
 ### The operations
 
@@ -206,18 +207,16 @@ The TLB stays as in probe 1: 256 entries of `{tag, addend}` per task, index from
 - `brk` grows or shrinks one anonymous `Vma`.
 - **fork**: copy the `Vma` map; walk the parent's present entries; for a private mapping clear W in the parent's entry and write the same entry into the child's table, incrementing the frame's count; for a shared mapping copy the entry unchanged. Flush the parent's TLB. Cost is proportional to pages present, not to mapped size.
 - **exec**: build a new mm, switch the task to it, drop the old one (decrement every frame, free the tables and the code cache).
-- **Kernel access to guest memory** (`copy_in`, `copy_out`, strings, iovecs) walks the page table page by page under the kernel lock and calls the same fault code. It returns `EFAULT` where translated code would get `SIGSEGV`. It uses raw-pointer copies only and never forms a Rust reference to guest memory, because sibling tasks may be writing it.
+- **Kernel access to guest memory** (`copy_in`, `copy_out`, strings, iovecs) walks the page table page by page under the kernel lock and calls the same fault code. It returns `EFAULT` where translated code would get `SIGSEGV` or `SIGBUS`. It uses raw-pointer copies only and never forms a Rust reference to guest memory, because sibling tasks may be writing it.
 
 ### Files in memory
 
-A page cache maps `(inode, page index)` to a frame and holds one reference.
+There are two caches. See [live file pages](page-cache.md) for the Step 8 design and its limits.
 
-- Private file mappings (every ELF segment) share cache frames read-only and copy on write. Running busybox a second time reads nothing and copies only the pages it writes.
-- `write()` to a file updates the backing store. The private page cache keys clean frames by file revision; existing private mappings need not observe later file writes.
-- Shared writable file mappings write into the cache frame; the frame is written back on `msync`, `munmap`, exit and a timer. `read()` consults the cache first for inodes that have such mappings.
-- Known deviation: truncating a file does not take pages away from existing mappings; they keep the old content instead of raising `SIGBUS`. Doing it properly needs a reverse map from frame to mappings.
-
-In the traces of the final goal (Appendix A) there is no shared file mapping at all, and every file mapping is `MAP_PRIVATE`. So shared file mappings come late (§8).
+- Private file mappings and ELF segments share read-only snapshot frames keyed by device, inode, revision and page offset. A private write copies the frame. Descriptor writes do not update the snapshot frames.
+- Read-only shared StoreFs mappings share live frames keyed by device, inode and page offset. The object and journal are still authoritative: descriptor writes publish into resident frames after updating the object and metadata. A live mapping pins its inode through unlink. TmpFs maps its own object frames, so there is no extra copy. Neither backend writes pages back.
+- Shrinking clears mapped pages in place; it removes no PTEs and does not stop another address space. A first fault on a page wholly beyond EOF raises `SIGBUS`, even if a peer has that page mapped. Cache reclaim skips mapped frames.
+- Read-only shared HostFs mappings use the lazy snapshot cache. Host-side edits may show on a later page fill, but do not update an existing frame. There is no whole-file snapshot at `mmap` time.
 
 ### Code and writes to code
 
@@ -890,7 +889,9 @@ Shared writable file mappings and truncation semantics; permission checks for no
 - An exclusive store succeeds if the value is the same as at the exclusive load, even if it changed in between.
 - Existing `MAP_PRIVATE` mappings can keep older cached pages after a file `write()`. POSIX leaves that visibility unspecified. Revisit if a program in the goal corpus privately maps a file and expects to see another process's `write()` to it.
 - Anonymous `MAP_SHARED` works for data and futexes, but `mmap` and `mprotect` reject `PROT_EXEC` on shared mappings with `EINVAL`. A write through another mm's alias cannot invalidate translated code with a stop confined to the writer's mm. Revisit for a guest JIT that maps the same memory writable and executable through shared aliases (as some JavaScript engines do); none of python3, git, curl, apk or BusyBox does this.
-- Truncating a mapped file leaves existing mappings with the old pages.
+- Truncating a privately mapped file can leave its existing snapshot pages unchanged. A shared StoreFs/TmpFs page wholly beyond the new EOF reads as zeros if that address space already touched it; a first touch raises `SIGBUS` as on Linux. Revisit when a goal program relies on `SIGBUS` after a concurrent shrink.
+- Shared file mappings cannot be writable or executable. Futex words on these mappings use a per-address-space key. A read-only shared HostFs mapping may see a host edit on first touch but does not see it on a resident frame.
+- The pool cannot reclaim a mapped clean page. If allocation still fails after reclaiming idle cache frames, the faulting process is killed instead of paging out another mapping.
 - A block that overwrites its own later instructions finishes with the old ones.
 - An unaligned SP used as a base does not raise `SIGBUS`.
 - Root is granted every file access; other uids are too, until mode checks are added.
