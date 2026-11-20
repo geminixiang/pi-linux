@@ -133,6 +133,11 @@ impl Disk {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn make_journal_read_only(&mut self) {
+        self.journal = File::open(self.meta.join("journal")).unwrap();
+    }
+
     pub fn needs_checkpoint(&self) -> bool { self.len >= 8 << 20 }
 
     pub fn sync_journal(&self) -> Result<(), i32> {

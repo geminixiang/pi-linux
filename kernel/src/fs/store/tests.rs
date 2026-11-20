@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 mod orphans;
+pub(in crate::fs) mod live;
 
 struct Temp(PathBuf);
 impl Temp {

@@ -22,7 +22,7 @@ impl StoreFs {
         options().read(true).write(write).open(self.object_path(ino))
     }
 
-    fn regular(&self, ino: u64) -> Result<&Attr, i32> {
+    pub(super) fn regular(&self, ino: u64) -> Result<&Attr, i32> {
         let a = self.table.attr(ino)?;
         match a.kind() {
             FILE => Ok(a),
@@ -54,8 +54,13 @@ impl StoreFs {
         self.dirty.insert(ino);
         let old = a.size;
         a.size = old.max(off + n as u64);
-        self.update_after_write(ino, a, &f, old)?;
-        Ok(n)
+        let size = a.size;
+        let result = self.update_after_write(ino, a, &f, old);
+        if let Some(file) = self.live.get_mut().get(&ino).and_then(std::sync::Weak::upgrade) {
+            // Even a failed record leaves the overwrite below the old EOF on disk.
+            file.publish(off, &data[..n], if result.is_ok() { size } else { old });
+        }
+        result.map(|()| n)
     }
 
     pub(crate) fn truncate(&mut self, ino: u64, len: u64) -> Result<(), i32> {
@@ -71,13 +76,23 @@ impl StoreFs {
         if len < old {
             a.times[1..].fill(now());
             self.commit(vec![Edit::Put(ino, a)])?;
-            if let Err(e) = f.set_len(len) { self.failed = true; return Err(map_error(e)); }
+            let cut = f.set_len(len);
+            self.resize_live(ino, len); // the smaller size is already committed
+            if let Err(e) = cut { self.failed = true; return Err(map_error(e)); }
             self.dirty.insert(ino);
             Ok(())
         } else {
             f.set_len(len).map_err(map_error)?;
             self.dirty.insert(ino);
-            self.update_after_write(ino, a, &f, old)
+            self.update_after_write(ino, a, &f, old)?;
+            self.resize_live(ino, len);
+            Ok(())
+        }
+    }
+
+    fn resize_live(&mut self, ino: u64, size: u64) {
+        if let Some(file) = self.live.get_mut().get(&ino).and_then(std::sync::Weak::upgrade) {
+            file.resize(size);
         }
     }
 

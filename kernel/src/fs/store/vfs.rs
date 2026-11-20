@@ -1,12 +1,25 @@
 use super::{StoreFs, table::ROOT};
-use crate::{abi, fs::{Fs, Node, OpenData}, host::HostDirent};
+use crate::{abi, fs::{Fs, Node, OpenData}, host::{HostDirent, map_error}, mm::{LiveFile, PoolFrames}};
 use std::sync::Arc;
 
 fn pin(n: &Node) -> Result<&Arc<u64>, i32> { if let Node::Store(i) = n { Ok(i) } else { Err(abi::EIO) } }
 fn ino(n: &Node) -> Result<u64, i32> { Ok(**pin(n)?) }
 
 impl StoreFs {
-    fn pinned_node(&self, ino: u64) -> Node {
+    #[allow(dead_code)] // No syscall entry point until the mmap gate is lifted.
+    pub(super) fn live_file(&self, n: &Node, pool: PoolFrames) -> Result<Arc<LiveFile>, i32> {
+        let inode = pin(n)?;
+        let mut live = self.live.borrow_mut();
+        let slot = live.entry(**inode).or_default();
+        if let Some(file) = slot.upgrade() { return Ok(file); }
+        let size = self.regular(**inode)?.size;
+        let file = self.object(**inode, false).map_err(map_error)?;
+        let file = Arc::new(LiveFile::store(super::DEV, inode.clone(), size, file, pool));
+        *slot = Arc::downgrade(&file);
+        Ok(file)
+    }
+
+    pub(super) fn pinned_node(&self, ino: u64) -> Node {
         let mut pins = self.pins.borrow_mut();
         let pin = pins.entry(ino).or_default();
         Node::Store(pin.upgrade().unwrap_or_else(|| {

@@ -11,7 +11,7 @@ mod vfs;
 #[cfg(test)]
 mod tests;
 
-use crate::{abi::{self, Stat}, host::map_error};
+use crate::{abi::{self, Stat}, host::map_error, mm::LiveFile};
 use disk::Disk;
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, sync::Weak};
 use std::path::Path;
@@ -35,6 +35,7 @@ pub(crate) struct StoreFs {
     // Lookup and handle creation run under the instance lock; outside it a
     // reference may drop, but an orphan cannot acquire a new first reference.
     pins: RefCell<BTreeMap<u64, Weak<u64>>>,
+    live: RefCell<BTreeMap<u64, Weak<LiveFile>>>,
     failed: bool,
     pruned: bool,
 }
@@ -66,7 +67,7 @@ impl StoreFs {
     fn open_mode(path: &Path, scrub: bool) -> Result<(Self, Recovery), i32> {
         let (disk, table, mut report, clean) = Disk::open(path, || Table::new(now()))?;
         table.validate()?;
-        let mut this = Self { disk, table, dirty: BTreeSet::new(), pins: RefCell::default(), failed: false, pruned: false };
+        let mut this = Self { disk, table, dirty: BTreeSet::new(), pins: RefCell::default(), live: RefCell::default(), failed: false, pruned: false };
         if clean && !scrub {
             report.garbage += this.reap_orphans()?;
         } else {
@@ -152,6 +153,7 @@ impl StoreFs {
         self.disk.checkpoint(&self.table)?;
         self.disk.mark_clean()?;
         self.pruned = false;
+        self.live.get_mut().retain(|_, live| live.strong_count() != 0);
         self.pins.get_mut().retain(|_, pin| pin.strong_count() != 0);
         Ok(())
     }

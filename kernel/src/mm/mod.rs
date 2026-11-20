@@ -14,7 +14,6 @@ mod tests;
 
 pub(crate) use file::{FileId, FileSource, Reader as FileReader};
 pub(crate) use owned::PoolFrames;
-#[allow(unused_imports)] // Used by the StoreFs integration.
 pub(crate) use live::LiveFile;
 use owned::OwnedPage;
 pub(crate) use tmp::TmpObject;

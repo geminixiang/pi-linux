@@ -46,6 +46,7 @@ impl StoreFs {
         for ino in ready {
             self.table.forget_orphan(ino);
             self.pins.get_mut().remove(&ino);
+            self.live.get_mut().remove(&ino);
         }
         Ok(removed)
     }
