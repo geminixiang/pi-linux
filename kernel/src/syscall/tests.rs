@@ -61,7 +61,7 @@ fn directory_syscalls_resolve_guest_symlinks_and_retry_bad_buffers() {
 }
 
 fn pipe_fixture() -> (Syscalls, Files, Vfs, Mm, u64) {
-    let sys = Syscalls { fds: Vec::new(), cwd: None, pid: 0, exe: Vec::new(), deadline: None, limits: rlimit::Limits::default(), umask: 0o022 };
+    let sys = Syscalls { fds: Vec::new(), cwd: None, pid: 0, exe: Vec::new(), deadline: None, limits: rlimit::Limits::default(), umask: 0o022, creds: Credentials::default() };
     let fs = Vfs::open_root(std::path::Path::new(".")).unwrap();
     let mut mm = Mm::new(32 * PAGE as usize).unwrap();
     let (base, _) = mm.mmap(0, 16 * PAGE, 3, 0x22).unwrap();
@@ -82,6 +82,28 @@ fn pipe_ioctls_update_descriptor_and_open_description_flags() {
     assert_eq!(call(IOCTL, [0, FIONBIO.into(), 0, 0, 0, 0]), -i64::from(EFAULT));
     assert_eq!(call(IOCTL, [0, FIONBIO.into(), a+8, 0, 0, 0]), 0);
     assert_eq!(call(FCNTL, [2, F_GETFL.into(), 0, 0, 0, 0]), O_NONBLOCK.into());
+}
+
+#[test]
+fn credentials_are_inherited_on_fork_without_changing_the_parent() {
+    let (mut parent, mut files, mut fs, mut mm, a) = pipe_fixture();
+    let call = |p: &mut Syscalls, f: &mut Files, m: &mut Mm, v: &mut Vfs, nr, args| ret(p.call(f, m, v, nr, args));
+    let mut child = parent.fork(&mut files);
+    let (f, m, v) = (&mut files, &mut mm, &mut fs);
+    m.copy_out(a, &123u32.to_le_bytes()).unwrap();
+    assert_eq!(call(&mut child, f, m, v, SETGROUPS, [1, a, 0, 0, 0, 0]), 0);
+    assert_eq!(call(&mut child, f, m, v, SETUID, [42, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(call(&mut child, f, m, v, SETUID, [0; 6]), -i64::from(EPERM));
+    assert_eq!(call(&mut child, f, m, v, GETRESUID, [a+4, a+8, a+12, 0, 0, 0]), 0);
+    let (mut vuid, mut group) = ([0u8; 4], [0u8; 4]);
+    m.copy_in(a+12, &mut vuid).unwrap();
+    assert_eq!(u32::from_le_bytes(vuid), 42);
+    let mut grandchild = child.fork(f);
+    assert_eq!(call(&mut grandchild, f, m, v, GETGROUPS, [1, a+16, 0, 0, 0, 0]), 1);
+    m.copy_in(a+16, &mut group).unwrap();
+    assert_eq!(u32::from_le_bytes(group), 123);
+    assert_eq!(call(&mut parent, f, m, v, GETUID, [0; 6]), 0);
+    assert_eq!(call(&mut parent, f, m, v, GETGROUPS, [0; 6]), 0);
 }
 
 #[test]
@@ -117,6 +139,26 @@ fn pipe_retries_share_open_descriptions_and_preserve_unread_bytes() {
     let mut returned = [0; 8];
     mm.copy_in(a+8, &mut returned).unwrap();
     assert_eq!(returned, [0, 0, 0, 0, 1, 0, 0, 0]);
+}
+
+#[test]
+fn splice_does_not_consume_input_on_eagain() {
+    let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();
+    mm.copy_out(a+8, b"abc").unwrap();
+    let mut call = |nr, args| ret(sys.call(&mut files, &mut mm, &mut fs, nr, args));
+    assert_eq!(call(PIPE2, [a, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(call(PIPE2, [a, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(call(FCNTL, [2, F_SETPIPE_SZ.into(), 1, 0, 0, 0]), PAGE as i64);
+    assert_eq!(call(SYS_WRITE, [3, a, PAGE, 0, 0, 0]), PAGE as i64);
+    assert_eq!(call(SYS_WRITE, [1, a+8, 3, 0, 0, 0]), 3);
+    assert_eq!(call(SPLICE, [0, 0, 3, 0, 3, 2]), -i64::from(EAGAIN));
+    assert_eq!(call(SPLICE, [0, a, 3, 0, 3, 0]), -i64::from(ESPIPE));
+    assert_eq!(call(SYS_READ, [2, a+PAGE, PAGE, 0, 0, 0]), PAGE as i64);
+    assert_eq!(call(SPLICE, [0, 0, 3, 0, 3, 0]), 3);
+    assert_eq!(call(SYS_READ, [2, a+16, 3, 0, 0, 0]), 3);
+    let mut bytes = [0u8; 3];
+    mm.copy_in(a+16, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"abc");
 }
 
 #[test]
@@ -186,6 +228,8 @@ fn full_pipe_short_writes_nonblock_and_sigpipe() {
     assert_eq!(ret(call(SENDFILE, [1, 0, 0, 4096, 0, 0])), -i64::from(EINVAL));
     assert_eq!(ret(call(SYS_READ, [0, a, 1, 0, 0, 0])), -i64::from(EAGAIN));
     assert_eq!(ret(call(SYS_WRITE, [1, a, 16*PAGE+1, 0, 0, 0])), 16*PAGE as i64);
+    assert_eq!(ret(call(FCNTL, [0, F_SETPIPE_SZ.into(), PAGE, 0, 0, 0])), -i64::from(EBUSY));
+    assert_eq!(ret(call(FCNTL, [1, F_GETPIPE_SZ.into(), 0, 0, 0, 0])), 16*PAGE as i64);
     assert_eq!(ret(call(SYS_READ, [0, a, 1, 0, 0, 0])), 1);
     assert_eq!(ret(call(SYS_WRITE, [1, a, 2, 0, 0, 0])), -i64::from(EAGAIN));
     assert_eq!(ret(call(SYS_WRITE, [1, a, 1, 0, 0, 0])), 1);

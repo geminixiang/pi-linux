@@ -5,6 +5,8 @@ use crate::mm::{Change, Mm, PAGE};
 use std::sync::Arc;
 
 mod files;
+mod credentials;
+pub(crate) use credentials::Credentials;
 mod event;
 mod timerfd;
 mod epoll;
@@ -14,6 +16,7 @@ pub(crate) use timerfd::Timer;
 mod io;
 mod locks;
 mod pipe;
+mod transfer;
 mod path;
 mod poll;
 #[cfg(feature = "xlat")]
@@ -44,6 +47,7 @@ pub(crate) struct Syscalls {
     pub(crate) deadline: Option<std::time::Instant>,
     pub(crate) limits: rlimit::Limits,
     umask: u32,
+    pub(crate) creds: Credentials,
 }
 
 impl Syscalls {
@@ -66,12 +70,12 @@ impl Syscalls {
         let fds = stdio.into_iter().map(|s| {
             s.map(|s| files.new_open(Fd::Host(Arc::new(s), Vec::new()), false))
         }).collect();
-        Ok(Self { fds, cwd: None, pid: 0, exe: Vec::new(), deadline: None, limits: rlimit::Limits::default(), umask: 0o022 })
+        Ok(Self { fds, cwd: None, pid: 0, exe: Vec::new(), deadline: None, limits: rlimit::Limits::default(), umask: 0o022, creds: Credentials::default() })
     }
 
     pub(crate) fn fork(&self, files: &mut Files) -> Self {
         for desc in self.fds.iter().flatten() { files.retain(*desc); }
-        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, exe: self.exe.clone(), deadline: None, limits: self.limits.clone(), umask: self.umask }
+        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, exe: self.exe.clone(), deadline: None, limits: self.limits.clone(), umask: self.umask, creds: self.creds.clone() }
     }
 
     pub(crate) fn close_on_exec(&mut self, files: &mut Files) {
@@ -105,13 +109,16 @@ impl Syscalls {
     pub(crate) fn call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, args: [u64; 6]) -> Outcome {
         let r = match nr {
             EXIT_GROUP => return Outcome::Exit(args[0] as u8),
-            GETUID | GETEUID | GETGID | GETEGID => Ok((0, Change::default())),
+            GETUID | GETEUID | GETGID | GETEGID | GETGROUPS | SETGROUPS | SETUID | SETGID | SETREUID
+            | SETREGID | SETRESUID | SETRESGID | GETRESUID | GETRESGID => return self.creds.call(mm, nr, args).into(),
+            SETXATTR..=FREMOVEXATTR => Err(ENOTSUP),
             BRK => Ok(mm.brk_limited(args[0], self.limits.soft(rlimit::DATA))),
             MUNMAP => mm.munmap(args[0], args[1]).map(|change| (0, change)),
             MPROTECT => protection(args[2]).and_then(|p| mm.mprotect(args[0], args[1], p)).map(|change| (0, change)),
             MMAP => self.mmap(files, mm, fs, args),
             MREMAP => mm.mremap_limited(args[0], args[1], args[2], args[3] as u32, args[4], self.limits.soft(rlimit::DATA)),
             MADVISE => mm.madvise(args[0], args[1], args[2] as u32).map(|ch| (0, ch)),
+            SENDFILE | SPLICE | COPY_FILE_RANGE => return self.transfer(files, mm, fs, nr, args).into(),
             PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
             SYS_READ | SYS_WRITE | READV | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
             EVENTFD2 => self.eventfd(files, args[0] as u32, args[1] as u32),
@@ -128,7 +135,7 @@ impl Syscalls {
             NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
             CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),
             FCNTL if matches!(args[1] as u32, F_GETLK | F_SETLK | F_SETLKW) => return self.record_lock(files, mm, fs, args).into(),
-            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | FSTAT | GETDENTS64 | DUP | DUP3 | SENDFILE | LSEEK => self.file_call(files, mm, fs, nr, args),
+            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | FSTAT | GETDENTS64 | DUP | DUP3 | LSEEK => self.file_call(files, mm, fs, nr, args),
             GETCWD | CHDIR | FCHDIR | MKNODAT | MKDIRAT | UNLINKAT | SYMLINKAT | LINKAT | RENAMEAT | RENAMEAT2
             | FACCESSAT | FACCESSAT2 | READLINKAT | FCHMOD | FCHMODAT | FCHOWNAT | FCHOWN | UTIMENSAT
             | SYNC | FSYNC | FDATASYNC | TRUNCATE | FTRUNCATE | UMASK | STATFS | FSTATFS => self.path_call(files, mm, fs, nr, args),
@@ -162,12 +169,6 @@ impl Syscalls {
             FCNTL => self.fcntl(files, a, b as u32, c)?,
             DUP => self.dup(files, a, 0, false)?,
             DUP3 => self.dup3(files, a, b, c as u32)?,
-            SENDFILE => {
-                self.fd(a)?;
-                self.fd(b)?;
-                // Step 2b's input is a pipe. Let cat use its read/write fallback.
-                return Err(EINVAL);
-            }
             OPENAT => {
                 let flags = c as u32;
                 let path = user_path(mm, b)?;
@@ -203,8 +204,13 @@ impl Syscalls {
             LSEEK => self.lseek(files, fs, a, b as i64, c as u32)?,
             GETDENTS64 => {
                 let Fd::File(f) = files.kind_mut(self.fd(a)?) else { return Err(ENOTDIR); };
+                let extra = if f.needs_dir_source() && f.proc_fd_owner() == Some(self.pid) {
+                    self.fds.iter().enumerate().filter_map(|(fd, slot)| slot.map(|_| crate::host::HostDirent {
+                        ino: fd as u64 + 1, kind: 10, name: fd.to_string().into_bytes(),
+                    })).collect()
+                } else { Vec::new() };
                 let limit = (c as u32 as usize).min(64 * 1024);
-                let (bytes, used) = f.stage(fs, limit)?;
+                let (bytes, used) = f.stage(fs, limit, extra)?;
                 let change = mm.copy_out(b, &bytes)?;
                 f.commit(used);
                 return Ok((bytes.len() as u64, change));
@@ -258,6 +264,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         FCNTL => "fcntl", FLOCK => "flock", IOCTL => "ioctl", OPENAT => "openat", CLOSE => "close",
         GETDENTS64 => "getdents64", SYS_WRITE => "write", WRITEV => "writev", NEWFSTATAT => "newfstatat",
         DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", READV => "readv", SENDFILE => "sendfile",
+        SPLICE => "splice", COPY_FILE_RANGE => "copy_file_range",
         STATFS => "statfs", FSTATFS => "fstatfs", MEMFD_CREATE => "memfd_create",
         EXIT => "exit", EXIT_GROUP => "exit_group", GETTID => "gettid", SET_TID_ADDRESS => "set_tid_address", FUTEX => "futex", GETUID => "getuid",
         BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",

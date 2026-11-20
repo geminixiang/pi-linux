@@ -147,7 +147,17 @@ impl Syscalls {
     pub(super) fn fcntl(&mut self, files: &mut Files, fd: u64, cmd: u32, arg: u64) -> Result<u64, i32> {
         let d = self.fd(fd)?;
         let mask = O_APPEND | O_NONBLOCK;
+        if matches!(files.kind(d), Fd::File(f) if f.flags & O_PATH != 0) &&
+            !matches!(cmd, 0 | F_DUPFD_CLOEXEC | F_GETFD | F_SETFD | F_GETFL) { return Err(EBADF); }
         match cmd {
+            F_GETPIPE_SZ | F_SETPIPE_SZ => {
+                let Fd::Pipe { id, .. } = *files.kind(d) else { return Err(EBADF); };
+                let pipe = files.pipes[id].as_mut().unwrap();
+                if cmd == F_GETPIPE_SZ { return Ok(pipe.capacity() as u64); }
+                let capacity = pipe.resize(arg as i32)?;
+                files.wake_pipe_peer = true;
+                Ok(capacity as u64)
+            }
             0 | F_DUPFD_CLOEXEC => {
                 let min = arg as u32 as usize;
                 if min >= self.fd_limit() { return Err(EINVAL); }
@@ -192,6 +202,7 @@ impl Syscalls {
 
     pub(super) fn lseek(&self, files: &mut Files, fs: &Vfs, fd: u64, off: i64, whence: u32) -> Result<u64, i32> {
         let Fd::File(f) = files.kind_mut(self.fd(fd)?) else { return Err(ESPIPE); };
+        if f.flags & O_PATH != 0 { return Err(EBADF); }
         if f.dir.is_some() {
             if off == 0 && whence == 0 { f.rewind_dir(); return Ok(0); }
             return Err(EINVAL);

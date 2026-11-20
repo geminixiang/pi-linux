@@ -93,6 +93,8 @@ impl Mm {
 
     pub(crate) fn root(&self) -> *mut u64 { self.pt.root() }
     pub(crate) fn pool_bounds(&self) -> (*mut u8, usize) { self.pt.bounds() }
+    #[cfg(feature = "xlat")]
+    pub(crate) fn pool_free(&self) -> usize { self.pt.free_bytes() }
 
     pub(crate) fn set_brk_start(&mut self, start: u64) -> Result<(), i32> {
         if !(FLOOR..MMAP_TOP).contains(&start) || start != page_down(start) {

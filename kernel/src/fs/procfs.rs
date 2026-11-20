@@ -13,6 +13,11 @@ pub(crate) struct ProcInfo {
     pub cmdline: Arc<[u8]>,
     pub zombie: bool,
     pub threads: usize,
+    pub uid: [u32; 3],
+    pub gid: [u32; 3],
+    pub groups: Arc<[u32]>,
+    pub sig_ignore: u64,
+    pub sig_catch: u64,
 }
 
 const DEV: u64 = 4;
@@ -27,6 +32,10 @@ const RELEASE: u64 = 8;
 const TYPE: u64 = 9;
 const PROCESS: u64 = 1 << 32;
 pub(super) fn is_self(st: Stat) -> bool { st.dev == DEV && st.ino == SELF }
+pub(super) fn fd_owner((dev, ino): (u64, u64)) -> Option<u32> {
+    if dev != DEV { return None; }
+    split(ino).and_then(|(pid, part)| (part == 3).then_some(pid))
+}
 const BASE: &[(u64, &[u8], u32)] = &[
     (ROOT, b"", S_IFDIR), (SELF, b"self", S_IFLNK), (CPU, b"cpuinfo", S_IFREG),
     (MEM, b"meminfo", S_IFREG), (SYS, b"sys", S_IFDIR), (KERNEL, b"kernel", S_IFDIR),
@@ -34,7 +43,7 @@ const BASE: &[(u64, &[u8], u32)] = &[
 ];
 const PID_NAMES: &[(&[u8], u32)] = &[
     (b"", S_IFDIR), (b"stat", S_IFREG), (b"maps", S_IFREG), (b"fd", S_IFDIR),
-    (b"comm", S_IFREG), (b"cmdline", S_IFREG), (b"exe", S_IFLNK),
+    (b"comm", S_IFREG), (b"cmdline", S_IFREG), (b"exe", S_IFLNK), (b"status", S_IFREG),
 ];
 
 fn ino(n: &Node) -> Result<u64, i32> { if let Node::Inode(i) = n { Ok(*i) } else { Err(EINVAL) } }
@@ -42,6 +51,20 @@ fn split(n: u64) -> Option<(u32, usize)> { (n >= PROCESS).then(|| (((n - PROCESS
 fn pid_ino(pid: u32) -> u64 { PROCESS + (u64::from(pid) << 3) }
 fn parent(n: u64) -> u64 {
     match n { KERNEL => SYS, PID_MAX | RELEASE | TYPE => KERNEL, _ => split(n).filter(|&(_, part)| part != 0).map_or(ROOT, |_| n & !7) }
+}
+
+impl ProcInfo {
+    fn status(&self, pid: u32) -> Vec<u8> {
+        let [u, e, s] = self.uid;
+        let [g, eg, sg] = self.gid;
+        let state = if self.zombie { "Z (zombie)" } else { "R (running)" };
+        let mut out = b"Name:\t".to_vec();
+        for &b in &self.comm { match b { b'\n' => out.extend(b"\\n"), b'\\' => out.extend(b"\\\\"), b => out.push(b) } }
+        out.extend(format!("\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{}\nUid:\t{u}\t{e}\t{s}\t{e}\nGid:\t{g}\t{eg}\t{sg}\t{eg}\nGroups:\t", self.ppid).bytes());
+        for n in self.groups.iter() { out.extend(format!("{n} ").bytes()); }
+        out.extend(format!("\nThreads:\t{}\nSigIgn:\t{:016x}\nSigCgt:\t{:016x}\n", self.threads, self.sig_ignore, self.sig_catch).bytes());
+        out
+    }
 }
 
 impl ProcFs {
@@ -75,6 +98,7 @@ impl ProcFs {
                     2 => vec![], // maps is a placeholder until the VMA view is exposed
                     4 => [p.comm.as_slice(), b"\n"].concat(),
                     5 => if p.zombie { vec![] } else { p.cmdline.to_vec() },
+                    7 => p.status(pid),
                     _ => return Err(ENOENT),
                 }
             }

@@ -146,12 +146,12 @@ impl<'a> Elf<'a> {
 pub(crate) fn load(
     fs: &Vfs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
 ) -> Result<Image, i32> {
-    load_in(Mm::new(1 << 30)?, fs, None, path, argv, env, interpreter, None)
+    load_in(Mm::new(1 << 30)?, fs, None, path, argv, env, interpreter, None, [0; 4])
 }
 
 pub(crate) fn load_in(
     mut mm: Mm, fs: &Vfs, cwd: Option<&DirPath>, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
-    mut opened: Option<Arc<FileSource>>,
+    mut opened: Option<Arc<FileSource>>, ids: [u32; 4],
 ) -> Result<Image, i32> {
     let mut resolved = path.to_vec();
     let mut args: Vec<Vec<u8>> = argv.iter().map(|arg| arg.to_vec()).collect();
@@ -194,7 +194,7 @@ pub(crate) fn load_in(
         Some(interp.map(&mut mm, INTERP_BASE, Some(&source))?)
     } else { None };
     let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-    let sp = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, &args, env)?;
+    let sp = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, &args, env, ids)?;
     let pc = interpreter.as_ref().unwrap_or(&main).entry;
     Ok(Image { mm, pc, sp, main, interpreter, interpreter_path: elf.interp.map(<[u8]>::to_vec),
         #[cfg(feature = "xlat")]

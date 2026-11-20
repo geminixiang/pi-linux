@@ -10,7 +10,7 @@ pub(super) fn receiver(fd: &Fd) -> Option<Receiver<'_>> {
     match fd { Fd::Inet(s) => Some(Receiver::Inet(s)), Fd::Local(s) => Some(Receiver::Local(s)), _ => None }
 }
 const FLAGS: u32 = O_NONBLOCK | O_CLOEXEC;
-const NONBLOCK: u32 = 0x40; // MSG_DONTWAIT
+pub(super) const NONBLOCK: u32 = 0x40; // MSG_DONTWAIT
 const NOSIGNAL: u32 = 0x4000;
 const TRUNC: u32 = 0x20;
 const PEEK: u32 = 2;
@@ -53,6 +53,10 @@ impl Inet {
             }
             r => Ok(r?),
         }
+    }
+
+    pub(super) fn send_bytes(&self, data: &[u8], flags: u32) -> Result<usize, IoError> {
+        self.io(self.host.send(data, None, flags), true, flags)
     }
 
     pub(super) fn ready(&self, events: u16) -> Result<u16, i32> { self.host.ready(events) }

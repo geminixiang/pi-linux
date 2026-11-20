@@ -33,7 +33,7 @@ fn pie_segment_maps_headers_and_zero_fills_bss() {
     mm.copy_in(MAIN_BASE + PAGE, &mut out).unwrap();
     assert_eq!(out, [0, 0]);
     assert!(mm.copy_out(image.entry, &out).is_err());
-    let sp = stack::build(&mut mm, &image, INTERP_BASE, b"/bin/a", &[b"a"], &[b"K=V"]).unwrap();
+    let sp = stack::build(&mut mm, &image, INTERP_BASE, b"/bin/a", &[b"a"], &[b"K=V"], [0; 4]).unwrap();
     assert_eq!(sp % 16, 0);
     let mut word = [0; 8];
     mm.copy_in(sp, &mut word).unwrap();

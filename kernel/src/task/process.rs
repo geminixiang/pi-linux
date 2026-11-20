@@ -23,7 +23,7 @@ pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
         MMAP => args[3] & u64::from(MAP_FIXED) != 0 || args[2] & 4 != 0,
         BRK | MUNMAP | MPROTECT | MADVISE | MREMAP | EXECVE | WAIT4 | RT_SIGACTION | RT_SIGPROCMASK
         | SIGALTSTACK | PIPE2 | SYS_READ | READV | PREAD64 | PPOLL | PSELECT6 | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT
-        | STATFS | FSTATFS | CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | UNAME | GETRANDOM | ACCEPT | ACCEPT4 | SOCKETPAIR | GETSOCKNAME | GETPEERNAME | RECVFROM | GETSOCKOPT | RECVMSG => true,
+        | SENDFILE | SPLICE | COPY_FILE_RANGE | STATFS | FSTATFS | CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | UNAME | SYSINFO | GETGROUPS | GETRESUID | GETRESGID | GETRANDOM | ACCEPT | ACCEPT4 | SOCKETPAIR | GETSOCKNAME | GETPEERNAME | RECVFROM | GETSOCKOPT | RECVMSG => true,
         FCNTL => args[1] as u32 == F_GETLK,
         PRCTL => args[0] == control::PR_GET_NAME,
         PRLIMIT64 => args[3] != 0,
@@ -52,9 +52,11 @@ impl Instance {
                 result(target.syscalls.limits.update(&mut k.spaces[task.image.mm].mm, resource, new, old))
             }
             PRCTL => result(Self::prctl(k, pid, task.image.mm, a)),
-            SCHED_GETAFFINITY => match self.affinity(k, task.image.mm, a) {
+            SCHED_GETAFFINITY | SCHED_SETAFFINITY => match self.affinity(k, pid, task.image.mm, nr, a) {
                 Ok((n, change)) => Call::Io(Outcome::Return(n, change)), Err(e) => ret(neg(e)),
             },
+            SYSINFO => result(Self::sysinfo(k, task.image.mm, a[0])),
+            GETPRIORITY | SETPRIORITY => ret(Self::priority(k, pid, nr, a).unwrap_or_else(neg)),
             MEMBARRIER => ret(Self::membarrier(k, task.image.mm, a)),
             GETITIMER | SETITIMER => {
                 let r = k.procs.get_mut(&tgid).unwrap().timers.call(&mut k.spaces[task.image.mm].mm, nr, a);
@@ -88,7 +90,7 @@ impl Instance {
             RT_SIGACTION => {
                 let r = k.procs.get_mut(&tgid).unwrap().actions.action(&mut k.spaces[task.image.mm].mm, a);
                 if r.is_ok() {
-                    if a[1] != 0 { k.discard_ignored(tgid, a[0] as u8); }
+                    if a[1] != 0 { k.discard_ignored(tgid, a[0] as u8); k.update_proc(tgid); }
                     if k.procs[&tgid].actions.auto_reap() {
                         k.procs.retain(|_, child| child.ppid != tgid || child.zombie.is_none());
                         k.reap_proc_view();
@@ -125,7 +127,8 @@ impl Instance {
                 task.deadline = io.deadline.take();
                 if matches!(r, Outcome::Return(v, _) if v >= 0) {
                     if nr == TIMERFD_SETTIME { self.timer_wake.notify_one(); }
-                    if matches!(nr, SYS_READ | SYS_WRITE | READV | WRITEV | SENDTO | RECVFROM | RECVMSG | SHUTDOWN | CLOSE | DUP3 | EPOLL_CTL | TIMERFD_SETTIME | FCNTL) && k.files.has_pollers() {
+                    if matches!(nr, SETUID | SETGID | SETREUID | SETREGID | SETRESUID | SETRESGID | SETGROUPS) { k.update_proc(tgid); }
+                    if matches!(nr, SYS_READ | SYS_WRITE | READV | WRITEV | SENDFILE | SPLICE | COPY_FILE_RANGE | SENDTO | RECVFROM | RECVMSG | SHUTDOWN | CLOSE | DUP3 | EPOLL_CTL | TIMERFD_SETTIME | FCNTL) && k.files.has_pollers() {
                         let _ = k.files.refresh_epoll();
                         self.wake.notify_all();
                     }
@@ -176,7 +179,10 @@ impl Instance {
         p.actions = parent.actions.clone();
         p.vfork_parent = vfork.then_some(pid);
         k.procs.insert(child, p);
-        k.threads.insert(child, Thread::new(child, child, child_task, k.threads[&pid].signals.fork(false), k.threads[&pid].comm));
+        let parent = &k.threads[&pid];
+        let mut thread = Thread::new(child, child, child_task, parent.signals.fork(false), parent.comm);
+        thread.sched = parent.sched;
+        k.threads.insert(child, thread);
         k.update_proc(child);
         k.next_pid = next;
         Ok((child, vfork))
@@ -197,7 +203,9 @@ impl Instance {
         let source = io.exec_source(&k.files, &k.fs, &path)?;
         let path = if io.proc_exe(&path) { &io.exe } else { &path };
         let mm = mm.empty_peer()?;
-        let mut image = loader::load_in(mm, &k.fs, io.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source)?;
+        let [uid, euid, _] = io.creds.uid;
+        let [gid, egid, _] = io.creds.gid;
+        let mut image = loader::load_in(mm, &k.fs, io.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source, [uid, euid, gid, egid])?;
         signal::map_trampoline(&mut image.mm)?;
         let saved = k.caches.take(&image);
         let space = &k.spaces[prior];

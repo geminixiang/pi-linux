@@ -104,6 +104,15 @@ impl Actions {
         handler == SIG_IGN || handler == 0 && matches!(signo, SIGCHLD | SIGCONT | SIGURG | SIGWINCH)
     }
 
+    #[cfg(feature = "xlat")]
+    pub(crate) fn disposition_masks(&self) -> (u64, u64) {
+        self.0.iter().enumerate().fold((0, 0), |(ignore, caught), (n, a)| match a.handler {
+            0 => (ignore, caught),
+            SIG_IGN => (ignore | 1 << n, caught),
+            _ => (ignore, caught | 1 << n),
+        })
+    }
+
     pub(crate) fn auto_reap(&self) -> bool {
         let action = self.get(SIGCHLD);
         action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT != 0

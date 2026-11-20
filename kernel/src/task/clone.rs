@@ -55,8 +55,10 @@ impl Instance {
             }
         }
         space.attach(child, pid, &task.state, regs);
-        let signals = k.threads[&tid].signals.fork(true);
-        k.threads.insert(child, Thread::new(pid, child, task, signals, k.threads[&tid].comm));
+        let parent = &k.threads[&tid];
+        let mut thread = Thread::new(pid, child, task, parent.signals.fork(true), parent.comm);
+        thread.sched = parent.sched;
+        k.threads.insert(child, thread);
         k.procs.get_mut(&pid).unwrap().tids.insert(child);
         k.update_proc(pid);
         k.next_pid = next;

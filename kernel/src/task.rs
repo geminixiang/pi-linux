@@ -95,6 +95,7 @@ struct Thread {
     visible_tid: u32,
     dying: bool,
     comm: [u8; 16],
+    sched: control::Schedule,
     signals: Signals,
     starting: Option<Task>,
     running: Option<Lease>,
@@ -103,7 +104,8 @@ struct Thread {
 
 impl Thread {
     fn new(pid: u32, tid: u32, task: Task, signals: Signals, comm: [u8; 16]) -> Self {
-        Self { pid, visible_tid: tid, dying: false, signals, comm, starting: Some(task), running: None, host_wait: None }
+        Self { pid, visible_tid: tid, dying: false, signals, comm, sched: control::Schedule::default(),
+            starting: Some(task), running: None, host_wait: None }
     }
 
     fn kick(&self) {
@@ -115,6 +117,7 @@ impl Thread {
 struct Kernel {
     fs: Vfs,
     store_sync: Instant,
+    started: Instant,
     pool: crate::mm::Mm,
     failure: Option<String>,
     files: Files,

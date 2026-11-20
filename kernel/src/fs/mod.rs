@@ -143,6 +143,7 @@ impl Vfs {
         let (st, source) = match data {
             OpenData::Host(file, _) => (file.stat()?, FileReader::Host(file)),
             OpenData::Virtual => (st, fs.map_file(&local)?),
+            _ => return Err(abi::EACCES),
         };
         let source = FileSource::new(source, st);
         Ok((source.read_all()?, source))

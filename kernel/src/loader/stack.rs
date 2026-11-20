@@ -6,7 +6,7 @@ const ARG_LIMIT: usize = 2 * 1024 * 1024;
 const STRING_LIMIT: usize = 32 * 4096;
 
 pub(super) fn build(
-    mm: &mut Mm, image: &Mapped, interp_base: u64, path: &[u8], argv: &[&[u8]], env: &[&[u8]],
+    mm: &mut Mm, image: &Mapped, interp_base: u64, path: &[u8], argv: &[&[u8]], env: &[&[u8]], ids: [u32; 4],
 ) -> Result<u64, i32> {
     let mut total = argv.len().checked_add(env.len()).and_then(|n| n.checked_mul(8)).ok_or(E2BIG)?;
     for s in argv.iter().chain(env).copied().chain([path]) {
@@ -39,10 +39,11 @@ pub(super) fn build(
     words.push(0);
     // The translator owns the intersection of host and validated features.
     let caps = unsafe { crate::xl::xl_guest_hwcap() };
+    let [uid, euid, gid, egid] = ids.map(u64::from);
     for (tag, val) in [
         (3, image.phdr.unwrap_or(0)), (4, 56), (5, u64::from(image.phnum)),
-        (6, 4096), (7, interp_base), (9, image.entry), (11, 0), (12, 0), (13, 0),
-        (14, 0), (15, platform), (16, caps), (17, 100), (23, 0), (25, random),
+        (6, 4096), (7, interp_base), (9, image.entry), (11, uid), (12, euid), (13, gid),
+        (14, egid), (15, platform), (16, caps), (17, 100), (23, 0), (25, random),
         (26, 0), (31, execfn), (0, 0),
     ] {
         words.extend([tag, val]);

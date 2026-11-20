@@ -80,7 +80,9 @@ impl Syscalls {
             }
             FCHMOD | FCHOWN => {
                 let attrs = if nr == FCHMOD { SetAttr { mode: Some(b as u32), ..SetAttr::default() } } else { owners(b, c) };
-                self.file(files, a)?.setattr(fs, attrs)?;
+                let file = self.file(files, a)?;
+                if file.flags & O_PATH != 0 { return Err(EBADF); }
+                file.setattr(fs, attrs)?;
                 0
             }
             FCHMODAT | FCHOWNAT | UTIMENSAT => {
@@ -117,7 +119,7 @@ impl Syscalls {
                 return mm.copy_out(b, &bytes).map(|c| (0, c));
             }
             SYNC | FSYNC | FDATASYNC => {
-                if nr != SYNC { self.file(files, a)?; }
+                if nr != SYNC && self.file(files, a)?.flags & O_PATH != 0 { return Err(EBADF); }
                 fs.sync()?;
                 0
             }

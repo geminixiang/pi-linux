@@ -89,7 +89,18 @@ impl Local {
     pub(crate) fn send(&self, mm: &mut Mm, iov: &[(u64, u64)], flags: u32, has_address: bool) -> IoResult {
         if has_address { return Err(EISCONN.into()); }
         if flags & !(NONBLOCK | NOSIGNAL | 4) != 0 { return Err(ENOTSUP.into()); }
-        let total = iov_len(iov);
+        self.send_data(iov_len(iov), flags, |n| io::write_buffers(mm, iov, n))
+    }
+
+    pub(in crate::syscall) fn send_bytes(&self, bytes: Vec<u8>, flags: u32) -> IoResult {
+        self.send_data(bytes.len() as u64, flags, |n| {
+            let mut bytes = bytes;
+            bytes.truncate(n);
+            Ok(vec![bytes])
+        })
+    }
+
+    fn send_data(&self, total: u64, flags: u32, read: impl FnOnce(usize) -> Result<Vec<Vec<u8>>, i32>) -> IoResult {
         let charge = usize::from(self.datagram);
         if self.datagram && total > (CAP - charge) as u64 { return Err(EMSGSIZE.into()); }
         let mut pair = self.pair.lock().unwrap();
@@ -103,7 +114,7 @@ impl Local {
             return Err(IoError::would_block(self.nonblock || flags & NONBLOCK != 0));
         }
         let n = (total.min((peer.free() - charge) as u64)) as usize;
-        let data = io::write_buffers(mm, iov, n)?;
+        let data = read(n)?;
         peer.bytes.try_reserve(n).map_err(|_| ENOMEM)?;
         if self.datagram {
             peer.packets.try_reserve(1).map_err(|_| ENOMEM)?;

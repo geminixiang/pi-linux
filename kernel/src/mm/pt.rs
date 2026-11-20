@@ -154,6 +154,9 @@ impl PageTable {
 
     pub(super) fn root(&self) -> *mut u64 { self.root as *mut u64 }
 
+    #[cfg(feature = "xlat")]
+    pub(super) fn free_bytes(&self) -> usize { self.pool.lock().unwrap().available() * PAGE as usize }
+
     pub(super) fn bounds(&self) -> (*mut u8, usize) {
         let pool = self.pool.lock().unwrap();
         (pool.mapping.base.as_ptr(), pool.mapping.len)

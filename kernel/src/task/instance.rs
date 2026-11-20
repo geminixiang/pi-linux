@@ -37,7 +37,7 @@ impl Instance {
         let profiler = profile::Profiler::start(config.max_tasks as usize);
         let memory = profile::memory::MemoryTrace::start().map_err(crate::host::map_error)?;
         let inst = Arc::new(Self {
-            k: Mutex::new(Kernel { fs, store_sync: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
+            k: Mutex::new(Kernel { fs, store_sync: Instant::now(), started: Instant::now(), pool, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
                 next_pid: REAPER_PID + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
                 futexes: futex::Futexes::default() }),
             wake: Condvar::new(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, memory, log_fd: Mutex::new(log_fd),
@@ -58,7 +58,7 @@ impl Instance {
         k.fs.set_pid(id);
         let cwd = cwd.map(|p| k.fs.open(None, p, abi::O_DIRECTORY, 0)).transpose()?.and_then(|f| f.dir);
         k.fs.set_pid(0);
-        let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, cwd.as_ref(), path, argv, env, self.interpreter.as_deref(), None)?;
+        let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, cwd.as_ref(), path, argv, env, self.interpreter.as_deref(), None, [0; 4])?;
         signal::map_trampoline(&mut image.mm)?;
         let cached = k.caches.take(&image);
         let reuse = cached.is_some();

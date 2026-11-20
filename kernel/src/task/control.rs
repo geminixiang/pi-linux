@@ -1,5 +1,5 @@
 use super::*;
-use crate::abi::{EINVAL, ENOSYS, EPERM, ESRCH};
+use crate::abi::{EACCES, EINVAL, ENOSYS, EPERM, ESRCH, GETPRIORITY, SCHED_GETAFFINITY};
 use std::sync::atomic::{Ordering, fence};
 
 const PRIVATE_EXPEDITED: u64 = 1 << 3;
@@ -8,6 +8,9 @@ pub(super) const PR_SET_NAME: u64 = 15;
 pub(super) const PR_GET_NAME: u64 = 16;
 
 pub(super) fn is_barrier(args: [u64; 6]) -> bool { args[0] == PRIVATE_EXPEDITED && args[1] == 0 }
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Schedule { mask: Option<u64>, nice: i32 }
 
 impl Instance {
     pub(super) fn membarrier(k: &mut Kernel, id: space::SpaceId, [cmd, flags, ..]: [u64; 6]) -> i64 {
@@ -26,12 +29,66 @@ impl Instance {
         }
     }
 
-    pub(super) fn affinity(&self, k: &mut Kernel, id: space::SpaceId, [tid, size, addr, ..]: [u64; 6]) -> Result<(i64, Change), i32> {
-        let tid = tid as u32;
-        if tid != 0 && k.lookup_tid(tid).is_none() { return Err(ESRCH); }
-        if size < 8 || size % 8 != 0 { return Err(EINVAL); }
-        let mask = u64::MAX >> (64 - self.config.cpus);
-        Ok((8, k.spaces[id].mm.copy_out(addr, &mask.to_le_bytes())?))
+    pub(super) fn affinity(&self, k: &mut Kernel, caller: u32, id: space::SpaceId, nr: u64,
+        [tid, size, addr, ..]: [u64; 6]) -> Result<(i64, Change), i32> {
+        let target = if tid as u32 == 0 { caller } else { k.lookup_tid(tid as u32).ok_or(ESRCH)? };
+        let available = u64::MAX >> (64 - self.config.cpus);
+        if nr != SCHED_GETAFFINITY {
+            let creds = &k.procs[&k.threads[&caller].pid].syscalls.creds;
+            let owner = &k.procs[&k.threads[&target].pid].syscalls.creds;
+            if creds.uid[1] != 0 && !owner.uid[..2].contains(&creds.uid[1]) { return Err(EPERM); }
+        }
+        let sched = &mut k.threads.get_mut(&target).unwrap().sched;
+        let mm = &mut k.spaces[id].mm;
+        if nr == SCHED_GETAFFINITY {
+            if size < 8 || size % 8 != 0 { return Err(EINVAL); }
+            return Ok((8, mm.copy_out(addr, &sched.mask.unwrap_or(available).to_le_bytes())?));
+        }
+        if size == 0 { return Err(EINVAL); }
+        let mut wire = [0; 8];
+        mm.copy_in(addr, &mut wire[..size.min(8) as usize])?;
+        let mask = u64::from_le_bytes(wire) & available;
+        if mask == 0 { return Err(EINVAL); }
+        sched.mask = Some(mask);
+        Ok((0, Change::default()))
+    }
+
+    pub(super) fn priority(k: &mut Kernel, caller: u32, nr: u64, [which, who, nice, ..]: [u64; 6]) -> Result<i64, i32> {
+        let who = who as u32;
+        let proc = &k.procs[&k.threads[&caller].pid];
+        let uid = proc.syscalls.creds.uid[1];
+        let targets: Vec<_> = match which as u32 {
+            0 => vec![if who == 0 { caller } else { k.lookup_tid(who).ok_or(ESRCH)? }],
+            1 | 2 => k.threads.iter().filter_map(|(&tid, t)| {
+                let p = &k.procs[&t.pid];
+                let selected = if which as u32 == 1 { p.group == if who == 0 { proc.group } else { who } }
+                    else { p.syscalls.creds.uid[0] == if who == 0 { uid } else { who } };
+                (!t.dying && selected).then_some(tid)
+            }).collect(),
+            _ => return Err(EINVAL),
+        };
+        let min = targets.iter().map(|tid| k.threads[tid].sched.nice).min().ok_or(ESRCH)?;
+        if nr == GETPRIORITY { return Ok(i64::from(20 - min)); }
+        let nice = (nice as i32).clamp(-20, 19);
+        for tid in &targets {
+            let t = &k.threads[tid];
+            let owner = k.procs[&t.pid].syscalls.creds.uid;
+            if uid != 0 && !owner[..2].contains(&uid) { return Err(EPERM); }
+            if uid != 0 && nice < t.sched.nice { return Err(EACCES); }
+        }
+        for tid in targets { k.threads.get_mut(&tid).unwrap().sched.nice = nice; }
+        Ok(0)
+    }
+
+    pub(super) fn sysinfo(k: &mut Kernel, mm: space::SpaceId, ptr: u64) -> Result<Change, i32> {
+        let mut wire = [0; 112]; // Linux arm64 struct sysinfo
+        let uptime = k.started.elapsed().as_secs();
+        wire[..8].copy_from_slice(&uptime.to_le_bytes());
+        wire[32..40].copy_from_slice(&(k.pool.pool_bounds().1 as u64).to_le_bytes());
+        wire[40..48].copy_from_slice(&(k.pool.pool_free() as u64).to_le_bytes());
+        wire[80..82].copy_from_slice(&(k.threads.len().min(u16::MAX as usize) as u16).to_le_bytes());
+        wire[104..108].copy_from_slice(&1u32.to_le_bytes()); // memory values in bytes
+        k.spaces[mm].mm.copy_out(ptr, &wire)
     }
 
     pub(super) fn prctl(k: &mut Kernel, tid: u32, id: space::SpaceId, [op, addr, ..]: [u64; 6]) -> Result<Change, i32> {

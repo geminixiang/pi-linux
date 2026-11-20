@@ -11,8 +11,11 @@ impl Kernel {
         let Some(table) = self.fs.proc_table() else { return; };
         let Some(p) = self.procs.get(&pid) else { table.remove(&pid); return; };
         let threads = p.tids.iter().filter(|tid| !self.threads[tid].dying).count().max(1);
+        let creds = &p.syscalls.creds;
+        let (sig_ignore, sig_catch) = p.actions.disposition_masks();
         table.insert(pid, ProcInfo {
             ppid: p.ppid, pgid: p.group, sid: p.session, threads,
+            uid: creds.uid, gid: creds.gid, groups: creds.groups.clone(), sig_ignore, sig_catch,
             comm: p.comm.clone(), exe: p.exe.clone(), cmdline: p.cmdline.clone(), zombie: p.zombie.is_some(),
         });
     }
