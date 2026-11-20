@@ -30,6 +30,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
+check: build/step8-shared-map
 check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
@@ -53,6 +54,10 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 		awk '$$1 == "stop_count:syscall:63:read" && $$2 == 2 {ok=1} END {exit !ok}' "$$profile"
 	./build/embed-check
 	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; ./build/store-embed --selftest "$$store" build/embed-read build/step4-memfd
+	./build/pilinux-mac run --root . /build/step8-shared-map /build/step8-shared-map host
+	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; \
+		./build/store-embed --copy "$$store" /share-test build/step8-shared-map && \
+		PL_CHECK_POOL=1 ./build/pilinux-mac run --store "$$store" /share-test /shared-data pi
 
 build/store-embed: tests/store-embed.c include/pilinux.h build/libpilinux.dylib
 	$(MAC_CC) -std=c11 $(WARN) -Iinclude tests/store-embed.c build/libpilinux.dylib -Wl,-rpath,@executable_path -o $@
@@ -87,6 +92,9 @@ build/step5-thread-code: tests/step5-thread-code.S | build
 
 build/step8-copyout: tests/step8-copyout.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
+
+build/step8-shared-map: tests/step8-shared-map.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
 build/step5-thread-exec: tests/step5-thread-exec.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@

@@ -6,7 +6,6 @@ fn pin(n: &Node) -> Result<&Arc<u64>, i32> { if let Node::Store(i) = n { Ok(i) }
 fn ino(n: &Node) -> Result<u64, i32> { Ok(**pin(n)?) }
 
 impl StoreFs {
-    #[allow(dead_code)] // No syscall entry point until the mmap gate is lifted.
     pub(super) fn live_file(&self, n: &Node, pool: PoolFrames) -> Result<Arc<LiveFile>, i32> {
         let inode = pin(n)?;
         let mut live = self.live.borrow_mut();
@@ -56,6 +55,7 @@ impl Fs for StoreFs {
         let file = self.object(**inode, false).map_err(crate::host::map_error)?;
         Ok(crate::mm::FileReader::Store { file, _inode: inode.clone() })
     }
+    fn map_live(&self, n: &Node, pool: PoolFrames) -> Result<Arc<LiveFile>, i32> { self.live_file(n, pool) }
     fn read_at(&self, n: &Node, buf: &mut [u8], off: u64) -> Result<usize, i32> { self.read_at(ino(n)?, buf, off) }
     fn write_at(&mut self, n: &Node, buf: &[u8], off: u64) -> Result<usize, i32> { self.write_at(ino(n)?, buf, off) }
     fn truncate(&mut self, n: &Node, size: u64) -> Result<(), i32> { self.truncate(ino(n)?, size) }

@@ -1,7 +1,7 @@
 //! Guest path walk and open descriptions shared by all filesystem backends.
 use crate::abi::{self, Stat};
 use crate::host::{HostDirent, HostFile};
-use crate::mm::{FileReader, FileSource};
+use crate::mm::{FileReader, FileSource, LiveFile, PoolFrames};
 use std::{collections::{BTreeMap, VecDeque}, path::Path, sync::Arc};
 
 mod dev;
@@ -16,7 +16,7 @@ pub(crate) mod store;
 mod tmpfs;
 use hostfs::{HostFs, HostNode};
 use mount::{CoverKey, Mount};
-pub(crate) use open::OpenNode;
+pub(crate) use open::{OpenNode, SharedFile};
 use open::OpenData;
 pub(crate) use procfs::ProcInfo;
 use store::{SetAttr, StoreFs};
@@ -49,6 +49,7 @@ trait Fs: Send {
     fn setattr(&mut self, _: &Node, _: SetAttr) -> Result<(), i32> { Err(abi::EROFS) }
     fn list(&self, _: &Node) -> Result<Vec<HostDirent>, i32> { Err(abi::ENOTDIR) }
     fn map_file(&self, _: &Node) -> Result<FileReader, i32> { Err(abi::ENOTSUP) }
+    fn map_live(&self, _: &Node, _: PoolFrames) -> Result<Arc<LiveFile>, i32> { Err(abi::ENOTSUP) }
     fn read_at(&self, _: &Node, _: &mut [u8], _: u64) -> Result<usize, i32> { Err(abi::EBADF) }
     fn write_at(&mut self, _: &Node, _: &[u8], _: u64) -> Result<usize, i32> { Err(abi::EROFS) }
     fn truncate(&mut self, _: &Node, _: u64) -> Result<(), i32> { Err(abi::EROFS) }

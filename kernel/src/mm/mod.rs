@@ -182,11 +182,18 @@ impl Mm {
     }
 
     pub(crate) fn mmap_file(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Arc<FileSource>, offset: u64) -> Result<(u64, Change), i32> {
-        if offset % PAGE != 0 { return Err(errno::EINVAL); }
-        self.map_range(addr, len, fixed, Vma { end: 0, prot, file: Some(Backing { file, offset }), shared: None, live: None })
+        self.map_snapshot(addr, len, prot, fixed, Backing { file, offset, shared: false })
     }
 
-    #[cfg(test)] // No guest entry point until the filesystem publishes writes.
+    pub(crate) fn mmap_shared_snapshot(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Arc<FileSource>, offset: u64) -> Result<(u64, Change), i32> {
+        self.map_snapshot(addr, len, prot, fixed, Backing { file, offset, shared: true })
+    }
+
+    fn map_snapshot(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Backing) -> Result<(u64, Change), i32> {
+        if file.offset % PAGE != 0 || file.shared && prot & (WRITE | EXEC) != 0 { return Err(errno::EINVAL); }
+        self.map_range(addr, len, fixed, Vma { end: 0, prot, file: Some(file), shared: None, live: None })
+    }
+
     pub(crate) fn mmap_live(&mut self, addr: u64, len: u64, prot: u8, fixed: bool, file: Arc<LiveFile>, offset: u64) -> Result<(u64, Change), i32> {
         if offset % PAGE != 0 || prot & (WRITE | EXEC) != 0 { return Err(errno::EINVAL); }
         let live = live::LiveBacking { file, offset };
@@ -244,8 +251,8 @@ impl Mm {
         let end = range(addr, page_up(len).ok_or(errno::ENOMEM)?)?;
         if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
         let spans = self.vmas.slice(addr, end);
-        if prot & EXEC != 0 && spans.iter().any(|(_, vma)| vma.shared.is_some() || vma.live.is_some()) { return Err(errno::EINVAL); }
-        if prot & WRITE != 0 && spans.iter().any(|(_, vma)| vma.live.is_some()) { return Err(crate::abi::EACCES); }
+        if prot & EXEC != 0 && spans.iter().any(|(_, vma)| vma.shared.is_some() || vma.shared_file()) { return Err(errno::EINVAL); }
+        if prot & WRITE != 0 && spans.iter().any(|(_, vma)| vma.shared_file()) { return Err(crate::abi::EACCES); }
         self.vmas.remove(addr, end);
         let mut change = Change::default();
         let mut weakens = false;

@@ -1,5 +1,5 @@
 use crate::abi::*;
-use crate::fs::{DirPath, OpenNode, Vfs};
+use crate::fs::{DirPath, OpenNode, SharedFile, Vfs};
 use crate::host::{HostWait, Stdio};
 use crate::mm::{Change, Mm, PAGE};
 use std::sync::Arc;
@@ -238,9 +238,14 @@ impl Syscalls {
             mm.check_data_mapping(self.limits.soft(rlimit::DATA), fixed.then_some(addr), len)?;
         }
         if flags & MAP_ANONYMOUS != 0 { return mm.mmap(addr, len, prot, u64::from(known)); }
-        if flags & (MAP_PRIVATE | MAP_SHARED) != MAP_PRIVATE { return Err(EINVAL); }
-        let Fd::File(file) = files.kind(self.fd(fd)?) else { return Err(EACCES); };
-        mm.mmap_file(addr, len, prot, fixed, file.map_file(fs)?, off)
+        let sharing = flags & (MAP_PRIVATE | MAP_SHARED);
+        if !matches!(sharing, MAP_PRIVATE | MAP_SHARED) { return Err(EINVAL); }
+        let Fd::File(file) = files.kind(self.fd(fd)?) else { return Err(if sharing == MAP_SHARED { ENOTSUP } else { EACCES }); };
+        if sharing == MAP_PRIVATE { return mm.mmap_file(addr, len, prot, fixed, file.map_file(fs)?, off); }
+        match file.map_shared_file(fs, mm.pool_frames(), prot)? {
+            SharedFile::Live(file) => mm.mmap_live(addr, len, prot, fixed, file, off),
+            SharedFile::Snapshot(file) => mm.mmap_shared_snapshot(addr, len, prot, fixed, file, off),
+        }
     }
 }
 

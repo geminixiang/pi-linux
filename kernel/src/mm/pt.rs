@@ -224,7 +224,7 @@ impl PageTable {
         let mut pool = self.pool.lock().unwrap();
         let frame = if let Some(&frame) = pool.file.get(&key) { frame } else {
             drop(pool);
-            let bytes = backing.file.load(key)?;
+            let bytes = backing.load(key)?;
             pool = self.pool.lock().unwrap();
             if let Some(&frame) = pool.file.get(&key) { frame } else {
                 let frame = pool.alloc()?;

@@ -4,6 +4,8 @@ use crate::host::DirStream;
 
 pub(super) enum OpenData { Host(Arc<HostFile>, bool), Virtual, Path, FifoRead }
 
+pub(crate) enum SharedFile { Snapshot(Arc<FileSource>), Live(Arc<LiveFile>) }
+
 fn path_flags(flags: u32) -> u32 {
     if flags & O_PATH != 0 { flags & (O_PATH | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW) } else { flags }
 }
@@ -120,11 +122,29 @@ impl OpenNode {
             name: self.name.clone(), cursor: None, offset: 0, flags, key: (st.dev, st.ino), rdev: st.rdev })
     }
 
-    pub(crate) fn map_file(&self, fs: &Vfs) -> Result<Arc<FileSource>, i32> {
+    fn mappable_stat(&self, fs: &Vfs) -> Result<Stat, i32> {
         if self.flags & O_PATH != 0 { return Err(EBADF); }
         if self.flags & O_ACCMODE == O_WRONLY { return Err(EACCES); }
         let st = self.stat(fs)?;
         if st.mode & S_IFMT != S_IFREG { return Err(ENOTSUP); }
+        Ok(st)
+    }
+
+    pub(crate) fn map_shared_file(&self, fs: &Vfs, pool: PoolFrames, prot: u8) -> Result<SharedFile, i32> {
+        let st = self.mappable_stat(fs)?;
+        if prot & crate::mm::EXEC != 0 { return Err(EINVAL); }
+        if prot & crate::mm::WRITE != 0 {
+            return Err(if self.flags & O_ACCMODE == O_RDONLY { EACCES } else { EINVAL });
+        }
+        match &self.data {
+            OpenData::Host(file, _) => Ok(SharedFile::Snapshot(FileSource::new(FileReader::Host(file.clone()), st))),
+            OpenData::Virtual => fs.backend(&self.node).map_live(self.node.local(), pool).map(SharedFile::Live),
+            _ => Err(EBADF),
+        }
+    }
+
+    pub(crate) fn map_file(&self, fs: &Vfs) -> Result<Arc<FileSource>, i32> {
+        let st = self.mappable_stat(fs)?;
         let reader = match &self.data { OpenData::Host(f, _) => FileReader::Host(f.clone()), OpenData::Virtual => fs.backend(&self.node).map_file(self.node.local())?, _ => return Err(EBADF) };
         Ok(FileSource::new(reader, st))
     }

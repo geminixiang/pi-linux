@@ -13,6 +13,8 @@ pub(super) struct Vma {
 impl Vma {
     fn anonymous_private(&self) -> bool { self.file.is_none() && self.shared.is_none() && self.live.is_none() }
 
+    pub(super) fn shared_file(&self) -> bool { self.live.is_some() || self.file.as_ref().is_some_and(|f| f.shared) }
+
     pub(super) fn file_offset(&self) -> Option<u64> {
         self.file.as_ref().map(|f| f.offset).or_else(|| self.live.as_ref().map(|l| l.offset))
     }

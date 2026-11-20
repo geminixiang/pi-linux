@@ -83,7 +83,12 @@ pub(super) fn read_page(off: u64, size: u64, read: impl Fn(&mut [u8], u64) -> Re
 }
 
 #[derive(Clone)]
-pub(super) struct Backing { pub file: Arc<FileSource>, pub offset: u64 }
+pub(super) struct Backing { pub file: Arc<FileSource>, pub offset: u64, pub shared: bool }
 impl Backing {
     pub fn page(&self, delta: u64) -> Option<PageKey> { Some(self.file.page(self.offset.checked_add(page_down(delta))?)) }
+
+    pub fn load(&self, key: PageKey) -> Result<[u8; PAGE as usize], i32> {
+        if self.shared && key.offset >= key.size { return Err(super::FILE_BUS); }
+        self.file.load(key)
+    }
 }
