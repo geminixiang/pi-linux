@@ -4,9 +4,6 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 #[derive(Clone, Copy)]
 pub(crate) enum Cause {
     Syscall(u64),
-    BrkAdditive,
-    MmapAdditive,
-    MprotectAdditive,
     Signal,
     ClearTid,
     WriteFault,
@@ -14,15 +11,14 @@ pub(crate) enum Cause {
     CacheFull,
 }
 
-const NON_SYSCALL: usize = 8;
+const NON_SYSCALL: usize = 5;
 const NR_LIMIT: usize = 513;
 
 impl Cause {
     fn index(self) -> usize {
         match self {
-            Self::BrkAdditive => 0, Self::MmapAdditive => 1, Self::MprotectAdditive => 2,
-            Self::Signal => 3, Self::ClearTid => 4, Self::WriteFault => 5,
-            Self::CodePrepare => 6, Self::CacheFull => 7,
+            Self::Signal => 0, Self::ClearTid => 1, Self::WriteFault => 2,
+            Self::CodePrepare => 3, Self::CacheFull => 4,
             Self::Syscall(nr) => NON_SYSCALL + nr.min(NR_LIMIT as u64 - 1) as usize,
         }
     }
@@ -46,7 +42,7 @@ impl Causes {
     }
 
     pub(super) fn write(&self, out: &mut impl Write) -> std::io::Result<()> {
-        let labels = ["brk:additive", "mmap:additive", "mprotect:additive", "signal", "clear_tid", "write_fault", "code_prepare", "cache_full"];
+        let labels = ["signal", "clear_tid", "write_fault", "code_prepare", "cache_full"];
         for (i, row) in self.0.iter().enumerate() {
             let n = row.count.load(Relaxed);
             if n == 0 { continue; }

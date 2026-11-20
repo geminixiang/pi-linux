@@ -15,23 +15,17 @@ fn result(r: Result<Change, i32>) -> Call {
     match r { Ok(change) => Call::Io(Outcome::Return(0, change)), Err(e) => ret(neg(e)) }
 }
 
-pub(super) fn additive_vm(mm: &Mm, nr: u64, a: [u64; 6]) -> Option<profile::stops::Cause> {
-    use profile::stops::Cause;
-    match nr {
-        BRK if mm.brk_preserves_access(a[0]) => Some(Cause::BrkAdditive),
-        MMAP if mm.mmap_preserves_access(a[0], a[1], a[2] as u8, a[3] as u32 & MAP_FIXED != 0) => Some(Cause::MmapAdditive),
-        MPROTECT if mm.mprotect_preserves_access(a[0], a[1], a[2] as u8) => Some(Cause::MprotectAdditive),
-        _ => None,
-    }
-}
-
-pub(super) fn may_change_mm(nr: u64, args: [u64; 6]) -> bool {
+pub(super) fn may_change_mm(mm: &Mm, nr: u64, args: [u64; 6]) -> bool {
     match nr {
         CLONE => args[0] & !0xff != 0x4100, // vfork only attaches another CPU
         // Guest-buffer writes can break COW or invalidate translated code,
         // regardless of whether the syscall itself is a VM operation.
-        MMAP => args[3] & u64::from(MAP_FIXED) != 0 || args[2] & 4 != 0,
-        BRK | MUNMAP | MPROTECT | MADVISE | MREMAP | EXECVE | WAIT4 | RT_SIGACTION | RT_SIGPROCMASK
+        // The kernel lock protects VMA inspection through the syscall. An
+        // additive change must not narrow a PTE or detach a shared code arena.
+        MMAP => !mm.mmap_preserves_access(args[0], args[1], args[2] as u8, args[3] as u32 & MAP_FIXED != 0),
+        MPROTECT => !mm.mprotect_preserves_access(args[0], args[1], args[2] as u8),
+        BRK => !mm.brk_preserves_access(args[0]),
+        MUNMAP | MADVISE | MREMAP | EXECVE | WAIT4 | RT_SIGACTION | RT_SIGPROCMASK
         | SIGALTSTACK | PIPE2 | SYS_READ | READV | PREAD64 | PPOLL | PSELECT6 | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT
         | SENDFILE | SPLICE | COPY_FILE_RANGE | STATFS | FSTATFS | CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | UNAME | SYSINFO | GETGROUPS | GETRESUID | GETRESGID | GETRANDOM | ACCEPT | ACCEPT4 | SOCKETPAIR | GETSOCKNAME | GETPEERNAME | RECVFROM | GETSOCKOPT | RECVMSG => true,
         FCNTL => args[1] as u32 == F_GETLK,

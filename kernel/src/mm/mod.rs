@@ -186,7 +186,7 @@ impl Mm {
         let mut change = Change::default();
         let start = if fixed {
             let end = range(addr, len)?;
-            change = self.remove(addr, end);
+            if !self.vmas.free(addr, end) { change = self.remove(addr, end); }
             addr
         } else {
             let hint = page_down(addr);
@@ -233,11 +233,16 @@ impl Mm {
         if prot & EXEC != 0 && spans.iter().any(|(_, vma)| vma.shared.is_some()) { return Err(errno::EINVAL); }
         self.vmas.remove(addr, end);
         let mut change = Change::default();
+        let mut weakens = false;
         for (base, mut vma) in spans {
+            weakens |= vma.prot & !prot != 0;
             change.flush_code |= self.code_shared && (vma.prot ^ prot) & EXEC != 0;
             vma.prot = prot;
             self.vmas.insert_vma(base, vma);
         }
+        // Do not even write an unchanged PTE: a runner is allowed to mark
+        // CODE while this VMA-only path holds the kernel lock.
+        if !weakens { return Ok(change); }
         self.pt.change_range(addr, end, |old| {
             // Keep the backing frame across PROT_NONE. Permission additions are lazy.
             let mut new = old & !(u64::from(PERMS & !prot));

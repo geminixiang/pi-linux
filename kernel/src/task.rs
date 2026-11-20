@@ -254,10 +254,8 @@ impl Instance {
                     let revoked;
                     k = self.await_resume(k, space_id);
                     if let Some(status) = k.exit_status(tgid, pid) { break 'run status; }
-                    (k, revoked) = if process::may_change_mm(nr, args) {
-                        let cause = self.profiler.as_ref().and_then(|_| process::additive_vm(&k.spaces[space_id].mm, nr, args))
-                            .unwrap_or(profile::stops::Cause::Syscall(nr));
-                        self.revoke(k, space_id, pid, cause)
+                    (k, revoked) = if process::may_change_mm(&k.spaces[space_id].mm, nr, args) {
+                        self.revoke(k, space_id, pid, profile::stops::Cause::Syscall(nr))
                     } else { (k, None) };
                     if let Some(status) = k.exit_status(tgid, pid) {
                         self.resume(&mut k, space_id, pid, revoked);

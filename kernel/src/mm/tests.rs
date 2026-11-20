@@ -1,5 +1,35 @@
 use super::{Change, EXEC, FLAGS, FLOOR, FileReader, FileSource, MAP_ANON, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, Mm, PAGE, READ, WRITE, errno};
 
+#[cfg(feature = "xlat")]
+#[test]
+fn additive_vm_changes_preserve_ptes_and_shared_arena_rules() {
+    let mut mm = Mm::new(64 * PAGE as usize).unwrap();
+    mm.set_brk_start(FLOOR).unwrap();
+    assert!(mm.brk_preserves_access(0));
+    assert!(mm.brk_preserves_access(FLOOR + 2 * PAGE));
+    mm.brk(FLOOR + 2 * PAGE);
+    assert!(mm.brk_preserves_access(FLOOR + PAGE + 1)); // same mapped end
+    assert!(!mm.brk_preserves_access(FLOOR + PAGE)); // releases a page
+
+    let addr = FLOOR + 8 * PAGE;
+    assert!(mm.mmap_preserves_access(addr, PAGE, EXEC, true));
+    mm.mmap(addr, PAGE, READ | EXEC, MAP_PRIVATE | MAP_ANON | MAP_FIXED).unwrap();
+    mm.fault(addr, EXEC).unwrap();
+    mm.protect_code(addr).unwrap();
+    let prior = mm.pt.get(addr);
+    assert!(mm.mprotect_preserves_access(addr, PAGE, READ | WRITE | EXEC));
+    assert!(!mm.mprotect(addr, PAGE, READ | WRITE | EXEC).unwrap().flush_tlb);
+    assert_eq!(mm.pt.get(addr), prior); // CODE and W restrictions stay lazy
+    assert!(!mm.mprotect_preserves_access(addr, PAGE, READ));
+    assert!(!mm.mmap_preserves_access(addr, PAGE, READ, true));
+
+    mm.share_code(true);
+    assert!(!mm.mmap_preserves_access(addr + PAGE, PAGE, EXEC, false));
+    mm.mmap(addr + PAGE, PAGE, READ, MAP_PRIVATE | MAP_ANON | MAP_FIXED).unwrap();
+    assert!(!mm.mprotect_preserves_access(addr + PAGE, PAGE, READ | EXEC));
+    assert!(mm.mprotect(addr + PAGE, PAGE, READ | EXEC).unwrap().flush_code);
+}
+
 #[test]
 fn data_limit_rejects_growth_but_preserves_existing_mappings() {
     let mut mm = Mm::new(64 * PAGE as usize).unwrap();
