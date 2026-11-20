@@ -1,6 +1,58 @@
 # Mac performance: npm, Go, Cargo and short commands
 
-## Proposal — design first, no cache implemented
+## Follow-up: bounded work on StoreFs close
+
+Cross-process reuse is deferred (the translation-only Go ceiling was 8.6%; npm had no qualifying reuse). Page-granular invalidation is a separate design. Neither is implemented in this follow-up.
+
+The old 426 ms `jq` and 48 ms `go version` close samples were taken before the resolver no-op landed. At `5aea735`, a clean read-only close already returns without touching the snapshot or journal. A one-byte overwrite still triggered `StoreFs::snapshot`: sync the dirty object and directories, sync the journal, serialize the whole metadata table to `snapshot.new`, sync and rename it, sync the directory, truncate and sync the journal, then publish a clean marker. The delta profile rewrote snapshots of about 76 KB (`jq` root) and 1.47 MB (`go` root) for one inode change.
+
+Close now keeps the existing snapshot with a small durable journal. It syncs data before metadata, then atomically seals the fully replayed journal's sequence and length. Empty markers remain compatible with empty journals. A missing, stale or torn marker still takes the recovery scan; the first object mutation still durably removes the marker *before* writing. The existing 8 MiB compaction threshold, explicit `fsck` audit and inode/orphan rules remain. Replayed orphan records can be reaped again until compaction. This moves full-table cost out of a small close, not out of open: open still reads and validates the snapshot plus the bounded journal.
+
+Median close from five alternating frozen **profiled** pairs (ms, identical output):
+
+| Check | Read-only, old → new | One-byte overwrite then command, old → new |
+| --- | ---: | ---: |
+| `jq` | 0.466 → 0.568 | 45.066 → 19.038 |
+| `go version` | 1.352 → 1.295 | 38.688 → 27.872 |
+
+After five writes the new snapshots were unchanged, with 1,210 journal bytes and a 16-byte seal in each root. The focused regression proves both that ordinary reopen skips scanning a sealed journal and that an interrupted object extension with no new record is repaired. A second regression covers an unsealed metadata-only suffix. The offline APK and shared-mapping/orphan kill gates each passed **300/300 SIGKILL + fsck** trials, plus their uninterrupted controls, starting with a nonempty sealed journal. The harness targets bytes appended after the saved baseline, not bytes already durable in it. This is process-kill testing, not power-loss testing. Evidence: `build/perf/followup-close/`.
+
+## Follow-up: signals only stop siblings for an unsafe frame write
+
+Posting a thread-directed signal already kicked only that task. The redundant stop was on delivery, before the kernel knew whether it needed to copy a frame. Writing a signal frame **can** fault in a page, break COW, or invalidate code, so removing the stop unconditionally is not safe. Default actions do not copy a frame. A handler path checks the entire stack/altstack frame with the existing direct-copy rule: present, writable, private, no CODE or relevant fork-shared executable mapping. An unsafe span retries with the original stop; the pending signal, wait mask and saved PC have not been changed. Group exit and explicit group wake semantics are unchanged.
+
+In paired frozen Go build profiles at 889 MiB, signal stops went **11,148 → 805**, with a runner **8,473 → 625**, and summed signal drain **1.057 → 0.065 s**. Sampled drain across all causes went **.230 → .043 s**. Build stdout matched. `TestLoopback` and `TestAsyncPreemption` passed on both Mac variants and the Alpine VM. The altstack regression confirms an absent page leaves the signal and syscall PC intact for retry, and a prefaulted frame returns no TLB or code change. This is not a quiet speed comparison. Evidence: `build/perf/followup-signal/`.
+
+## Follow-up experiment: shallow indirect miss
+
+On a tag miss, the assembly stub tries the first hash slot of the current block table before saving guest registers. It uses only translator scratch registers, acquire-loads the table, slot and published code position, checks the full guest PC and uses the existing dispatcher for collisions, empty slots or unpublished placeholders. A hit repopulates the task's existing indirect cache. It never translates or locks. The original experiment performed an `ISB` on every hit; a second variant reuses the existing publication epoch rule and still synchronizes when the epoch is new or in progress. The publication fixture drives the indirect stub before and after publishing the target while growing the table, with the translator lock held.
+
+The first variant reduced Go full indirect exits from **303.72M to 89.01M** (70.7% avoided). Raw tag misses stayed at about 303.6–303.7M out of 2.92B probes. Dispatcher C went **1.52 → 0.48 s**, but sampled whole wall was **38.72 → 38.76 s**: the assembly probe itself is in the generated-code bucket, and kernel-lock wait increased in that pair. Avoided dispatch is not a speedup on its own.
+
+The retained epoch variant used **0.42 s** of dispatcher C and **37.42 s** sampled wall, versus **1.54 s** and **39.06 s** for the frozen pre-probe runner measured in reverse order. The counted comparison above was on the first variant; both versions share the same eligibility check. Both completed the cold 889 MiB Go build and printed the same result. The T1 test fails before the optimization on the expected extra dispatcher lookups, then passes with the register-preserving path. The concurrent test distinguishes a placeholder from published code even while the writer is paused. These single profiled pairs motivate retaining the epoch path but do not establish a quiet speedup. Evidence: `build/perf/followup-indirect/`.
+
+## Follow-up: Go's kernel-lock callers
+
+Two cold 889 MiB profiles on the retained indirect path: kernel-lock acquisition accounted for **6.03–6.25 s** of **36.66–36.85 s** sampled wall. Caller means the task trying to acquire the lock, **not** the task holding it. The profile marks explicit acquisitions; condition-variable sleep/reacquisition remains in its existing park or drain bucket. Summed task wait overlaps and is not wall time.
+
+| Caller | Sampled wall (s) | Contended acquisitions | Summed task wait (s) |
+| --- | ---: | ---: | ---: |
+| `clock_gettime` | 2.886–2.970 | 694–705k | 23.76–24.60 |
+| Write fault | 1.474–1.511 | 189k | 10.21–10.77 |
+| Execute fault | .456–.481 | 44.7–45.1k | 3.37–3.44 |
+| Read fault | .304–.363 | 56.1–57.6k | 2.26–2.54 |
+| `fcntl` | .106–.116 | 11.3–11.4k | .58 |
+| `nanosleep` | .099–.103 | 14.3–14.7k | .76–.80 |
+| Poll/safe-point exit | .094–.096 | 8.1–8.3k | .70–.74 |
+| All explicit acquisitions | 6.031–6.247 | — | 45.34–47.37 |
+
+**Do not split the lock on this evidence.** Nearly 48% of sampled acquisition wait is for `clock_gettime`; all three fault kinds account for another 37%. That does not identify long lock holders or prove that fault handling can be separated from frame allocation and leases. `clock_gettime` service itself sampled only .133–.135 s. First identify clock IDs and measure how many could avoid a kernel entry with a guest vDSO while retaining a syscall fallback. Treat the ~2.9 s waiter bucket as an opportunity, not a speedup estimate. No lock split or clock fast path implemented. Evidence: `build/perf/followup-lock/profile/` (`lock_caller_*` rows).
+
+## Quiet rerun status
+
+The unrelated `elegant_meitner` libc-test job was still active at the end of the profiles; it was not stopped or paused. No new quiet Mac/Alpine comparison is claimed. The resumption check waits for the container to exit, not just for a brief dip in CPU use.
+
+## Baseline proposals — retained for context
 
 **Keep npm's file-backed translations across unrelated JIT writes.** In the baseline, 4.82M file-backed block emissions repeated byte-identical code in the **same process**. They took 89% of measured emission time: about **3.94 s of 8.76 s** on the separate wall profile if none of that work had to recur. This is a ceiling, not a speedup. Retiring obsolete CODE marks after a full flush helps, but most repeats remain. The next design should index blocks and incoming edges by guest page. Under the existing mm stop, retire the affected blocks and their indirect entries, restore incoming direct `B` words to their stubs, and leave unaffected blocks published. Keep the conservative fork-shared-arena detach until page ownership is specified. Bound unreclaimed code; the existing full flush remains the fallback. Gate it on a two-thread write/remap test that proves old instructions are never run **and** an unaffected hot block is not retranslated.
 
