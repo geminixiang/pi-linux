@@ -1,5 +1,9 @@
 # Mac performance: npm, Go, Cargo and short commands
 
+## Follow-up: wake only the tasks an event is for
+
+**The `bc` pipeline went from 4.32 to 3.01 s on the Mac (reduced bound; 71 to 53 s at the full bound) and a cold `go build` from 32.0 to 29.2 s; the BusyBox suite ran in 100 s at the gates (3.07× the VM; 139 s at the previous gates, not a controlled pair).** Every event used to wake every parked task, which then took the kernel lock to find the event was not for it: 601,540 such wake-ups in the `bc` pipeline and 1,378,441 in the Go build, now 41 and 89,233. The lock is not split. Design, measurements and gates: [kernel-wakeups.md](kernel-wakeups.md). The S24, where the lock wait was 23–30% of these workloads, has not run it yet.
+
 ## Follow-up: code invalidation by guest page
 
 **`npm install` went from 8.07 s to 2.96 s on the Mac (22× → 8.3× the VM); `node -e` from 0.31 s to 0.24 s.** A write to a page of JIT code now retires the blocks of that page and leaves the rest of the arena published ([design and what was built](code-invalidation.md)). The store into its own code page that never completed is fixed. Both commands print what the VM prints.

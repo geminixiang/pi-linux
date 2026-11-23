@@ -1,6 +1,6 @@
 # Wake-ups under the kernel lock
 
-RESULT-PLACEHOLDER
+**Built on 2026-11-23; measured on the Mac, not yet on the phone.** Waking only the tasks an event is for removes almost all futile wake-ups and takes the `bc` pipeline from 4.32 to 3.01 s (reduced bound) and from 71 to 53 s (full), and a cold `go build` from 32.0 to 29.2 s. The BusyBox suite ran in 100 s at the gates (139 s at the previous gates, not a controlled pair). The kernel lock is not split. Every regression gate passes. See [Built](#built).
 
 ## What the phone showed
 
@@ -36,9 +36,12 @@ The single kernel lock, the lease protocol and the retry-the-syscall model stay 
 
 1. **A task whose wait can only end in a few known ways parks on its own condition variable** and is listed, under the kernel lock, in a small table of narrow waiters with what it waits for. All other waits stay on `Instance::wake` exactly as today.
 2. **`notify_all` keeps its meaning: it wakes the shared condition variable and every narrow waiter.** No existing call site changes, so every event that wakes everybody today still does.
-3. **Two events get a narrower call**, and only these skip anybody:
+3. **Events that can name their targets get a narrower call**, and only these skip anybody (the last three were added while building, when the Go build showed where its wake-ups came from):
    - `notify_tids(tids)`: a futex wake names the tasks it took off the queue. Only those are woken. If one of them is not a narrow waiter at that moment (it is waiting for something else, for example a lease), the call falls back to `notify_all`.
    - `notify_pipe(id)`: a pipe that got its first byte, or room after being tight, wakes the shared condition variable (tasks in `poll`, `select` and `epoll` wait there) and the narrow waiters of that pipe.
+   - `notify_files()`: a descriptor event that is not one pipe's (`close`, `dup3`, a released lock, a socket, `splice`) wakes the shared waiters and every waiter on a pipe, not the futex, child and sleep waits, which no descriptor can end.
+   - `notify_task(tid)`: a thread-directed signal (`tgkill`, `tkill`) wakes the shared waiters and that task.
+   - `notify_shared()`: lease stop and resume, and the descriptor-readiness refresh for `epoll`, wake only the shared waiters. That refresh ran `notify_all` after every successful read, write, close and `fcntl` of an instance that has any epoll, timer or event descriptor open, which is every Go program.
 
 Which waits are narrow:
 
@@ -56,33 +59,63 @@ Which waits are narrow:
 - A narrow waiter is skipped only by `notify_tids` and `notify_pipe`. The argument is then per event:
   - A futex wake changes nothing but the woken set of the queue; only the tasks it names can make progress because of it. A requeue wakes nobody, as on Linux.
   - A pipe event concerns tasks blocked on that pipe and tasks polling. The first are that pipe's narrow waiters, the second wait on the shared condition variable, which `notify_pipe` also wakes. End of file, a closed peer, a resized pipe and a `splice` or `sendfile` through a pipe keep calling `notify_all`.
-- Signals, exits, exec, `close`/`dup3`/`fcntl`, `flock`, timers, lease stop and resume, and instance shutdown call `notify_all`, unchanged.
+- Signals to a process, exits, exec, timers and instance shutdown call `notify_all`, unchanged. `close`, `dup3`, `flock` and record locks call `notify_files`; of `fcntl` only the record-lock commands wake anybody now (a resized pipe still does, through the pipe path), since the other commands cannot let another task continue.
+  - A lease event concerns tasks waiting in `await_resume` or draining a stop; both wait on the shared condition variable, and a narrow waiter asks for its lease again only after its own wait has ended.
+  - A reaped child and an auto-reap now call `notify_all`, so that a sibling thread parked in `wait4` sees that its child is gone; before, it relied on the next unrelated wake-up.
 - Any wake-up may still be spurious: a woken task runs its syscall again, as today.
 
 ### What it costs
 
 One condition variable per worker thread, a table entry per narrow waiter (a few words, under the kernel lock), and a walk over that table on `notify_all`. The table holds parked tasks only; the largest count seen in the Go build is the number of threads of the largest process.
 
-## Plan
+## Built
 
-Each commit passes `make check` and is measured on the two Mac workloads above, with the futile counters as the gate.
+Two commits: the counters (`afc7955`) and the waker with its calls (`6994695`). The lock, the leases and the syscall retry model are unchanged. The waker is `kernel/src/task/waker.rs`; the task loop decides how a blocked attempt parks, `Files` remembers which pipe an attempt blocked on and which pipe changed.
 
-1. Count attempts, parks and futile wake-ups in the wall profile (measurement only).
-2. The waker type with the narrow table; `wait4` and the two sleeps park narrow. Unit tests: a narrow waiter is woken by `notify_all`, not by `notify_pipe` of another pipe, and by its deadline.
-3. Futex waits park narrow; futex wake and the `clear_child_tid` wake call `notify_tids`. Tests: the woken task runs, a second waiter on the same key stays parked, a waiter that is not narrow falls back.
-4. Blocking pipe reads and writes park narrow on their pipe; the pipe peer wake calls `notify_pipe`. Tests: two pipes, a write to one wakes only its reader; `poll` on a pipe is still woken; close of the last writer still wakes the reader.
-5. Regression gates after the last commit: BusyBox suite and libc-test parity, the Step 5 thread fixtures, the ten-minute stress with the pool audit, the Python seven-module suite, `go test`.
+Mac, Apple M4, same stores and binaries as [perf-results.md](perf-results.md); "before" is the commit with the counters only. Quiet runs: no profiler, no emulator, nothing else of mine running; ordinary background work was not stopped.
+
+| Quiet, whole run | Before | After | Change | Native VM |
+| --- | ---: | ---: | ---: | ---: |
+| `bc` pipeline, reduced bound, median of five | 4.32 s [4.28–4.73] | 3.01 s [2.98–3.49] | −30% | 0.51 s |
+| `bc` pipeline, full bound, two runs | 71.65, 70.51 s | 53.14, 53.38 s | −25% | 10.13 s (7.0× → 5.3×) |
+| Cold `go build` and run, 889 MiB, three runs | 32.03, 31.55, 32.25 s | 29.51, 29.17, 29.08 s | −9% | 3.8–4.5 s |
+
+| One profiled run each | `bc` reduced, before → after | `go build`, before → after |
+| --- | ---: | ---: |
+| Futile wake-ups | 601,540 → 41 | 1,378,441 → 89,233 |
+| Sampled wall | 4.20 → 3.12 s | 33.84 → 29.35 s |
+| Translated code | 1.71 → 1.65 s | 19.69 → 18.79 s |
+| Waiting for the kernel lock | 1.31 → 0.63 s | 4.78 → 2.01 s |
+| Other kernel work | 0.93 → 0.67 s | 0.66 → 0.32 s |
+| Contended lock wait, summed over tasks | 2.60 → 1.21 s | 33.9 → 13.9 s |
+
+- What is left in the Go build is `epoll_pwait` (70,796 futile wake-ups: it waits on the shared condition variable and every lease and readiness event reaches it), then `futex` (11,952), `wait4` (4,387) and `nanosleep` (2,096), which `notify_all` still wakes.
+- The full `bc` run still spends 9.0 s of 53.6 s waiting for the lock and 10.1 s in other kernel work, with 18 futile wake-ups in all: that remainder is real hand-over between a writer and a reader that exchange a few bytes at a time, not wake-ups.
+
+Regression gates on the final build (`build/kernel-lock/gates.log`), each as its own results page describes it:
+
+| Gate | Result |
+| --- | --- |
+| `make check` | pass, 70 Rust tests (four new ones for the waker) |
+| `cargo build`, `go build`, `go test` at 889 MiB against the VM | exit 0 on both sides, same output |
+| BusyBox test suite against the VM | the same 13 unique failures; guest 100.46 s, native 32.71 s, **3.07×** (4.25× at the previous gates; one run each) |
+| Scoped libc-test | 266 cases, 12 failures natively and 12 on pi-linux |
+| Step 7 with the seven-module Python suite | same tree hash; 1,183 tests, 117 skips, `SUCCESS` on both sides; offline `apk add` 1.11 s against 0.35 s natively (3.17×; 1.69 s and 4.45× at the Step 7 closeout) |
+| Ten-minute eight-thread stress with the pool audit | exit 0: 4,757,485,568 checked increments, 18,583,928 map/unmap rounds, 580,752 fork/wait pairs (4,379,019,008 at the previous gates); pool references consistent |
+
+**Not measured: the phone.** There the lock wait was 23–30% of a Go build and 30% of the `bc` pipeline, against 14% and 26–31% on the Mac before this change, so the gain should be at least as large; that is an expectation until `go build` and the `bc` pipeline run on the S24 again. The Python test that fails one run in ten on the phone ([s24-results.md](s24-results.md#the-one-python-difference)) is about cold call latency and is not addressed by this.
 
 ## Not in this design
 
 - **Splitting the kernel lock, or running syscalls without it under the run lease.** The 2026-11-21 decision stands until the wake-ups are out of the numbers; what is left of the lock wait afterwards is the evidence for or against that work.
-- **Thread-directed signals** (`tgkill`, 8,696 in the Go build) and **lease resume** (one `notify_all` per stop) still wake everybody. Both could name their targets; neither is among the large counts above.
-- **`epoll_pwait`** stays on the shared condition variable. Its 68,156 futile wake-ups in the Go build should fall on their own once futex wakes stop reaching it.
+- **`epoll_pwait`, `poll` and `select`** stay on the shared condition variable; the 70,796 futile wake-ups left in the Go build are there. Naming their targets needs the readiness of each watched descriptor at wake time.
+- **Process-directed signals, exits and timers** still wake everybody.
 - The pipe copies byte by byte under the lock (`VecDeque` iteration). It is a separate, small change and is measured separately.
 
 ## Open questions
 
 | | Question | Default taken here |
 | --- | --- | --- |
-| U1 | Is the phone needed before this merges? The mechanism is host-independent and the counters prove the wake-ups are gone; the gain in seconds on the S24 is unknown until it runs there. | Build and gate it on the Mac; measure `go build` and the `bc` pipeline on the S24 at the next session. |
-| U2 | After this, is what remains of the lock wait worth a design for lock-free pipe I/O under the run lease? | Decide from the profile after commit 4. |
+| U1 | Is the phone needed before this merges? The mechanism is host-independent and the counters prove the wake-ups are gone; the gain in seconds on the S24 is unknown until it runs there. | Built and gated on the Mac and pushed; measure `go build` and the `bc` pipeline on the S24 at the next session. |
+| U2 | Is what remains of the lock wait worth a design for pipe I/O without the kernel lock (under the run lease)? In the full `bc` run it is 9 s of lock wait and 10 s of other kernel work of 54 s. | Open. Not started. |
+| U3 | Give `epoll_pwait`, `poll` and `select` named wake-ups too? It would remove most of the 89,233 futile wake-ups left in the Go build; the time at stake on the Mac is under the 2.0 s of lock wait that remain. | Open. Measure on the S24 first. |

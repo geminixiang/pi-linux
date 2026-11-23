@@ -16,6 +16,8 @@
 - `:linux` runs the eight-thread fixture at **a quarter** of the rate of the app process with its activity visible, whether `:linux` is behind that activity or a foreground service ([Scheduling](#scheduling-of-the-two-processes)).
 - Go is the one tool that is slow enough to matter: three to four minutes for a small program, 4 to 8 times the Mac guest.
 
+**Since this run:** the lock wait that the Go and `bc` profiles show turned out to be futile wake-ups, and they are removed ([kernel-wakeups.md](kernel-wakeups.md): −9% for `go build` and −25 to −30% for the `bc` pipeline on the Mac). None of the numbers on this page include that change.
+
 ## Device and method
 
 | | |
