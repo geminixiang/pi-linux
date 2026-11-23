@@ -25,7 +25,10 @@ for step in 4 7; do
     check_result "$id-control-del" "$host" 0
     app_run "$id-close" "$host" --es op close
     check_result "$id-close" "$host" null
-    test "$("${adb[@]}" shell -T "run-as $pkg stat -c %s $store/meta/journal")" = 0
+    # Close seals a short journal instead of emptying it: count from here.
+    sealed=$("${adb[@]}" shell -T "run-as $pkg stat -c %s $store/meta/journal")
+    [[ $sealed =~ ^[0-9]+$ ]]
+    "${adb[@]}" shell -T "run-as $pkg test -f $store/meta/clean"
     worker=$(jq -r .pid "$OUT/$id-close.json")
     client=$(jq -r .ui_pid "$OUT/$id-close.json")
     [[ $worker =~ ^[0-9]+$ && $client =~ ^[0-9]+$ && $worker != "$client" ]]
@@ -37,10 +40,10 @@ for step in 4 7; do
         for i in \$(seq 1 300); do
             bytes=\$(stat -c %s $store/meta/journal)
             marks=files/results/$id.stdout
-            if [ \"\$bytes\" -ge 1000 ] && [ -f \"\$marks\" ] &&
+            if [ \"\$bytes\" -ge $((sealed + 1000)) ] && [ -f \"\$marks\" ] &&
                 [ \"\$(grep -E '^(installing|removing)-step' \"\$marks\" | tail -1)\" = installing-step$step ]; then
                 kill -9 $worker
-                echo worker=$worker journal_before_kill=\$bytes
+                echo worker=$worker journal_before_kill=\$bytes sealed=$sealed
                 exit 0
             fi
             sleep .02
