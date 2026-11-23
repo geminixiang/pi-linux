@@ -274,6 +274,7 @@ impl Instance {
                 let retryable = process::retryable_copy_out(nr);
                 let mut stopped_for_copy = false;
                 let mut interrupted_poll = false;
+                let mut woken = false;
                 loop {
                     let revoked;
                     k = self.await_resume(k, space_id);
@@ -307,6 +308,11 @@ impl Instance {
                     self.resume(&mut k, space_id, pid, revoked);
                     if let Some(status) = k.exit_status(tgid, pid) { break 'run status; }
                     if self.trace { trace(pid, nr, args, &outcome); }
+                    if let Some(p) = &self.profiler {
+                        let parks = matches!(outcome, Call::Io(Outcome::Until(_) | Outcome::Block | Outcome::BlockUnlocked)) && !k.signal_ready(pid);
+                        p.attempt(nr, parks, woken);
+                        woken = parks;
+                    }
                     match outcome {
                         Call::Io(Outcome::Until(at)) => {
                             if !k.signal_ready(pid) { k = self.wait_until(k, at); }

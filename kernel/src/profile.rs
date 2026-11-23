@@ -2,6 +2,7 @@
 pub(crate) mod lock;
 pub(crate) mod memory;
 pub(crate) mod stops;
+mod waits;
 pub(crate) mod xlat;
 
 use std::cell::Cell;
@@ -83,6 +84,7 @@ pub(crate) struct Profiler {
 struct Metrics {
     lock_wait_ns: AtomicU64,
     lock_callers: lock::Waits,
+    attempts: waits::Attempts,
     revocation_ns: AtomicU64,
     drain_ns: AtomicU64,
     drain_max_ns: AtomicU64,
@@ -110,6 +112,8 @@ impl Profiler {
             self.metrics.code_drain_ns.fetch_add(drain.as_nanos() as u64, Relaxed);
         }
     }
+
+    pub(crate) fn attempt(&self, nr: u64, parks: bool, woken: bool) { self.metrics.attempts.record(nr, parks, woken); }
 
     pub(crate) fn lock_wait(&self, caller: lock::Caller, elapsed: Duration) {
         let ns = elapsed.as_nanos() as u64;
@@ -187,6 +191,7 @@ impl Profiler {
                 let _ = writeln!(f, "code_bit_drain_sum\t{:.9}", totals.code_drain_ns.load(Relaxed) as f64 / 1e9);
                 let _ = totals.causes.write(&mut f);
                 let _ = totals.lock_callers.write(&mut f, &lock_callers);
+                let _ = totals.attempts.write(&mut f);
                 for (i, name) in ["anon", "file", "cow"].into_iter().enumerate() {
                     let count: u64 = registry.iter().map(|slot| slot.faults[i].load(Relaxed)).sum();
                     let _ = writeln!(f, "fault_count:{name}\t{count}");
