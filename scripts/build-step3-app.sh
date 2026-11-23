@@ -29,7 +29,7 @@ lib=$work/lib/arm64-v8a
 "${clang[0]}" -shared -O2 -Wall -Wextra -Werror -fvisibility=hidden -Ixlat/include \
     -D_GNU_SOURCE -DXL_APP_TEST -DXL_TEST_HOOKS \
     -Wl,-z,max-page-size=16384,-soname,libpilinux_oracle.so,--exclude-libs,ALL \
-    app/jni-oracle.c tests/t1.c tests/t1-native.S tests/xlat-shared.c \
+    app/jni-oracle.c tests/t1.c tests/t1-native.S tests/xlat-shared.c tests/counter-native.c \
     xlat/cache.c xlat/table.c xlat/page.c xlat/emit.c build/android/libxlat.a -o "$lib/libpilinux_oracle.so"
 "$strip" --strip-unneeded "$lib/libpilinux_oracle.so"
 javac --release 17 -Xlint:all -Werror -cp "$api" -d "$work/classes" app/src/*.java

@@ -12,9 +12,14 @@ shell_quote() { local s=${1//\'/\'\\\'\'}; printf "'%s'" "$s"; }
 app_launch() {
     local route=$1 id=$2 host=$3; shift 3
     [[ $id =~ ^[a-zA-Z0-9_-]{1,96}$ && ( $host == in || $host == service ) ]] || return 2
+    # A driver may replace the route a phase asked for (the S24 driver starts
+    # a foreground service when the phone is locked or must stay untouched).
+    if declare -F device_route > /dev/null; then route=$(device_route "$route"); fi
     local cmd arg
     case $route in
         ui) cmd="am start -W -n $pkg/.MainActivity" ;;
+        # Main runs the request as a foreground service; no activity, no broadcast deadline.
+        fgs) cmd="am start-foreground-service -n $pkg/.LocalForeground" ;;
         headless) cmd="am broadcast --include-stopped-packages --receiver-foreground -a $pkg.RUN -n $pkg/.HeadlessReceiver" ;;
         long)
             if [[ $host == in ]]; then

@@ -24,7 +24,7 @@ final class Guest {
             System.loadLibrary("pilinux_jni");
             System.loadLibrary("pilinux_oracle");
         }
-        static native int oracle(boolean t1, int out);
+        static native int oracle(int kind, int out);
         static native int networkProbe(String[] dns, int out);
         static native int pool(long instance, boolean audit, long[] values);
         static native int fsck(String directory, long[] counts);
@@ -54,8 +54,8 @@ final class Guest {
         try (ParcelFileDescriptor in = request.getParcelable("in", ParcelFileDescriptor.class);
              ParcelFileDescriptor out = request.getParcelable("out", ParcelFileDescriptor.class);
              ParcelFileDescriptor err = request.getParcelable("err", ParcelFileDescriptor.class)) {
-            if (op.equals("shared") || op.equals("t1")) {
-                rc = Native.oracle(op.equals("t1"), fd(out));
+            if (op.equals("shared") || op.equals("t1") || op.equals("counter")) {
+                rc = Native.oracle(op.equals("counter") ? 2 : op.equals("t1") ? 1 : 0, fd(out));
             } else if (op.equals("network-probe")) {
                 rc = Native.networkProbe(AppNetwork.dns(context), fd(out));
             } else if (op.equals("fsck-service")) {

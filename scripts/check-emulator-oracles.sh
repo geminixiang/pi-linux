@@ -4,7 +4,7 @@ for op in shared t1; do
     for host in in service; do
         id=$host-$op
         app_launch ui "$id" "$host" --es op "$op" --ez spool true
-        if ! app_wait "$id" 45; then
+        if ! app_wait "$id" "${DEVICE_ORACLE_TIMEOUT:-45}"; then
             "${adb[@]}" exec-out run-as "$pkg" cat "files/results/$id.stdout" > "$OUT/$id.stdout" || true
             "${adb[@]}" shell -T "dumpsys activity exit-info $pkg" > "$OUT/$id.exits" || true
             exit 1

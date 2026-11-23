@@ -17,7 +17,7 @@ profile_collect() {
     for kind in wall mem; do
         "${adb[@]}" exec-out run-as "$pkg" cat "files/results/$name.$kind.tsv" > "$OUT/$name.$kind.tsv"
     done
-    python3 scripts/step7-memory.py --host-page-bytes 16384 "$OUT/$name.mem.tsv" > "$OUT/$name.memory.json"
+    python3 scripts/step7-memory.py --host-page-bytes "${DEVICE_PAGE_BYTES:-16384}" "$OUT/$name.mem.tsv" > "$OUT/$name.memory.json"
     unset EMU_PROFILE
 }
 stage_guest step7-stage "$host" "$step7_reference/stage.tar" /step7-stage.tar 420

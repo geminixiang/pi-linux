@@ -1,11 +1,11 @@
 # Sourced after StoreFs bootstraps. Compare BusyBox with the pinned native binary.
-"${adb[@]}" shell -T 'mkdir -p /data/local/tmp/pi-step4-emulator'
+native=${DEVICE_NATIVE_DIR:-/data/local/tmp/pi-step4-emulator}
+"${adb[@]}" shell -T "mkdir -p $native"
 for entry in bin/busybox lib/ld-musl-aarch64.so.1; do
     tar -xOzf "$archive" "./$entry" > "$OUT/${entry##*/}"
-    "${adb[@]}" push "$OUT/${entry##*/}" /data/local/tmp/pi-step4-emulator/ > /dev/null
+    "${adb[@]}" push "$OUT/${entry##*/}" "$native/" > /dev/null
 done
-"${adb[@]}" shell -T 'chmod 755 /data/local/tmp/pi-step4-emulator/*'
-native=/data/local/tmp/pi-step4-emulator
+"${adb[@]}" shell -T "chmod 755 $native/busybox $native/ld-musl-aarch64.so.1"
 if [[ ${STEP4_FOCUS:-0} == 1 ]]; then
     source scripts/check-emulator-bc.sh
     return 0

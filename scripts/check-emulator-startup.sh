@@ -38,7 +38,7 @@ for i in 1 2 3 4 5 profiled; do
             for kind in wall mem; do
                 "${adb[@]}" exec-out run-as "$pkg" cat "files/results/$EMU_PROFILE.$kind.tsv" > "$OUT/$EMU_PROFILE.$kind.tsv"
             done
-            python3 scripts/step7-memory.py --host-page-bytes 16384 "$OUT/$EMU_PROFILE.mem.tsv" > "$OUT/$EMU_PROFILE.memory.json"
+            python3 scripts/step7-memory.py --host-page-bytes "${DEVICE_PAGE_BYTES:-16384}" "$OUT/$EMU_PROFILE.mem.tsv" > "$OUT/$EMU_PROFILE.memory.json"
             unset EMU_PROFILE
         fi
     done

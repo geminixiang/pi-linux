@@ -67,11 +67,11 @@ final class Runner {
             if (!(host.equals("in") || host.equals("service")) ||
                 !(cache.equals("switch") || cache.equals("dual")) || request.getLong("ram_bytes") < 0 ||
                 !java.util.Set.of("run", "open", "close", "panic", "wild", "install",
-                        "bootstrap", "stage", "shared", "t1", "network-probe", "pool", "fsck-service").contains(op)) {
+                        "bootstrap", "stage", "shared", "t1", "counter", "network-probe", "pool", "fsck-service").contains(op)) {
                 throw new IOException("invalid host, cache, operation or memory size");
             }
             job.request = request;
-            if (java.util.Set.of("run", "bootstrap", "shared", "t1", "network-probe").contains(op)) job.pipes();
+            if (java.util.Set.of("run", "bootstrap", "shared", "t1", "counter", "network-probe").contains(op)) job.pipes();
             if (op.equals("install")) {
                 Guest.WORKER.execute(() -> {
                     try {

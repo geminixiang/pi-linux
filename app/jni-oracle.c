@@ -6,9 +6,11 @@
 
 int t1_check(FILE *out);
 int shared_check(FILE *out);
+int counter_check(FILE *out);
 
+// kind: 0 shared cache, 1 T1 instructions, 2 generic timer counter.
 JNIEXPORT jint JNICALL Java_dev_geminixiang_pilinux_test_Guest_00024Native_oracle(
-        JNIEnv *env, jclass cls, jboolean t1, jint output) {
+        JNIEnv *env, jclass cls, jint kind, jint output) {
     (void)env;
     (void)cls;
     int fd = dup(output);
@@ -20,6 +22,6 @@ JNIEXPORT jint JNICALL Java_dev_geminixiang_pilinux_test_Guest_00024Native_oracl
         return -error;
     }
     setvbuf(log, NULL, _IOLBF, 0);
-    int result = t1 ? t1_check(log) : shared_check(log);
+    int result = kind == 2 ? counter_check(log) : kind == 1 ? t1_check(log) : shared_check(log);
     return fclose(log) && !result ? -EIO : result;
 }

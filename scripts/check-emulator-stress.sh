@@ -1,14 +1,18 @@
 # Sourced after both StoreFs bootstraps by the emulator driver.
 make build/step5-stress build/step5-threads > "$OUT/stress-build.log" 2>&1
+# The emulator runs 30 s per arm; the S24 runs the full ten minutes.
+stress_seconds=${DEVICE_STRESS_SECONDS:-30}
+stress_native=${DEVICE_NATIVE_PREFIX:-/data/local/tmp/pi-emu-}
+[[ $stress_seconds =~ ^[1-9][0-9]*$ ]]
 for name in step5-stress step5-threads; do
-    "${adb[@]}" push "build/$name" "/data/local/tmp/pi-emu-$name" > /dev/null
-    "${adb[@]}" shell -T "chmod 755 /data/local/tmp/pi-emu-$name"
+    "${adb[@]}" push "build/$name" "$stress_native$name" > /dev/null
+    "${adb[@]}" shell -T "chmod 755 $stress_native$name"
 done
-"${adb[@]}" shell -T 'time /data/local/tmp/pi-emu-step5-threads' > "$OUT/native-threads.stdout" 2> "$OUT/native-threads.time"
-"${adb[@]}" shell -T 'time /data/local/tmp/pi-emu-step5-stress 30' > "$OUT/native-stress.stdout" 2> "$OUT/native-stress.time"
+"${adb[@]}" shell -T "time ${stress_native}step5-threads" > "$OUT/native-threads.stdout" 2> "$OUT/native-threads.time"
+"${adb[@]}" shell -T "time ${stress_native}step5-stress $stress_seconds" > "$OUT/native-stress.stdout" 2> "$OUT/native-stress.time"
 grep -Eq '^increments=[0-9]+ maps=[0-9]+ forks=[0-9]+$' "$OUT/native-stress.stdout"
 EMU_VISIBLE=1
-APP_TIMEOUT=120
+APP_TIMEOUT=$((stress_seconds + 90))
 for host in in service; do
     for name in step5-stress step5-threads; do
         stage_guest "$host-$name-stage" "$host" "build/$name" "/$name" 493
@@ -17,7 +21,7 @@ for host in in service; do
     check_result "$host-threads" "$host" 0
     cmp "$OUT/native-threads.stdout" "$OUT/$host-threads.stdout"
     EMU_PROFILE=$host-stress
-    run_guest "$host-stress" "$host" normal /step5-stress 30
+    APP_WAIT_INTERVAL=2 run_guest "$host-stress" "$host" normal /step5-stress "$stress_seconds"
     check_result "$host-stress" "$host" 0
     grep -Eq '^increments=[0-9]+ maps=[0-9]+ forks=[0-9]+$' "$OUT/$host-stress.stdout"
     app_run "$host-pool" "$host" "${options[@]}" --es profile "$EMU_PROFILE" --es op pool --ez audit true

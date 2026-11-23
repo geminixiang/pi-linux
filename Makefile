@@ -30,7 +30,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
 .PHONY: check check-local
-check: build/step8-shared-map build/vdso-counter build/vdso-clock
+check: build/step8-shared-map build/vdso-counter build/vdso-clock build/hwcap-absent build/counter-android
 check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
@@ -40,6 +40,9 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 	./build/xlat-inval-tsan
 	./build/pilinux-mac run --root . /build/vdso-counter
 	./build/pilinux-mac run --root . /build/vdso-clock
+	./build/pilinux-mac run --root . /build/hwcap-absent
+	@status=0; ./build/pilinux-mac run --root . /build/hwcap-absent s || status=$$?; \
+		test $$status = 132 || { echo "SHA3 outside AT_HWCAP: want guest SIGILL, got exit $$status"; exit 1; }
 	@status=0; ./build/pilinux-mac run --root . /build/write-stderr >build/write.stdout 2>build/write.stderr || status=$$?; \
 		test $$status = 1 && test ! -s build/write.stdout && \
 		printf 'ls: /unreadable: Permission denied\n' | diff -u - build/write.stderr
@@ -167,6 +170,13 @@ build/xlat-inval-tsan: tests/xlat-inval.c xlat/cache.c xlat/table.c xlat/page.c 
 	$(MAC_CC) $(XLAT_FLAGS) -g -fsanitize=thread -DXL_TEST_HOOKS $^ -o $@
 
 build/vdso-counter: tests/vdso-counter.S | build
+	$(CLANG) $(GUEST_FLAGS) $< -o $@
+
+# Run in the app before the loader advertises the vDSO on a new host.
+build/counter-android: tests/counter-native.c | build
+	$(ANDROID_CC) -O2 -std=c11 $(WARN) $< -o $@
+
+build/hwcap-absent: tests/hwcap-absent.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
 build/vdso-clock: tests/vdso-clock.c | build
