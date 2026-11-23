@@ -1,6 +1,6 @@
 # The deferred S24 cases
 
-**Stopped at 13:11 on 2026-11-23, unfinished and with the phone not cleaned up.** The phone left its Wi-Fi during Step 8 and wireless adb has been offline since (one short reconnect at 13:19). Still on the phone: the test app `dev.geminixiang.pilinux.test` with over 1 GiB of data and its `:linux` foreground service (idle), and about 110 MiB in `/data/local/tmp/pi-linux/s24`. See [The phone now](#the-phone-now).
+**Stopped at 13:10 on 2026-11-23, unfinished and with the phone not cleaned up.** The phone left its Wi-Fi during Step 8 and wireless adb has been offline since (one short reconnect at 13:19). Still on the phone: the test app `dev.geminixiang.pilinux.test` with over 1 GiB of data and its `:linux` foreground service (idle), and about 110 MiB in `/data/local/tmp/pi-linux/s24`. See [The phone now](#the-phone-now).
 
 **Everything that ran passed**, in the app process and in `:linux` where both were asked for:
 
@@ -33,7 +33,7 @@ No failure needed a design change.
 
 - **Driver.** `scripts/check-s24.sh SERIAL ARCHIVE PHASE` runs one phase per call from the test package's own empty data directory (`pm clear` of the test package, then the C ABI bootstrap). It reuses the emulator phase scripts of [emulator-results.md](emulator-results.md); what differed between the two devices became a parameter (native directory, stress duration, host page size).
 - **How a command is hosted.** A phase asks for a visible activity. The driver gives it one only while the phone is awake, unlocked and showing the launcher; otherwise the main process runs the request as a foreground service (`LocalForeground`) and binds `:linux` from there. The first phases (oracles, capabilities, kill, 30 s stress, network) ran behind a visible activity. From Step 7 on the user had another app open, so everything ran as a foreground service. The two states schedule differently, see [Scheduling](#scheduling-of-the-two-processes).
-- **Power.** The brief said the phone was on the charger. It was not until 12:24 (34% falling to 25%). Until then the long runs were held back and a 20% floor was enforced; the order of the short cases follows the brief, the long runs came after power arrived.
+- **Power.** The brief said the phone was on the charger. It was not until 12:24 (34% falling to 25%), and it was unplugged again at 13:08 at 82%, so the last Step 8 cases (`go version` to `cargo build`) ran on battery. Until then the long runs were held back and a 20% floor was enforced; the order of the short cases follows the brief, the long runs came after power arrived.
 - **The phone.** No setting was changed, no other package was touched, no sound was played. Cleanup did not happen, see [The phone now](#the-phone-now).
 - **Evidence** is local under `build/s24/` (not in git), one directory per phase call, named below.
 
@@ -180,7 +180,7 @@ The code and pool figures are within 1% of the Mac's and the emulator's for the 
 
 ## 6. Step 8, the user's tools
 
-`:linux` as a foreground service, one store holding all three toolchains, installed offline from the signed snapshot of [step8-results.md](step8-results.md) (the same package bytes as the Mac and the VM), pool 889 MiB. Each timed command opens the instance, runs and closes it; the times below are spawn to exit, the open is separate (47–180 ms with this store). Evidence: `build/s24/step8.7d8rGo/` (Node and the Go install) and `build/s24/step8.1SDAEA/` (the rest). **The run was cut at `cargo build`: the phone left its Wi-Fi at 13:11 and adb went with it.**
+`:linux` as a foreground service, one store holding all three toolchains, installed offline from the signed snapshot of [step8-results.md](step8-results.md) (the same package bytes as the Mac and the VM), pool 889 MiB. Each timed command opens the instance, runs and closes it; the times below are spawn to exit, the open is separate (47–180 ms with this store). Evidence: `build/s24/step8.7d8rGo/` (Node and the Go install) and `build/s24/step8.1SDAEA/` (the rest). **The run was cut after `cargo build`: the phone left its Wi-Fi at about 13:10 and adb went with it.**
 
 | Check | S24 result | S24 time | Mac guest (latest in its page) | VM native |
 | --- | --- | ---: | ---: | ---: |
@@ -231,7 +231,7 @@ Profiled runs (one each):
 | BusyBox suite failure parity (Step 4) | stopped after 6 minutes to save battery, then the phone left | `check-s24.sh SERIAL ARCHIVE busybox` |
 | Ten-minute eight-thread stress in `:linux` (Step 5) | held back while on battery, then the phone left | `DEVICE_STRESS_HOSTS=service check-s24.sh … stress` |
 | Seven-module Python suite, 100 install/uninstall cycles (Step 7) | same | `check-s24.sh … step7` (without `DEVICE_SKIP_PYTHON_SUITE`), `… cycles` |
-| `cargo test`, `go build`, `go test`, `gh`, `rg`, `uv`, `jq` (Step 8) | adb lost at 13:11 | `check-s24.sh … step8` (12 minutes of staging over this link) |
+| `cargo test`, `go build`, `go test`, `gh`, `rg`, `uv`, `jq` (Step 8) | adb lost at 13:10 | `check-s24.sh … step8` (12 minutes of staging over this link) |
 | `bc` pipeline with a native arm | the user said not to start it | `check-s24.sh … bc` |
 | 60-minute screen-off `:linux` check | the user said not to start it | `check-s24.sh … screenoff` (written, never run) |
 | The same work in each hosting state (`sched` phase) | written after the finding below, never run | `check-s24.sh … sched` |
@@ -260,7 +260,7 @@ With the user's own apps open (`MemAvailable` about 1.5 GiB of 6.95), the phone 
 
 ## The phone now
 
-adb dropped at 13:11:33 when the phone left its Wi-Fi; the port scan finds a port but the device stays `offline`. Left behind, all of it mine:
+adb dropped between 13:09:33 and 13:10:33 (`build/s24/battery-watch.log`), when the phone left its Wi-Fi; the port scan finds a port but the device stays `offline`. Left behind, all of it mine:
 
 | What | Where | How to remove |
 | --- | --- | --- |
