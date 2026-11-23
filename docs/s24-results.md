@@ -1,6 +1,6 @@
 # The deferred S24 cases
 
-**Run on 2026-11-23 in two sessions with the phone; everything on the lists has run except the 60-minute screen-off check (started at 17:00, not finished as this is written).** One case does not pass: one Python test of 1,183 fails on a 1 ms timing tolerance. Nothing needed a design change.
+**Run on 2026-11-23 in two sessions with the phone; everything on the lists has run except a full 60-minute screen-off check (four starts, the longest 33 minutes; the phone was in use or unplugged each time).** One case does not pass: one Python test of 1,183 fails on a 1 ms timing tolerance. Nothing needed a design change.
 
 - **Step 1.** T1 with crypto, LSE and SIMD passes in both processes; guest `AT_HWCAP` equals the tested mask; SHA3, SM4 and SVE raise guest `SIGILL`. `CNTFRQ_EL0`/`CNTVCT_EL0` pass on every core, so **the vDSO is now advertised on Android** and its fixtures pass.
 - **Step 4.** Bootstrap and manifest, `apk`, BusyBox suite with the VM's 13 failures (653 s), 1,000 × `busybox true` at 0.85× native, kill of the real worker.
@@ -29,8 +29,8 @@
 
 - **Driver.** `scripts/check-s24.sh SERIAL ARCHIVE PHASE` runs one phase per call from the test package's own empty data directory (`pm clear` of the test package, then the C ABI bootstrap). It reuses the emulator phase scripts of [emulator-results.md](emulator-results.md); what differed between the two devices became a parameter (native directory, stress duration, host page size).
 - **How a command is hosted.** A phase asks for a visible activity. In the morning the driver gave it one while the phone was awake, unlocked and showing the launcher (oracles, capabilities, kill, 30 s stress, network); from Step 7 on, and for the whole afternoon, the main process ran every request as a foreground service (`LocalForeground`) and bound `:linux` from there, with nothing on the screen. `:linux` itself is held as a foreground service for the length of a phase. The two states schedule differently, see [Scheduling](#scheduling-of-the-two-processes).
-- **Power.** The brief said the phone was on the charger. In the morning it was not until 12:24 (34% falling to 25%), and it was unplugged again at 13:08; the long runs were held back and the short cases of every step came first. In the afternoon it was on the charger from 15:00 and everything from the Step 8 binaries to the BusyBox suite ran in the order the user gave.
-- **Two sessions.** 11:50–13:10, until the phone left its Wi-Fi (adb dropped, cleanup at 13:34), and from 14:58. The app was installed again for the second session.
+- **Power.** The brief said the phone was on the charger. In the morning it was not until 12:24 (34% falling to 25%), and it was unplugged again at 13:08; the long runs were held back and the short cases of every step came first. In the afternoon it was on the charger from 15:00 to 18:13 and everything from the Step 8 binaries to the BusyBox suite ran in the order the user gave; the unplugging at 18:13 ended the last screen-off run.
+- **Two sessions.** 11:50–13:10, until the phone left its Wi-Fi (adb dropped, cleanup at 13:34), and 14:58–18:14. The app was installed again for the second session.
 - **The phone.** No setting was changed, no other package was touched, no sound was played. See [The phone now](#the-phone-now).
 - **Evidence** is local under `build/s24/` (not in git), one directory per phase call, named below.
 
@@ -274,7 +274,19 @@ Profiled runs (one each). The memory profile of a build keeps totals only, so th
 
 ## 9. The 60-minute screen-off check
 
-Not finished as this is written. A first start at 16:55 was dropped after four minutes because the user picked the phone up 32 s in (`build/s24/screenoff-in-use.UokqJc/`); the driver now waits for five idle minutes before it turns the screen off, and gives up on a run when the phone is awake for two minutes in a row.
+**Not completed: no run reached 60 minutes. In the 74 minutes that were observed, `:linux` never left foreground priority and never stopped working.** The service owns the run (the Step 3 fixture, no activity, no client, no pipe reader); main is started and then killed at minute two; every 15 s the driver samples wakefulness, both processes' `oom_score_adj` and, in the last two runs, the CPU time of `:linux`. The phone was on the charger for all of them.
+
+| Start | Length | Samples: screen off / awake | `:linux` adj | Heartbeats (30 s apart) | Guest CPU | How it ended | Evidence in `build/s24/` |
+| --- | ---: | --- | --- | --- | --- | --- | --- |
+| 16:55 | 4.5 min | 2 / 16 | 200 in all 18 | 9, gaps 30.0–30.2 s | not sampled | stopped by me: the user picked the phone up 32 s in | `screenoff-in-use.UokqJc/` |
+| 17:02 | 33.1 min | 113 / 13 | 200 in all 126 | 66, gaps 30.0–31.9 s | not sampled | the driver's rule of the time: awake two minutes in a row | `screenoff.xoyoAk/` |
+| 17:37 | 10.7 min | 36 / 5 | 200 in all 41 | 22, gaps 30.0–30.1 s | 93% of one core | stopped by me by mistake while changing that rule to seven minutes | `screenoff-restarted.WDfgAe/` |
+| 17:49 | 24.6 min | 70 / 24 | 200 in all 94 | 50, gaps 30.0–32.0 s | 93% of one core (1,378 s of 1,478 s) | charger unplugged at 18:13; the watcher stopped it, as told | `screenoff.BG7KOx/` |
+
+- **What this does show.** With main gone (killed at minute two in the 17:02 and 17:49 runs, `KILL BACKGROUND` in the exit records; killed by the system within 17 s in the 16:55 one), `:linux` held adj 200 alone for up to 33 minutes, its heartbeats never slipped by more than 2 s, and the guest kept a core busy. Row 1 of [hosting-recommendation.md](hosting-recommendation.md) §4 asked whether `:linux` falls from 200 to 905 by itself on a long run: it did not in these.
+- **What it does not show.** Sixty minutes; and a phone on battery. On the charger the phone barely suspends (6 s in 33 minutes, 6 s in 25), so nothing here says how a long command fares in deep doze, which is where the Step 3 runs lost time. The adb sampling every 15 s also keeps the link awake.
+- The driver waits for five idle minutes before it would turn the screen off; it never had to, the screen was already off at each start. It sent no key.
+- To finish it: `S24_SCREENOFF_AWAKE_SECONDS=420 check-s24.sh SERIAL ARCHIVE screenoff`, with the phone left alone for an hour, once on the charger and once off it.
 
 ## Scheduling of the two processes
 
@@ -307,4 +319,10 @@ With the user's own apps open (`MemAvailable` about 1.5 GiB of 6.95), the phone 
 
 ## The phone now
 
-The test app is installed and the screen-off check is using it as this is written; `/data/local/tmp/pi-linux/s24` holds the native files of this session. Both are removed when the check ends (`check-s24.sh SERIAL ARCHIVE cleanup`). The older files in `/data/local/tmp/pi-linux` (probe, step2a, from 18–20 November) are untouched.
+**Clean since 18:14.** When the charger was unplugged at 18:13 the watcher stopped the screen-off run and the cleanup phase ran (`build/s24/after-cleanup-2.txt`):
+
+- The test app `dev.geminixiang.pilinux.test` is uninstalled with its data. Step 3 had left it uninstalled, so it was not kept.
+- `/data/local/tmp/pi-linux/s24` is removed. The older files in `/data/local/tmp/pi-linux` (probe, step2a, from 18–20 November) are as they were.
+- No key was sent and nothing was shown on the screen in the second session; every request ran as a foreground service.
+
+The first session ended the same way at 13:34, after adb had been away from 13:10 (`build/s24/after-cleanup.txt`).

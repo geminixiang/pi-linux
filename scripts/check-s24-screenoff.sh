@@ -47,12 +47,13 @@ copy_file() {
         rm -f "$OUT/$1.incoming"; return 1
     fi
 }
-start=$SECONDS killed=0 gone=0 awake=0 outcome="no result within $window s"
-printf 'utc\tseconds\twakefulness\tmain_pid\tmain_adj\tlinux_pid\tlinux_adj\tbattery\n' > "$OUT/$id.timeline.tsv"
+start=$SECONDS killed=0 gone=0 awake=0 awake_since=0 outcome="no result within $window s"
+printf 'utc\tseconds\twakefulness\tmain_pid\tmain_adj\tlinux_pid\tlinux_adj\tbattery\tlinux_cpu_ticks\n' > "$OUT/$id.timeline.tsv"
 while (( SECONDS - start < window )); do
     sample=$("${adb[@]}" shell -T "for name in $pkg $pkg:linux; do p=\$(pidof \$name); if [ -n \"\$p\" ]; then
             printf '%s\t%s\t' \$p \$(run-as $pkg cat /proc/\$p/oom_score_adj 2>/dev/null || echo '?'); else printf -- '-\t-\t'; fi; done
-        dumpsys battery | awk '\$1 == \"level:\" { print \$2; exit }'") || sample=$'?\t?\t?\t?\t?'
+        printf '%s\t' \$(dumpsys battery | awk '\$1 == \"level:\" { print \$2; exit }')
+        p=\$(pidof $pkg:linux); if [ -n \"\$p\" ]; then awk '{ print \$14 + \$15 }' /proc/\$p/stat; else echo -; fi") || sample=$'?\t?\t?\t?\t?\t?'
     printf '%s\t%d\t%s\t%s\n' "$(date -u +%FT%TZ)" $((SECONDS - start)) "$(wakefulness || echo '?')" "$sample" >> "$OUT/$id.timeline.tsv"
     copy_file "$id.heartbeat.jsonl" || true
     if copy_file "$id.json"; then outcome=result; break; fi
@@ -62,9 +63,16 @@ while (( SECONDS - start < window )); do
         killed=1
     fi
     if [[ $(cut -f6 <<< "$(tail -1 "$OUT/$id.timeline.tsv")") == - ]]; then gone=$((gone + 1)); else gone=0; fi
-    # Two minutes awake in a row: the user has the phone, this is not a screen-off run.
-    if [[ $(cut -f3 <<< "$(tail -1 "$OUT/$id.timeline.tsv")") == Awake ]]; then awake=$((awake + 1)); else awake=0; fi
-    if (( awake >= 8 )); then outcome='the phone was in use'; break; fi
+    # Awake this long in a row (two minutes unless S24_SCREENOFF_AWAKE_SECONDS
+    # says otherwise): the user has the phone, this is not a screen-off run.
+    # Shorter looks at the phone stay in the run and are counted as awake samples.
+    if [[ $(cut -f3 <<< "$(tail -1 "$OUT/$id.timeline.tsv")") == Awake ]]; then
+        (( awake )) || awake_since=$SECONDS
+        awake=1
+    else
+        awake=0
+    fi
+    if (( awake && SECONDS - awake_since >= ${S24_SCREENOFF_AWAKE_SECONDS:-120} )); then outcome='the phone was in use'; break; fi
     if (( gone >= 2 )); then outcome='host disappeared'; break; fi
     sleep 15
 done
