@@ -15,6 +15,7 @@ source scripts/step3-device.sh
 printf 'Evidence: %s\n' "$OUT"
 DEVICE_NATIVE_DIR=/data/local/tmp/pi-linux/s24
 DEVICE_NATIVE_PREFIX=$DEVICE_NATIVE_DIR/
+DEVICE_STAGE_DIR=$DEVICE_NATIVE_DIR
 DEVICE_PAGE_BYTES=4096
 DEVICE_STRESS_SECONDS=${S24_STRESS_SECONDS:-600}
 # T1 forks the app process once per comparison: about 30 s in front, longer behind.
@@ -100,12 +101,15 @@ source scripts/device-guest.sh
 s24_fresh() {
     "${adb[@]}" shell -T "pm clear $pkg" > "$OUT/clear.txt"
     grep -qx Success "$OUT/clear.txt"
-    # Between two commands both processes are cached, and this phone kills
-    # cached processes for memory within seconds while the user has apps open
-    # (exit records: LOW_MEMORY). An open instance would go with them, so
-    # :linux stays a foreground service for the whole phase.
-    "${adb[@]}" shell -T "am start-foreground-service -n $pkg/.LinuxService" > "$OUT/hold.txt" 2>&1
+    s24_hold
     if (( $# )); then device_bootstrap "$@"; fi
+}
+# Between two commands both processes are cached, and this phone kills cached
+# processes for memory within seconds while the user has apps open (exit
+# records: LOW_MEMORY). An open instance would go with them, so :linux stays
+# a foreground service for the whole phase.
+s24_hold() {
+    "${adb[@]}" shell -T "am start-foreground-service -n $pkg/.LinuxService" > "$OUT/hold.txt" 2>&1
 }
 
 case $phase in
@@ -120,7 +124,16 @@ case $phase in
     kill) s24_fresh service; source scripts/check-emulator-kill.sh ;;
     cycles) s24_fresh service; source scripts/check-emulator-cycles.sh ;;
     startup) s24_fresh service; source scripts/check-emulator-startup.sh ;;
-    step8) s24_fresh service; source scripts/check-s24-step8.sh ;;
+    step8)
+        if [[ ${S24_STEP8_STAGED:-0} == 1 ]]; then
+            # Results of an earlier call would answer for this one's ids.
+            "${adb[@]}" shell -T "am force-stop $pkg; run-as $pkg rm -rf files/results"
+            s24_hold
+        else
+            s24_fresh service
+        fi
+        source scripts/check-s24-step8.sh ;;
+    sched) s24_fresh in service; source scripts/check-s24-sched.sh ;;
     screenoff) s24_fresh; source scripts/check-s24-screenoff.sh ;;
     *) echo "unknown phase: $phase" >&2; exit 2 ;;
 esac

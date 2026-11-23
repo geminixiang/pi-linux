@@ -41,7 +41,13 @@ run_guest() {
 }
 stage_guest() {
     local id=$1 host=$2 input=$3 dest=$4 mode=$5
-    "${adb[@]}" shell -T "run-as $pkg sh -c 'mkdir -p files/inputs && cat > files/inputs/$id'" < "$input"
+    if [[ -n ${DEVICE_STAGE_DIR:-} ]]; then
+        # Over a slow link adb push is several times faster than a shell pipe.
+        "${adb[@]}" push "$input" "$DEVICE_STAGE_DIR/$id" > /dev/null
+        "${adb[@]}" shell -T "chmod 644 $DEVICE_STAGE_DIR/$id && run-as $pkg sh -c 'mkdir -p files/inputs && cp $DEVICE_STAGE_DIR/$id files/inputs/$id' && rm $DEVICE_STAGE_DIR/$id"
+    else
+        "${adb[@]}" shell -T "run-as $pkg sh -c 'mkdir -p files/inputs && cat > files/inputs/$id'" < "$input"
+    fi
     app_run "$id" "$host" "${options[@]}" --es op stage --es source "$id" --es dest "$dest" --ei mode "$mode"
     check_result "$id" "$host" null
 }

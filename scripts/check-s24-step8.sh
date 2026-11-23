@@ -10,32 +10,37 @@ bins=(gh rg uv-musl jq)
 for input in "$step8/repo-full.tar" "$step8"/payload/bin/{gh,rg,uv-musl,jq} "$step8/npm-deps.tar"; do
     test -s "$input" || { echo "Missing Step 8 input: $input"; exit 1; }
 done
-# The fixtures of tests/step8 and the four static release binaries.
-payload=$(mktemp "$OUT/payload.XXXXXX")
-tar -cf "$payload" -C tests/step8 probe.sh data.json jit.cjs lines.txt rust-main.rs js go go-dep rust-dep \
-    -C "$PWD/$step8/payload" "${bins[@]/#/bin/}" -C "$PWD/$step8" npm-deps.tar
-stage_guest step8-repo "$host" "$step8/repo-full.tar" /step8-repo.tar 420
-stage_guest step8-payload "$host" "$payload" /step8.tar 420
-rm "$payload"
-"${adb[@]}" shell -T "run-as $pkg rm -r files/inputs"
-run_guest step8-unpack "$host" normal /bin/busybox sh -ec '
-    tar -xf /step8-repo.tar && rm /step8-repo.tar && mv /repo /step8-repo
-    mkdir /step8 && tar -C /step8 -xf /step8.tar && rm /step8.tar'
-check_result step8-unpack "$host" 0
-
-# The static binaries also run natively from the adb shell.
+# The fixtures of tests/step8 and the four static release binaries, compressed:
+# the link to the phone is the slow part and the binaries shrink to a third.
+# S24_STEP8_STAGED=1 continues in a store that already holds both trees.
 native=$DEVICE_NATIVE_DIR/step8
-"${adb[@]}" shell -T "mkdir -p $native"
-for name in "${bins[@]}"; do "${adb[@]}" push "$step8/payload/bin/$name" "$native/" > /dev/null; done
-"${adb[@]}" push tests/step8/data.json tests/step8/lines.txt "$native/" > /dev/null
-"${adb[@]}" shell -T "chmod 755 ${bins[*]/#/$native/}"
+if [[ ${S24_STEP8_STAGED:-0} != 1 ]]; then
+    payload=$(mktemp "$OUT/payload.XXXXXX")
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf "$payload" -C tests/step8 probe.sh data.json jit.cjs lines.txt rust-main.rs js go go-dep rust-dep \
+        -C "$PWD/$step8/payload" "${bins[@]/#/bin/}" -C "$PWD/$step8" npm-deps.tar
+    stage_guest step8-repo "$host" "$step8/repo-full.tar" /step8-repo.tar 420
+    stage_guest step8-payload "$host" "$payload" /step8.tar.gz 420
+    "${adb[@]}" shell -T "run-as $pkg rm -r files/inputs"
+    run_guest step8-unpack "$host" normal /bin/busybox sh -ec '
+        tar -xf /step8-repo.tar && rm /step8-repo.tar && mv /repo /step8-repo
+        mkdir /step8 && tar -C /step8 -xzf /step8.tar.gz && rm /step8.tar.gz'
+    check_result step8-unpack "$host" 0
+    # The static binaries also run natively from the adb shell.
+    "${adb[@]}" shell -T "rm -rf $native && mkdir -p $native"
+    "${adb[@]}" push "$payload" "$native/payload.tar.gz" > /dev/null
+    rm "$payload"
+    "${adb[@]}" shell -T "cd $native && tar -xzf payload.tar.gz && rm payload.tar.gz"
+fi
+run_guest step8-tidy "$host" normal /bin/busybox find /step8 -name '._*' -delete
+check_result step8-tidy "$host" 0
+"${adb[@]}" shell -T "cd $native/bin && chmod 755 ${bins[*]} && ls -l ${bins[*]} ../data.json ../lines.txt" > "$OUT/native-files.txt"
 native_run() {
     local label=$1 i=$2 command
     case $label in
-        gh) command='./gh --version' ;;
-        rg) command="./rg -n '^alpha' lines.txt" ;;
-        uv-musl) command='./uv-musl --version' ;;
-        jq) command="./jq -c '.x | add' data.json" ;;
+        gh) command='bin/gh --version' ;;
+        rg) command="bin/rg -n '^alpha' lines.txt" ;;
+        uv-musl) command='bin/uv-musl --version' ;;
+        jq) command="bin/jq -c '.x | add' data.json" ;;
         *) return 0 ;;
     esac
     "${adb[@]}" shell -T "cd $native && time $command" > "$OUT/$label.$i.native.stdout" 2> "$OUT/$label.$i.native.time"
@@ -102,18 +107,18 @@ for label in $cases; do
         *) reps=${S24_STEP8_REPS:-3} ;;
     esac
     s24_guard > /dev/null
-    reset "$label" "$label-profile"
+    reset "$label" "$label-p"
     EMU_PROFILE=$label
     # A build's memory event stream is too large to keep: totals only there.
     case $label in go-build|go-test|cargo-build|cargo-test) EMU_PROFILE_SUMMARY=1 ;; esac
-    timed "$label.profile" 0 "${args[@]}"
+    timed "$label-profile" 0 "${args[@]}"
     unset EMU_PROFILE EMU_PROFILE_SUMMARY
     collect_profile "$label"
     for ((i = 1; i <= reps; i++)); do
-        reset "$label" "$label-$i"
+        reset "$label" "$label-r$i"
         native_run "$label" "$i"
-        timed "$label.$i" 0 "${args[@]}"
+        timed "$label-$i" 0 "${args[@]}"
     done
-    tail -c 300 "$OUT/$label.profile.stdout"
+    tail -c 300 "$OUT/$label-profile.stdout"
 done
 return "$failed"
