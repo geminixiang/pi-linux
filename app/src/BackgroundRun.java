@@ -97,29 +97,37 @@ final class BackgroundRun {
         return key.equals("status") ? b.getInt(key) : b.getLong(key);
     }
 
-    // Each trial starts a fresh instance and runs only its first task, pl-1.
+    // Each trial starts a fresh instance and runs one guest task. Its worker
+    // thread is named pl-<guest pid>: pl-2 since PID 1 became the virtual
+    // reaper, so take the lowest pl-<number> instead of a fixed name.
     // This progress sample uses Linux accounting ticks; the result uses the worker's exact clock.
     private static Long workerCpuNs() {
         long hz = Os.sysconf(OsConstants._SC_CLK_TCK);
         if (hz <= 0) return null;
+        java.util.regex.Pattern worker = java.util.regex.Pattern.compile(" \\(pl-(\\d+)\\)$");
+        long lowest = Long.MAX_VALUE;
+        Long cpu = null;
         try (var tasks = Files.newDirectoryStream(Path.of("/proc/self/task"))) {
             for (Path task : tasks) {
                 try {
                     String stat = Files.readString(task.resolve("stat"));
                     int end = stat.lastIndexOf(')');
-                    if (end < 0 || !stat.substring(0, end + 1).endsWith(" (pl-1)")) continue;
+                    if (end < 0) continue;
+                    var name = worker.matcher(stat.substring(0, end + 1));
+                    if (!name.find() || Long.parseLong(name.group(1)) >= lowest) continue;
                     // After comm: field 3 is index 0, so utime/stime are indices 11/12.
                     String[] values = stat.substring(end + 2).trim().split(" +");
                     long ticks = Long.parseLong(values[11]) + Long.parseLong(values[12]);
-                    return ticks * 1_000_000_000L / hz;
-                } catch (IOException e) {
+                    lowest = Long.parseLong(name.group(1));
+                    cpu = ticks * 1_000_000_000L / hz;
+                } catch (IOException | NumberFormatException e) {
                     // A thread may have exited between directory enumeration and read.
                 }
             }
         } catch (IOException e) {
             Log.w(TAG, "reading guest CPU progress", e);
         }
-        return null;
+        return cpu;
     }
 
     private static void beat(Path path, String event, Sample sample, Long cpuNs) throws IOException, JSONException {

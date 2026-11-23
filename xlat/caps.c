@@ -38,8 +38,8 @@ uint64_t xl_host_hwcap(void) {
 }
 
 uint64_t xl_guest_hwcap(void) {
-    // Step 6 T1 passed these classes on macOS and in the 16 KiB Android
-    // emulator's app and service processes. The S24 still needs its own run.
+    // Step 6 T1 passed these classes on macOS, in the 16 KiB Android emulator
+    // and on the S24, in the app and service processes (docs/s24-results.md).
 #if defined(__APPLE__) || defined(__ANDROID__)
     return xl_host_hwcap() & (XL_HWCAP_BASE | XL_HWCAP_AES | XL_HWCAP_PMULL |
         XL_HWCAP_SHA1 | XL_HWCAP_SHA2 | XL_HWCAP_SHA512 | XL_HWCAP_CRC32 | XL_HWCAP_ATOMICS);
