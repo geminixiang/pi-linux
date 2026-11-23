@@ -26,9 +26,11 @@ fn nanos(time: Duration) -> Option<u64> { time.as_nanos().try_into().ok() }
 
 impl Vdso {
     pub(crate) fn new(mm: &Mm) -> Result<Option<Self>, i32> {
-        // A host/device must pass the standalone native counter probe before
-        // enabling this on a new host. Android is cross-built, not device-tested.
-        if !cfg!(target_os = "macos") || std::env::var_os("PL_DISABLE_VDSO").is_some() { return Ok(None); }
+        // A host must pass the native counter probe (tests/counter-native.c)
+        // before it is added here. macOS: Apple M4. Android: the S24, both app
+        // processes, each core they may use (docs/s24-results.md); other Linux: not yet.
+        let tested = cfg!(any(target_os = "macos", target_os = "android"));
+        if !tested || std::env::var_os("PL_DISABLE_VDSO").is_some() { return Ok(None); }
         let hz: u64;
         unsafe { std::arch::asm!("mrs {0}, cntfrq_el0", out(reg) hz, options(nostack, preserves_flags)); }
         if !(1_000_000..=8_000_000_000).contains(&hz) { return Err(crate::abi::ENOTSUP); }
