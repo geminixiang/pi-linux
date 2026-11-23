@@ -134,6 +134,14 @@ case $phase in
         fi
         source scripts/check-s24-step8.sh ;;
     sched) s24_fresh in service; source scripts/check-s24-sched.sh ;;
+    # One command in the :linux store the previous phase left, for a diagnosis.
+    # S24_RUN_SH is the shell text, S24_RUN_FILE an optional file staged as /diag.
+    run)
+        "${adb[@]}" shell -T "am force-stop $pkg; run-as $pkg rm -rf files/results"
+        s24_hold
+        if [[ -n ${S24_RUN_FILE:-} ]]; then stage_guest run-stage service "$S24_RUN_FILE" /diag 420; fi
+        APP_TIMEOUT=${S24_RUN_TIMEOUT:-120} EMU_VISIBLE=1 run_guest run service normal /bin/sh -c "${S24_RUN_SH:?}"
+        jq -c '{status, run_ns}' "$OUT/run.json"; cat "$OUT/run.stdout"; tail -5 "$OUT/run.stderr" ;;
     screenoff) s24_fresh; source scripts/check-s24-screenoff.sh ;;
     *) echo "unknown phase: $phase" >&2; exit 2 ;;
 esac

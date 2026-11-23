@@ -1,24 +1,20 @@
 # The deferred S24 cases
 
-**Stopped at 13:10 on 2026-11-23, unfinished.** The phone left its Wi-Fi during Step 8 and wireless adb dropped. It came back at 13:33 and the cleanup ran then: the test app is uninstalled and `/data/local/tmp/pi-linux/s24` is gone. See [The phone now](#the-phone-now).
+**Run on 2026-11-23 in two sessions with the phone; everything on the lists has run except the 60-minute screen-off check (started at 17:00, not finished as this is written).** One case does not pass: one Python test of 1,183 fails on a 1 ms timing tolerance. Nothing needed a design change.
 
-**Everything that ran passed**, in the app process and in `:linux` where both were asked for:
-
-- **Step 1.** T1 with crypto, LSE and SIMD; guest `AT_HWCAP` equals the tested mask; SHA3, SM4 and SVE raise guest `SIGILL`. `CNTFRQ_EL0`/`CNTVCT_EL0` pass on every core, so **the vDSO is now advertised on Android** and its fixtures pass.
-- **Step 4.** Bootstrap and manifest, `apk`, 1,000 × `busybox true` at 0.85× native, kill of the real worker.
-- **Step 5.** Dual view, `B` patch stress, publication; thread fixture; 30 s stress with the pool audit.
+- **Step 1.** T1 with crypto, LSE and SIMD passes in both processes; guest `AT_HWCAP` equals the tested mask; SHA3, SM4 and SVE raise guest `SIGILL`. `CNTFRQ_EL0`/`CNTVCT_EL0` pass on every core, so **the vDSO is now advertised on Android** and its fixtures pass.
+- **Step 4.** Bootstrap and manifest, `apk`, BusyBox suite with the VM's 13 failures (653 s), 1,000 × `busybox true` at 0.85× native, kill of the real worker.
+- **Step 5.** Dual view, `B` patch stress, publication; thread fixture; ten-minute stress with the pool audit.
 - **Step 6.** DNS, socket options, netlink, `wget`, `apk update`, `apk add curl`, `curl` over HTTPS, 100 MiB hash, EVP at 0.93–1.79× native.
-- **Step 7.** Install tree, Python smoke, Git ids, clone, curl index, kill during install. **`python3 -c pass` takes 250 ms cold and 228 ms on the second start, against the 1 s budget.**
-- **Step 8.** `node -e` 0.8 s, `npm install` 15.8 s, `npm test` 10.7 s, `go version` 0.2 s, `cargo build` 6.9 s, and the three toolchain installs.
+- **Step 7.** Install tree, Python smoke, Git ids, clone, curl index, kill during install, 100 install/uninstall cycles with the store flat. **`python3 -c pass` takes 212–250 ms cold and 193–228 ms on the second start, against the 1 s budget.** The seven-module suite: 1,182 of 1,183 outcomes equal; `test_timerfd_ns_TFD_TIMER_ABSTIME` fails about one run in ten ([why](#the-one-python-difference)).
+- **Step 8.** All of the user's tools work. **`go build` fits the 889 MiB pool (peak 349 MiB) and takes 200–246 s;** `go test` 211–218 s, `cargo test` 8.8 s, `cargo build` 6.9 s, `npm install` 15.8 s, `node -e` 0.8 s, `gh` 0.8 s, `uv` 0.18 s, `rg` and `jq` 0.07 s.
+- **`bc` pipeline.** 5.1× native at the reduced bound and 10.1× at the full one: the emulator's 84× is not what the phone does.
 
-**Not run** (section 8): the BusyBox suite to the end, the ten-minute stress, the seven-module Python suite, the 100 cycles, `go build`, `go test`, `cargo test`, `gh`/`rg`/`uv`/`jq`, the `bc` pipeline with a native arm, and the 60-minute screen-off check.
-
-**Two findings about hosting that were not on the list:**
+**Three things about hosting that were not on the list:**
 
 - With the user's apps open, Android killed both idle test processes for memory **within seconds** of a command, not after minutes ([below](#android-killed-both-idle-processes-for-memory-within-seconds)).
-- With an activity visible, `:linux` ran the same eight-thread work at **a quarter** of the app process's rate ([Scheduling](#scheduling-of-the-two-processes)).
-
-No failure needed a design change.
+- `:linux` runs the eight-thread fixture at **a quarter** of the rate of the app process with its activity visible, whether `:linux` is behind that activity or a foreground service ([Scheduling](#scheduling-of-the-two-processes)).
+- Go is the one tool that is slow enough to matter: three to four minutes for a small program, 4 to 8 times the Mac guest.
 
 ## Device and method
 
@@ -32,9 +28,10 @@ No failure needed a design change.
 | Code | main at `2f171d1` and later (page-granular code invalidation, vDSO, orphan reclamation, shared file mappings) |
 
 - **Driver.** `scripts/check-s24.sh SERIAL ARCHIVE PHASE` runs one phase per call from the test package's own empty data directory (`pm clear` of the test package, then the C ABI bootstrap). It reuses the emulator phase scripts of [emulator-results.md](emulator-results.md); what differed between the two devices became a parameter (native directory, stress duration, host page size).
-- **How a command is hosted.** A phase asks for a visible activity. The driver gives it one only while the phone is awake, unlocked and showing the launcher; otherwise the main process runs the request as a foreground service (`LocalForeground`) and binds `:linux` from there. The first phases (oracles, capabilities, kill, 30 s stress, network) ran behind a visible activity. From Step 7 on the user had another app open, so everything ran as a foreground service. The two states schedule differently, see [Scheduling](#scheduling-of-the-two-processes).
-- **Power.** The brief said the phone was on the charger. It was not until 12:24 (34% falling to 25%), and it was unplugged again at 13:08 at 82%, so the last Step 8 cases (`go version` to `cargo build`) ran on battery. Until then the long runs were held back and a 20% floor was enforced; the order of the short cases follows the brief, the long runs came after power arrived.
-- **The phone.** No setting was changed, no other package was touched, no sound was played. Cleanup ran at 13:34, see [The phone now](#the-phone-now).
+- **How a command is hosted.** A phase asks for a visible activity. In the morning the driver gave it one while the phone was awake, unlocked and showing the launcher (oracles, capabilities, kill, 30 s stress, network); from Step 7 on, and for the whole afternoon, the main process ran every request as a foreground service (`LocalForeground`) and bound `:linux` from there, with nothing on the screen. `:linux` itself is held as a foreground service for the length of a phase. The two states schedule differently, see [Scheduling](#scheduling-of-the-two-processes).
+- **Power.** The brief said the phone was on the charger. In the morning it was not until 12:24 (34% falling to 25%), and it was unplugged again at 13:08; the long runs were held back and the short cases of every step came first. In the afternoon it was on the charger from 15:00 and everything from the Step 8 binaries to the BusyBox suite ran in the order the user gave.
+- **Two sessions.** 11:50–13:10, until the phone left its Wi-Fi (adb dropped, cleanup at 13:34), and from 14:58. The app was installed again for the second session.
+- **The phone.** No setting was changed, no other package was touched, no sound was played. See [The phone now](#the-phone-now).
 - **Evidence** is local under `build/s24/` (not in git), one directory per phase call, named below.
 
 ## 1. Instruction oracle, counter and vDSO
@@ -81,9 +78,9 @@ The loader now advertises the vDSO on Android (`2f171d1`). Before and after, on 
 | --- | --- | --- | --- | --- |
 | Bootstrap through `pl_file_write` and guest `tar`, both processes | **Pass.** 515-entry manifest `d423d2b2…17ef` in both, equal to the VM. App 0.50–0.65 s, `:linux` 0.73–0.79 s from dispatch to result (three runs each) | same hash | same hash | every phase directory, `{in,service}.tree` |
 | Reopen, `apk --version`, `apk info` | **Pass, both processes:** stdout equal to the VM, empty stderr. Reopen 10–33 ms, each command 40–52 ms | pass | pass | `caps.RyMJut/{in,service}-apk-*` |
-| 1,000 × `busybox true` in one shell, `:linux`, against the same loop natively (adb shell, pinned BusyBox and musl loader) | **Pass, 0.85× native by medians** (5.07 s guest, 5.98 s native; five pairs, all exit 0). Pairs, native/guest s: 6.07/5.36, 5.98/4.66, 6.05/5.26, 2.17/2.47, 5.71/5.07 | — | 0.19 / 0.588 s, 3.10× | `busybox.rWAxqy/{native,service}-true-*` |
+| 1,000 × `busybox true` in one shell, `:linux`, against the same loop natively (adb shell, pinned BusyBox and musl loader) | **Pass, 0.85× native by medians** (5.07 s guest, 5.98 s native; five pairs, all exit 0). Pairs, native/guest s: 6.07/5.36, 5.98/4.66, 6.05/5.26, 2.17/2.47, 5.71/5.07. A second set in the afternoon gave the same medians, 5.98 and 5.06 s (1.97/3.19, 3.17/5.06, 6.08/4.72, 5.98/5.14, 6.31/5.32) | — | 0.19 / 0.588 s, 3.10× | `busybox.rWAxqy/`, `busybox.m0Mtds/` `{native,service}-true-*` |
 | Kill of the real worker during the offline Step 4 install | **Pass.** `SIGKILL` (exit record: `SIGNALED`, status 9) 271,600 journal bytes into the install; main lived, kept the partial output (184 bytes) and reported `service disconnected` with no wait status; `fsck`: 0 tail bytes, 200 garbage objects removed, 0 torn, 0 missing; a new worker opened in 42 ms and ran `apk info` | 1,000 kills | one trial | `kill.F8R06q/kill-step4*` |
-| BusyBox upstream suite, failure parity | **Not completed.** 135 result lines, all `PASS`, up to `bc ibase`; stopped in the first large `bc` test (section 7) | 13 failures on both sides | 13, in 1,152 s | `busybox.rWAxqy/service-suite.partial.stdout` |
+| BusyBox upstream suite, failure parity, `:linux` | **Pass.** The same 13 distinct failures as the VM; 897 passes, 25 skipped, 1 untested; 653.0 s. (A morning attempt on battery was stopped in the first large `bc` test.) | 13 failures on both sides | 13, in 1,152 s | `busybox.m0Mtds/service-suite.*` |
 
 - **`busybox true` is slow natively on this phone, not fast in the guest.** A native `fork` and `exec` of the pinned binary costs 6 ms here (4.9 s of the 6.0 s is system time) against 0.19 ms on the emulator and 2.0–3.4 ms in the Step 2b runs on this same phone. The guest pays 5 ms per run; on the emulator it paid 0.6 ms. The fourth pair shows both arms 2.5 times faster for a moment, so the phone's own state (it was discharging at 30% and in use) moves the numbers more than the translator does. The 5× budget is met with a wide margin; the absolute 5 ms is the number to keep for short commands.
 - The kill script needed one change for current main: `pl_close` now seals a short journal instead of emptying it, so the script counts 1,000 bytes from the sealed length (`d46f799`).
@@ -95,7 +92,7 @@ The loader now advertises the vDSO on Android (`2f171d1`). Before and after, on 
 | Dual view, `B` patch stress, publication | **Pass in both processes** (section 1) | pass | pass | `oracles.rEfDgq/{in,service}-shared.stdout` |
 | Contention, TLS and futex fixture against native | **Pass in both processes:** output and exit equal to the native run on the phone | pass | pass | `stress.MwzLNX/*-threads.stdout` |
 | Eight-thread stress, 30 s, both processes, with the pool audit | **Pass in both.** Each run checks its own atomic count and copy-on-write contents; the audit found every reference consistent and two frames left (root and vvar) | — | pass at 30 s | `stress.MwzLNX/` |
-| Eight-thread stress, 10 minutes, `:linux`, with the pool audit | **Not run** (section 8) | pass, 600 s | not run | — |
+| Eight-thread stress, 10 minutes, `:linux`, with the pool audit | **Pass.** Exit 0 after 600 s: 607,035,904 checked increments, 2,371,234 map/unmap rounds, 74,106 fork/wait pairs; the audit found every reference consistent and two frames left (root and vvar) | pass: 4,379,019,008 / 17,105,543 / 534,553 | not run | `stress.NOLOmj/` |
 
 30 s run, activity visible:
 
@@ -105,8 +102,17 @@ The loader now advertises the vDSO on Android (`2f171d1`). Before and after, on 
 | App process | 105,000,960 / 410,160 / 12,821 | 31.69 s | 5.76 s | 14.92 / 17.08 s | 455,935 | 392 KiB |
 | `:linux` | 26,576,128 / 103,813 / 3,248 | 33.28 s | 6.33 s | 16.45 / 18.27 s | 116,094 | 328 KiB |
 
-- **In the app process the guest does 94% of the native work.** Native spends its time in the phone's kernel (`mmap`, `fork`: 56.5 s of system time over eight threads); the guest does those in its own kernel. On the emulator the same guest did a quarter of native.
-- **`:linux` did a quarter of the app process in the same phase.** It is the same library and the same fixture; the difference is where Android lets each process run ([Scheduling](#scheduling-of-the-two-processes)). The sums overlap across threads and are not wall time.
+Ten-minute run, `:linux` as a foreground service (afternoon, on the charger):
+
+| Arm | Atomic increments / map rounds / fork pairs | Profile wall | Contended kernel-lock sum | Lease drain / stop-to-resume sums | Stops | Guest pool peak |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Native (adb shell), 30 s | 116,538,880 / 455,230 / 14,230 | 30.07 s (50.5 s system) | — | — | — | — |
+| `:linux`, 600 s | 607,035,904 / 2,371,234 / 74,106 | 602.90 s | 121.40 s | 321.76 / 358.84 s | 2,649,267 | 524 KiB |
+
+Per second that is 1.01 M increments in `:linux` against 3.88 M natively (26%) and 7.3 M for the Mac guest. The stops cost 135 µs each from request to resume (19 µs on the Mac).
+
+- **In the app process the guest does 94% of the native work** (30 s run). Native spends its time in the phone's kernel (`mmap`, `fork`: 56.5 s of system time over eight threads); the guest does those in its own kernel. On the emulator the same guest did a quarter of native.
+- **`:linux` did a quarter of the app process in the same phase, and the same rate again in the ten-minute run:** 0.89 M increments per second behind a visible activity, 1.01 M as a foreground service, against 3.5 M in the app process. It is the same library and the same fixture; the difference is where Android lets each process run ([Scheduling](#scheduling-of-the-two-processes)). The sums overlap across threads and are not wall time.
 
 ## 4. Step 6
 
@@ -143,12 +149,12 @@ All in `:linux`, hosted as a foreground service (the user had another app in fro
 | --- | --- | --- | --- |
 | Offline `apk add python3 git curl` | **Pass.** Output equal to the VM; 2,215-entry manifest `98e55c0b…5a22`, the VM's. 2.54 s (2.64 s in the kill control) | same hash, 1.69 s; VM 0.38 s | same hash, 3.71 s |
 | Python smoke (imports, thread, subprocess) | **Pass:** `2d711642 b'hi\n'`, 1.04 s | pass | pass, 0.84 s |
-| Seven-module Python suite | **Not run** (section 8) | 1,183 tests, 117 skips, same outcomes | same, 321 s |
+| Seven-module Python suite | **One difference in 1,183 tests.** 117 skips and 1,182 outcomes equal to the VM; `test_os.TimerfdTests.test_timerfd_ns_TFD_TIMER_ABSTIME` fails on a 1 ms tolerance ([below](#the-one-python-difference)). 235.8 s (`step7.HLjNsP/`) | 1,183 tests, 117 skips, same outcomes | same, 321 s |
 | Git init, add, commit, log, status; gc | **Pass:** commit `72fbe498…29a7`, tree `16463c06…2393`, blob and post-gc object set equal to the VM; 0.49 s and 0.57 s | same ids | same ids |
 | HTTPS shallow clone | **Pass:** HEAD `b3cbd5bb…4cdf` and the same four objects, 1.91 s | same | same, 1.60 s |
 | Curl package index over HTTPS | **Pass:** bytes equal to the VM's main index fetched the same hour (`ef12e143…001e`), 1.36 s | byte equal | byte equal, 1.12 s |
 | Kill of the real worker during the Step 7 install | **Pass.** `SIGKILL` 11,265 journal bytes into the install; main kept the partial output and reported the disconnect; `fsck`: 0 tail, 1 garbage object, 0 torn, 0 missing; reopen in 66 ms (`kill.F8R06q/kill-step7*`) | 1,000 kills | one trial |
-| 100 install/uninstall cycles | **Not run** (section 8) | — | flat after cycle 1: 122 objects |
+| 100 install/uninstall cycles of Python, Git and curl, one worker and instance | **Pass, flat.** From cycle 1 to cycle 100: 122 objects, 36,601,080 payload bytes, 37,012 KiB allocated, unchanged. Whole store 37,319–45,395 KiB with the bounded journal (0.14–8.33 MB); after close 37,931 KiB with a 587,879-byte sealed journal. Retained pool 2.82 MiB throughout, high-water 49.63 MiB. About 8 minutes (`cycles.LJYRqi/cycles.tsv`) | — | the same 122 objects and 36,601,080 bytes |
 
 ### `python3 -c pass` against the 1 s budget
 
@@ -157,6 +163,7 @@ All in `:linux`, hosted as a foreground service (the user had another app in fro
 | | Open | First `python3 -c pass` | Second, same instance |
 | --- | ---: | ---: | ---: |
 | S24, five pairs | 42.6–67.0 ms, median 52.9 | 221.7–308.5 ms, **median 249.6** | 176.1–272.0 ms, **median 227.8** |
+| S24, five more pairs in the afternoon (`step7.HLjNsP/`) | 53.8–77.6 ms, median 56.3 | 204.4–294.4 ms, **median 212.0** | 179.8–205.8 ms, **median 192.6** |
 | Mac | 33.6 ms | 65.0 ms | 60.8 ms |
 | Emulator, clean reopen | 18.9 ms | 585.6 ms | 551.1 ms |
 
@@ -175,67 +182,99 @@ One profiled run per workload. Columns as in [emulator-results.md](emulator-resu
 | Git gc | 0.57 s | 2.95 | 4.38 / 23,834 | 4 | 2.98 | 0 |
 | HTTPS clone | 1.91 s | 8.39 | 13.35 / 79,500 | 5 | 8.91 | 1 / 168 µs |
 | Curl index | 1.36 s | 7.89 | 8.35 / 51,999 | 2 | 6.68 | 0 |
+| Seven-module Python suite | 235.8 s | 24.17 | 32.45 / 195,610 | 5 | 61.73 | 72,270 (3,896 with a runner) / 0.55 s |
 
-The code and pool figures are within 1% of the Mac's and the emulator's for the same workloads, as they should be: they count guest pages and emitted bytes, not time. The 256 MiB floor and the 1/8 rule stand for Step 7.
+The code and pool figures of the short workloads are within 1% of the Mac's and the emulator's, as they should be: they count guest pages and emitted bytes, not time. The suite differs a little (32.5 MiB of code in the instance against 27.9, pool 61.7 against 71.4 MiB). The 256 MiB floor and the 1/8 rule stand for Step 7. Lease drain in the suite summed to 0.55 s of 242 s sampled (0.2%), longest 5.3 ms: the lease protocol stays as decided.
+
+### The one Python difference
+
+`test_timerfd_ns_TFD_TIMER_ABSTIME` reads `CLOCK_REALTIME`, arms a timerfd one second ahead of that reading, reads the timer back and requires the remaining time to be within 1 ms of one second. In the suite the phone measured 1,095,573 ns. **It is the time the three calls take, not a wrong clock:**
+
+- Run alone in ten fresh interpreters in the same store, the test passed nine times and failed once (`build/s24/run.*`, the later one).
+- A probe in the same store (`build/s24/clockdiag.py`, 3,000 samples per clock): the vDSO clock and the `clock_gettime` syscall never disagree in order; a syscall read lands 10 µs after the vDSO read before it and 14 µs before the one after it, for `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
+- 300 warm repetitions of the test's three calls: the timer's remaining time differs from the elapsed time around the calls by 3 µs (median); the calls take 30 µs at the median, 87 µs at the 99th percentile and 0.86 ms at worst.
+
+So a warm call sequence is far inside the tolerance and a cold one (first use of those paths in a new interpreter, on a core of the foreground set) is sometimes just outside it. The Mac and the emulator passed this test. It is not on the list of exclusions; whether to exclude it, accept it, or look at the cold path is for the user.
 
 ## 6. Step 8, the user's tools
 
-`:linux` as a foreground service, one store holding all three toolchains, installed offline from the signed snapshot of [step8-results.md](step8-results.md) (the same package bytes as the Mac and the VM), pool 889 MiB. Each timed command opens the instance, runs and closes it; the times below are spawn to exit, the open is separate (47–180 ms with this store). Evidence: `build/s24/step8.7d8rGo/` (Node and the Go install) and `build/s24/step8.1SDAEA/` (the rest). **The run was cut after `cargo build`: the phone left its Wi-Fi at about 13:10 and adb went with it.**
+**All pass, and Go fits: `go build` peaks at 349 MiB of the 889 MiB pool and takes 200–246 s.** `:linux` as a foreground service, one store per session, toolchains installed offline from the signed snapshot of [step8-results.md](step8-results.md) (the same package bytes as the Mac and the VM). Each timed command opens the instance, runs and closes it; the times are spawn to exit, the open is separate (23–180 ms). Medians of three quiet runs unless said. Evidence in `build/s24/`: `step8.7d8rGo/` and `step8.1SDAEA/` (morning: Node, installs, `cargo build`), `step8.yhXzId/` (the four static binaries), `step8.9KGlMI/` (`cargo test`, Go).
 
-| Check | S24 result | S24 time | Mac guest (latest in its page) | VM native |
-| --- | --- | ---: | ---: | ---: |
-| `apk add nodejs npm` | pass | 3.15 s | 2.18 s | 0.42 s |
-| `node -e` | pass, prints `6` | 0.80 s (0.79–0.89, three runs) | 0.24 s | 0.03–0.05 s |
-| V8 optimize/deoptimize | pass, `optimize, deoptimize, optimize: 42` | 1.19 s (1.17–1.23) | 0.51 s | 0.03 s |
-| `npm install` | pass, `added 3 packages in 13s` | 15.8 s (one profiled run) | 2.96 s | 0.36 s |
-| `npm test` (staged dependencies) | pass | 10.65 s (10.2–11.1) | 4.7 s | 0.17–0.19 s |
-| `apk add go` | pass | 10.96 s | 6.18 s | 1.30 s |
-| `go version` | pass, `go1.26.11 linux/arm64` | 0.20 s | 0.10 s with open and close | 0.007 s |
-| `apk add rust cargo` | pass | 7.26 s | 5.60 s | 1.78 s |
-| `rustc --version`, `cargo --version` | pass, 1.96.1 | 0.62 s | 0.26 s | 0.03 s |
-| `cargo new` | pass | 0.40 s (profiled) | 0.18 s | 0.01 s |
-| `cargo build` and run | pass, prints `rust: 42` | 6.86 s (one profiled run) | 1.55–2.2 s | 0.18 s |
-| `cargo test`; `go build`, `go test`; `gh`, `rg`, `uv`, `jq` | **not run** | — | | |
+| Check | S24 result | S24 time | Native on the S24 | Mac guest (latest in its page) | VM native |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `jq` filter | pass, `42`, equal to native | 0.064 s (0.059–0.065) | 0.01 s | 0.014 s | 0.004 s |
+| `rg` search | pass, `1:alpha 42`, equal to native | 0.073 s (0.071–0.091) | under 0.01 s | 0.031 s | 0.001 s |
+| `uv --version` (musl) | pass, `uv 0.9.16`, equal to native | 0.176 s (0.175–0.186) | 0.01–0.02 s | 0.077 s | 0.004 s |
+| `gh --version` | pass, `2.83.2`, equal to native | 0.81 s (0.81–0.86) | 0.07–0.12 s | 0.26 s | 0.03 s |
+| `node -e` | pass, prints `6` | 0.80 s (0.79–0.89) | — | 0.24 s | 0.03–0.05 s |
+| V8 optimize/deoptimize | pass, `optimize, deoptimize, optimize: 42` | 1.19 s (1.17–1.23) | — | 0.51 s | 0.03 s |
+| `npm install` | pass, `added 3 packages in 13s` | 15.8 s (one profiled run) | — | 2.96 s | 0.36 s |
+| `npm test` (staged dependencies) | pass | 10.65 s (10.2–11.1) | — | 4.7 s | 0.17–0.19 s |
+| `go version` | pass, `go1.26.11 linux/arm64` | 0.20 s (one run) | — | 0.10 s with open and close | 0.007 s |
+| `go build` and run, cold cache | **pass, `hello step8`** | **199.7 s profiled, 246.3 s quiet** (one each) | — | 31.8–39.7 s | 3.8–4.5 s |
+| `go test`, cold cache | **pass, `TestLoopback` and `TestAsyncPreemption`** | **210.5 s profiled, 217.9 s quiet** (one each) | — | 48.3 s | 5.4 s |
+| `rustc --version`, `cargo --version` | pass, 1.96.1 | 0.62 s (one run) | — | 0.26 s | 0.03 s |
+| `cargo new` | pass | 0.40 s (two profiled runs) | — | 0.18 s | 0.01 s |
+| `cargo build` and run | pass, prints `rust: 42` | 6.86 s (one profiled run) | — | 1.55–2.2 s | 0.18 s |
+| `cargo test` | pass, `adds_inputs ... ok` | 8.81 s (8.51–9.10) | — | 2.19 s | 0.18 s |
+| `apk add nodejs npm` / `go` / `rust cargo` | pass | 3.15 s / 5.96 and 10.96 s / 7.26 and 7.80 s | — | 2.18 / 6.18 / 5.60 s | 0.42 / 1.30 / 1.78 s |
 
-- **Nothing here could be timed natively on the phone.** Node, Go and Rust are Alpine packages with a musl loader path Android does not have. The four static binaries can run from the adb shell and are staged there for a native arm; the run stopped before them.
-- **Everything that ran passes, at 1.3 to 5 times the Mac guest's time** (the installs at the low end, `npm install` at the high end). The S24's cores are slower than an M4, and `:linux` as a foreground service is kept off the prime core (below). For a Bot these are usable times except `npm install` (16 s for three packages) and `npm test` (11 s).
-- `npm install` includes the registry; the phone's link was slow that hour (section 4), so part of the 15.8 s is network. The profile attributes 7.2 s to translated code and 3.8 s to translation of 16.6 s sampled.
+- **Native arm.** Only the four static binaries can run natively on Android (from the adb shell, same files). The shell's `time` has 10 ms steps, so their ratios are rough: the guest costs 50–170 ms more than native for the three small tools and 0.7 s more for `gh`. Node, Go and Rust are Alpine packages behind a musl loader path Android does not have: absolute times only.
+- **Go is the slow one: 4 to 8 times the Mac guest, 39 to 65 times the VM.** The profile of `go build` attributes 108 s of 200.6 s sampled to translated code, 46.6 s to waiting for the kernel lock, 15.3 s to translation and 12.9 s to the translator lock. The other tools are 2 to 5 times the Mac guest (the installs 1.0 to 1.8).
+- **Heat.** The battery went from 35 to 42.5 °C during the four Go runs, on the charger. The quiet build was slower than the profiled one before it (246 against 200 s); I did not separate throttling from other causes.
+- `npm install` includes the registry over a link that was slow that hour (section 4); its profile attributes 7.2 s to translated code and 3.8 s to translation of 16.6 s sampled.
 
-Profiled runs (one each):
+Profiled runs (one each). The memory profile of a build keeps totals only, so the code columns are empty there:
 
 | Workload | Largest PID code MiB | Instance code MiB | Guest pool peak MiB | Whole-arena flushes | Invalidations by page (pages / blocks) | Stops / drain sum |
 | --- | ---: | ---: | ---: | --- | --- | ---: |
-| `apk add nodejs npm` | 3.69 | 6.86 | 50.3 | 0 | 0 | 1 / 0 |
+| `jq` | 1.19 | 1.65 | 1.9 | — | — | 0 |
+| `rg` | 2.43 | 2.90 | 2.4 | — | — | 0 |
+| `uv --version` | 13.04 | 13.50 | 5.2 | — | — | 0 |
+| `gh --version` | 20.01 | 20.47 | 31.3 | — | — | 109 / 6.6 ms |
 | `node -e` | 22.47 | 22.94 | 29.8 | 0 | 7 / 323 | 3,243 / 4.6 ms |
 | V8 optimize/deoptimize | 31.99 | 32.45 | 34.9 | 1, arena full | 14 / 299 | 3,254 / 5.3 ms |
 | `npm install` | 31.99 | 32.49 | 73.3 | 8, arena full | 241 / 6,228 | 8,751 / 0.39 s |
 | `npm test` | 31.99 | 70.20 | 71.0 | 4: 2 arena full, 2 shared after fork | 188 / 7,638 | 15,395 / 0.38 s |
-| `apk add go` | 3.55 | 3.85 | 50.2 | 0 | 0 | 0 |
 | `go version` | 4.23 | 4.70 | 8.4 | — | — | 13 / 1.1 ms |
-| `apk add rust cargo` | 3.54 | 3.84 | 50.1 | 0 | 0 | 0 |
+| **`go build`** | — | — | **349.0** (18,454 mapped TmpFs pages) | — | — | 8,639 / 3.7 s |
+| **`go test`** | — | — | **345.1** (20,192 mapped TmpFs pages) | — | — | 12,200 / 5.9 s |
 | Rust and Cargo versions | 17.84 | 21.54 | 40.1 | — | — | 5 / 0.2 ms |
 | `cargo new` | 7.16 | 7.92 | 13.0 | — | — | 4 / 0 |
+| `cargo test` | — | — | 131.9 | — | — | 3,094 / 0.12 s |
+| The three installs | 3.5–3.7 | 3.8–6.9 | 49.1–50.3 | 0 | 0 | 0–1 |
 
-- **The 32 MiB arena fills on the phone as on the Mac** (decision U3 waited for this): `npm install` took 8 whole flushes for a full arena (9 on the Mac) and none for a write to code; page invalidation works the same (241 calls, 6,228 blocks). The pool peaks match the Mac's (73 against 65 MiB for `npm install`).
-- The pool question for Go (does the build fit in 889 MiB on the phone, where the Mac needed 331–395 MiB) is **not answered**: `go build` did not run.
-- The driver's case list treated `npm-install` as an install (`*-install`), so it has one profiled run and no quiet ones. Not fixed before the phone left.
+- **Go fits the S24's default pool with room: 349 MiB is 39% of 889 MiB.** The Mac measured 331 MiB for the build and 395 MiB for the test at the same cap; the phone's test peak is lower (345 MiB), one run each. The 312 MiB of a 2.5 GiB device would still fail, as on the Mac.
+- **The 32 MiB arena fills on the phone as on the Mac** (decision U3 waited for this): `npm install` took 8 whole flushes for a full arena (9 on the Mac) and none for a write to code; page invalidation works the same (241 calls, 6,228 blocks). The pool peaks match the Mac's (73 against 65 MiB for `npm install`, 132 against 132 MiB for `cargo test`).
+- `npm install` has one profiled run and no quiet ones (the driver's case list took it for an install; fixed since).
 
 ## 7. The `bc` pipeline: emulator or real?
 
-**Not measured as its own case; one observation.** The full BusyBox suite was started in `:linux` at 12:02:45 on battery. After `PASS: bc ibase` it entered the first large `bc | bc | md5sum` test and had used 10 min 05 s of CPU at 2–3 cores without finishing when it was stopped at about 12:09 to save the battery (`build/s24/busybox.rWAxqy/service-suite.partial.*`). No native time for the same pipeline was taken on the phone, so there is no ratio. What it does say: the pipeline is slow on the real phone too, not only in the emulator; minutes, where the Mac guest needs seconds.
+**The emulator. On the phone the pipeline costs 5 times native at the reduced bound and 10 times at the full one,** next to the Mac's 7.7 and far from the emulator's 72 to 84. `bc | bc | md5sum` from the BusyBox suite, `:linux` as a foreground service against the same pipeline natively in the adb shell (pinned BusyBox and musl loader), one profiled run each. Evidence: `build/s24/bc.gdxADy/` (reduced), `build/s24/bc.l9FpKH/` (full).
+
+| Bound | Native on the S24 | `:linux` | Guest / native | Mac | 16 KiB emulator |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reduced (4,096) | 1.86 s | 9.42 s | **5.1×** | — | 0.70 / 50.75 s, 72.5× |
+| Full (65,536) | 30.23 s | 304.3 s | **10.1×** | 10.13 / 77.56 s, 7.7× | 10.75 / 906.05 s, 84.3× |
+
+- Both digests equal native; the full one is the upstream digest `465d8c01…9fb`.
+- **Where the full run goes** (305.1 s sampled): 127.3 s translated code, 90.2 s waiting for the kernel lock, 69.0 s other kernel work, 4.0 s store I/O, no stop at all. Half of the time is three single-threaded processes meeting at the one kernel lock around their pipes (197 s of contended waiting summed over tasks); on the Mac that share was a quarter.
+- The emulator figures were taken before the indirect-target cache fix of [bc-translator-results.md](bc-translator-results.md) and have not been repeated since, so this does not say how much of the 84× was the emulator and how much was that fix.
+- It explains the morning: the BusyBox suite had been in its first large `bc` test for six minutes when it was stopped on battery (`build/s24/busybox.rWAxqy/service-suite.partial.*`). That test is this pipeline, which takes minutes here: the suite was running, not stuck.
 
 ## 8. Not run
 
-| Case | Why | To run it |
-| --- | --- | --- |
-| BusyBox suite failure parity (Step 4) | stopped after 6 minutes to save battery, then the phone left | `check-s24.sh SERIAL ARCHIVE busybox` |
-| Ten-minute eight-thread stress in `:linux` (Step 5) | held back while on battery, then the phone left | `DEVICE_STRESS_HOSTS=service check-s24.sh … stress` |
-| Seven-module Python suite, 100 install/uninstall cycles (Step 7) | same | `check-s24.sh … step7` (without `DEVICE_SKIP_PYTHON_SUITE`), `… cycles` |
-| `cargo test`, `go build`, `go test`, `gh`, `rg`, `uv`, `jq` (Step 8) | adb lost at 13:10 | `check-s24.sh … step8` (12 minutes of staging over this link) |
-| `bc` pipeline with a native arm | the user said not to start it | `check-s24.sh … bc` |
-| 60-minute screen-off `:linux` check | the user said not to start it | `check-s24.sh … screenoff` (written, never run) |
-| The same work in each hosting state (`sched` phase) | written after the finding below, never run | `check-s24.sh … sched` |
-| Clean against audited reopen for Python startup; AAAA, TCP retry, mobile data, Private DNS, network change | not reached | — |
+| Case | Why |
+| --- | --- |
+| The same work in each process and hosting state (`sched` phase of the driver) | written after the scheduling finding, not asked for in the afternoon |
+| Clean against audited reopen for Python startup (`startup` phase) | the plain startup pairs met the budget twice |
+| AAAA answers, truncation and TCP retry, mobile data, Private DNS on, a network change during a command | not reached |
+| `clock_gettime` syscall counts with and without the vDSO; a Go build with the vDSO disabled | the app has no switch for either |
+| A larger sample of real-worker kills | one trial per install, as on the emulator |
+
+## 9. The 60-minute screen-off check
+
+Not finished as this is written. A first start at 16:55 was dropped after four minutes because the user picked the phone up 32 s in (`build/s24/screenoff-in-use.UokqJc/`); the driver now waits for five idle minutes before it turns the screen off, and gives up on a run when the phone is awake for two minutes in a row.
 
 ## Scheduling of the two processes
 
@@ -245,10 +284,17 @@ Read from `/proc/PID/cpuset` and `oom_score_adj` while commands ran; the phone's
 | --- | --- | --- |
 | Test activity visible | could be pinned to all eight cores | bound service of the visible app: core 7 refused (`EINVAL`) |
 | Foreground service, no activity | `foreground`, 0–6, adj 200 | `foreground`, 0–6, adj 200 |
-| Between two commands | `background`, adj 905 | `background`, adj 905 |
+| Between two commands, `:linux` not held | `background`, adj 905 | `background`, adj 905 |
 
-- **With an activity visible, `:linux` got a quarter of the app process's throughput** on the same eight-thread fixture (26.6 M against 105.0 M increments in 30 s) and took 2.3 times as long for T1 (75.5 s against 32.8 s). The two processes are scheduled differently by Android; the library is the same. This is two measurements, not a controlled comparison: the `sched` phase was written for that and has not run.
-- All of sections 5 and 6 ran in the foreground-service state, which is what the hosting decision prescribes for a Bot command.
+| Eight-thread stress | Increments per second |
+| --- | ---: |
+| Native, adb shell | 3.7–3.9 M |
+| App process, activity visible (30 s) | 3.5 M |
+| `:linux`, behind that activity (30 s) | 0.89 M |
+| `:linux`, foreground service (600 s) | 1.01 M |
+
+- **`:linux` gets about a quarter of what the visible app process gets, in either state.** T1 shows the same direction (75.5 s in `:linux` against 32.8 s). The library and the fixtures are the same; Android schedules the two processes differently. I did not measure the app process as a foreground service without an activity, so this does not say whether the cause is the process or the missing top-app state: the `sched` phase was written for that and has not run.
+- Every time in sections 5 to 7 was taken in `:linux` as a foreground service, which is what the hosting decision prescribes for a Bot command. They are the slower of the two states.
 
 ## Android killed both idle processes for memory within seconds
 
@@ -257,13 +303,8 @@ With the user's own apps open (`MemAvailable` about 1.5 GiB of 6.95), the phone 
 - The hosting decision closes the instance after about five idle minutes. **On this phone an idle `:linux` did not last five minutes; it lasted seconds.** An instance that is open but idle, with whatever the guest left running, goes with the process. The store is built for that (kill tests, section 2 and 5), a guest process left in the background is not.
 - The driver therefore keeps `:linux` a foreground service for the whole phase; with that, no further kill happened (`:linux` stayed at adj 200 while main dropped to 905 between commands).
 - One request was answered `one request at a time` twice after 13:05, when a phase was continued without clearing old result files (a driver fault, fixed in the script; that evidence was not kept).
+- In the afternoon the pattern held (`build/s24/busybox.m0Mtds/exit-info.txt`, 16:03–16:41): main, cached between commands, was killed for memory nine times and started again by the next command; `:linux`, held as a foreground service, lost no phase (the 100 cycles check that the worker PID never changes) and was killed twice within seconds of a phase ending and the hold being released.
 
 ## The phone now
 
-**Clean since 13:34.** adb dropped between 13:09:33 and 13:10:33 (`build/s24/battery-watch.log`), when the phone left its Wi-Fi, and stayed `offline` apart from one moment at 13:19. At 13:33 it answered on a new port and the cleanup phase ran (`build/s24/cleanup.8svR8t/`, `build/s24/after-cleanup.txt`):
-
-- The test app `dev.geminixiang.pilinux.test` is uninstalled, with its data (over 1 GiB) and its `:linux` service. Step 3 had left it uninstalled, so it was not kept.
-- `/data/local/tmp/pi-linux/s24` (about 110 MiB) is removed. The older files in `/data/local/tmp/pi-linux` (probe, step2a, from 18–20 November) are as they were.
-- No home key was sent: the user had another app in front and no test activity was showing.
-
-Between 13:10 and 13:34 the app, its data and an idle `:linux` foreground service were still on the phone.
+The test app is installed and the screen-off check is using it as this is written; `/data/local/tmp/pi-linux/s24` holds the native files of this session. Both are removed when the check ends (`check-s24.sh SERIAL ARCHIVE cleanup`). The older files in `/data/local/tmp/pi-linux` (probe, step2a, from 18–20 November) are untouched.

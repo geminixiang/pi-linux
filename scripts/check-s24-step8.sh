@@ -12,24 +12,32 @@ for input in "$step8/repo-full.tar" "$step8"/payload/bin/{gh,rg,uv-musl,jq} "$st
 done
 # The fixtures of tests/step8 and the four static release binaries, compressed:
 # the link to the phone is the slow part and the binaries shrink to a third.
-# S24_STEP8_STAGED=1 continues in a store that already holds both trees.
+# S24_STEP8_STAGED=1 continues in a store that already holds the fixtures.
+# S24_STEP8_REPO: full (default) stages the package snapshot with them, later
+# leaves it out (the static binaries need none), add brings it to a staged store.
 native=$DEVICE_NATIVE_DIR/step8
+repo=${S24_STEP8_REPO:-full}
+stage_repo() {
+    stage_guest step8-repo "$host" "$step8/repo-full.tar" /step8-repo.tar 420
+    "${adb[@]}" shell -T "run-as $pkg rm -r files/inputs"
+    run_guest step8-repo-unpack "$host" normal /bin/busybox sh -ec 'tar -xf /step8-repo.tar && rm /step8-repo.tar && mv /repo /step8-repo'
+    check_result step8-repo-unpack "$host" 0
+}
 if [[ ${S24_STEP8_STAGED:-0} != 1 ]]; then
     payload=$(mktemp "$OUT/payload.XXXXXX")
     COPYFILE_DISABLE=1 tar --no-xattrs -czf "$payload" -C tests/step8 probe.sh data.json jit.cjs lines.txt rust-main.rs js go go-dep rust-dep \
         -C "$PWD/$step8/payload" "${bins[@]/#/bin/}" -C "$PWD/$step8" npm-deps.tar
-    stage_guest step8-repo "$host" "$step8/repo-full.tar" /step8-repo.tar 420
     stage_guest step8-payload "$host" "$payload" /step8.tar.gz 420
-    "${adb[@]}" shell -T "run-as $pkg rm -r files/inputs"
-    run_guest step8-unpack "$host" normal /bin/busybox sh -ec '
-        tar -xf /step8-repo.tar && rm /step8-repo.tar && mv /repo /step8-repo
-        mkdir /step8 && tar -C /step8 -xzf /step8.tar.gz && rm /step8.tar.gz'
+    run_guest step8-unpack "$host" normal /bin/busybox sh -ec 'mkdir /step8 && tar -C /step8 -xzf /step8.tar.gz && rm /step8.tar.gz'
     check_result step8-unpack "$host" 0
     # The static binaries also run natively from the adb shell.
     "${adb[@]}" shell -T "rm -rf $native && mkdir -p $native"
     "${adb[@]}" push "$payload" "$native/payload.tar.gz" > /dev/null
     rm "$payload"
     "${adb[@]}" shell -T "cd $native && tar -xzf payload.tar.gz && rm payload.tar.gz"
+    if [[ $repo == full ]]; then stage_repo; fi
+elif [[ $repo == add ]]; then
+    stage_repo
 fi
 run_guest step8-tidy "$host" normal /bin/busybox find /step8 -name '._*' -delete
 check_result step8-tidy "$host" 0
@@ -102,7 +110,7 @@ for label in $cases; do
     esac
     # Installs and cargo-new change the store once; long builds get one quiet run.
     case $label in
-        *-install|cargo-new) reps=0 ;;
+        node-install|go-install|rust-install|cargo-new) reps=0 ;;
         go-build|go-test) reps=${S24_STEP8_LONG_REPS:-1} ;;
         *) reps=${S24_STEP8_REPS:-3} ;;
     esac

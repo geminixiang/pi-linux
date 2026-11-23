@@ -47,7 +47,7 @@ copy_file() {
         rm -f "$OUT/$1.incoming"; return 1
     fi
 }
-start=$SECONDS killed=0 gone=0 outcome="no result within $window s"
+start=$SECONDS killed=0 gone=0 awake=0 outcome="no result within $window s"
 printf 'utc\tseconds\twakefulness\tmain_pid\tmain_adj\tlinux_pid\tlinux_adj\tbattery\n' > "$OUT/$id.timeline.tsv"
 while (( SECONDS - start < window )); do
     sample=$("${adb[@]}" shell -T "for name in $pkg $pkg:linux; do p=\$(pidof \$name); if [ -n \"\$p\" ]; then
@@ -62,6 +62,9 @@ while (( SECONDS - start < window )); do
         killed=1
     fi
     if [[ $(cut -f6 <<< "$(tail -1 "$OUT/$id.timeline.tsv")") == - ]]; then gone=$((gone + 1)); else gone=0; fi
+    # Two minutes awake in a row: the user has the phone, this is not a screen-off run.
+    if [[ $(cut -f3 <<< "$(tail -1 "$OUT/$id.timeline.tsv")") == Awake ]]; then awake=$((awake + 1)); else awake=0; fi
+    if (( awake >= 8 )); then outcome='the phone was in use'; break; fi
     if (( gone >= 2 )); then outcome='host disappeared'; break; fi
     sleep 15
 done
@@ -72,4 +75,4 @@ printf '%s\n' "$outcome" | tee "$OUT/$id.outcome.txt"
 "${adb[@]}" shell -T "am force-stop $pkg"
 awk -F'\t' 'NR > 1 { n++; if ($3 != "Dozing" && $3 != "Asleep") awake++; if ($7 != 200) low++ }
     END { printf "samples=%d not_screen_off=%d linux_adj_not_200=%d\n", n, awake, low }' "$OUT/$id.timeline.tsv" | tee "$OUT/$id.summary.txt"
-[[ $outcome != 'host disappeared' ]]
+[[ $outcome != 'host disappeared' && $outcome != 'the phone was in use' ]]

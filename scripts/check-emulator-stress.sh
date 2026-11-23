@@ -9,7 +9,8 @@ for name in step5-stress step5-threads; do
     "${adb[@]}" shell -T "chmod 755 $stress_native$name"
 done
 "${adb[@]}" shell -T "time ${stress_native}step5-threads" > "$OUT/native-threads.stdout" 2> "$OUT/native-threads.time"
-"${adb[@]}" shell -T "time ${stress_native}step5-stress $stress_seconds" > "$OUT/native-stress.stdout" 2> "$OUT/native-stress.time"
+# The native arm gives a rate; it need not load the device as long as the guest arm.
+"${adb[@]}" shell -T "time ${stress_native}step5-stress ${DEVICE_STRESS_NATIVE_SECONDS:-$stress_seconds}" > "$OUT/native-stress.stdout" 2> "$OUT/native-stress.time"
 grep -Eq '^increments=[0-9]+ maps=[0-9]+ forks=[0-9]+$' "$OUT/native-stress.stdout"
 EMU_VISIBLE=1
 APP_TIMEOUT=$((stress_seconds + 90))
