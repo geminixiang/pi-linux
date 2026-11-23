@@ -1,6 +1,6 @@
 # The deferred S24 cases
 
-**Stopped at 13:10 on 2026-11-23, unfinished and with the phone not cleaned up.** The phone left its Wi-Fi during Step 8 and wireless adb has been offline since (one short reconnect at 13:19). Still on the phone: the test app `dev.geminixiang.pilinux.test` with over 1 GiB of data and its `:linux` foreground service (idle), and about 110 MiB in `/data/local/tmp/pi-linux/s24`. See [The phone now](#the-phone-now).
+**Stopped at 13:10 on 2026-11-23, unfinished.** The phone left its Wi-Fi during Step 8 and wireless adb dropped. It came back at 13:33 and the cleanup ran then: the test app is uninstalled and `/data/local/tmp/pi-linux/s24` is gone. See [The phone now](#the-phone-now).
 
 **Everything that ran passed**, in the app process and in `:linux` where both were asked for:
 
@@ -34,7 +34,7 @@ No failure needed a design change.
 - **Driver.** `scripts/check-s24.sh SERIAL ARCHIVE PHASE` runs one phase per call from the test package's own empty data directory (`pm clear` of the test package, then the C ABI bootstrap). It reuses the emulator phase scripts of [emulator-results.md](emulator-results.md); what differed between the two devices became a parameter (native directory, stress duration, host page size).
 - **How a command is hosted.** A phase asks for a visible activity. The driver gives it one only while the phone is awake, unlocked and showing the launcher; otherwise the main process runs the request as a foreground service (`LocalForeground`) and binds `:linux` from there. The first phases (oracles, capabilities, kill, 30 s stress, network) ran behind a visible activity. From Step 7 on the user had another app open, so everything ran as a foreground service. The two states schedule differently, see [Scheduling](#scheduling-of-the-two-processes).
 - **Power.** The brief said the phone was on the charger. It was not until 12:24 (34% falling to 25%), and it was unplugged again at 13:08 at 82%, so the last Step 8 cases (`go version` to `cargo build`) ran on battery. Until then the long runs were held back and a 20% floor was enforced; the order of the short cases follows the brief, the long runs came after power arrived.
-- **The phone.** No setting was changed, no other package was touched, no sound was played. Cleanup did not happen, see [The phone now](#the-phone-now).
+- **The phone.** No setting was changed, no other package was touched, no sound was played. Cleanup ran at 13:34, see [The phone now](#the-phone-now).
 - **Evidence** is local under `build/s24/` (not in git), one directory per phase call, named below.
 
 ## 1. Instruction oracle, counter and vDSO
@@ -260,11 +260,10 @@ With the user's own apps open (`MemAvailable` about 1.5 GiB of 6.95), the phone 
 
 ## The phone now
 
-adb dropped between 13:09:33 and 13:10:33 (`build/s24/battery-watch.log`), when the phone left its Wi-Fi; the port scan finds a port but the device stays `offline`. Left behind, all of it mine:
+**Clean since 13:34.** adb dropped between 13:09:33 and 13:10:33 (`build/s24/battery-watch.log`), when the phone left its Wi-Fi, and stayed `offline` apart from one moment at 13:19. At 13:33 it answered on a new port and the cleanup phase ran (`build/s24/cleanup.8svR8t/`, `build/s24/after-cleanup.txt`):
 
-| What | Where | How to remove |
-| --- | --- | --- |
-| The test app, over 1 GiB of data (a store with Node, Go and Rust), and its `:linux` foreground service, idle unless `cargo build` was still finishing | package `dev.geminixiang.pilinux.test` ("pi-linux test") | uninstall the app on the phone, or `adb uninstall dev.geminixiang.pilinux.test`. Step 3 had left it uninstalled, so it should go |
-| BusyBox, the musl loader, the EVP fixture and `libcrypto`, two stress fixtures, four static binaries (about 110 MiB) | `/data/local/tmp/pi-linux/s24` | `adb shell rm -rf /data/local/tmp/pi-linux/s24` |
+- The test app `dev.geminixiang.pilinux.test` is uninstalled, with its data (over 1 GiB) and its `:linux` service. Step 3 had left it uninstalled, so it was not kept.
+- `/data/local/tmp/pi-linux/s24` (about 110 MiB) is removed. The older files in `/data/local/tmp/pi-linux` (probe, step2a, from 18–20 November) are as they were.
+- No home key was sent: the user had another app in front and no test activity was showing.
 
-With adb back, `scripts/check-s24.sh SERIAL ARCHIVE cleanup` does both. The older files in `/data/local/tmp/pi-linux` (probe, step2a, from 18–20 November) were not touched. The last thing shown on the phone by this session was a test activity over the launcher at 13:06; it closes itself when its command ends.
+Between 13:10 and 13:34 the app, its data and an idle `:linux` foreground service were still on the phone.
