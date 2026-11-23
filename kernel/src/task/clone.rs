@@ -77,7 +77,7 @@ impl Instance {
             return;
         }
         if let Ok(key) = space.mm.futex_key(id.0, addr, false) {
-            if k.futexes.wake(key.key, 1, u32::MAX) != 0 { self.wake.notify_all(); }
+            if k.futexes.wake(key.key, 1, u32::MAX) != 0 { self.wake.notify_tids(&k.futexes.take_notify()); }
         }
     }
 }

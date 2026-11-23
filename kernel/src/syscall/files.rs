@@ -35,6 +35,10 @@ pub(crate) struct Files {
     pub(super) pipes: Vec<Option<Pipe>>,
     pub(super) locks: locks::Locks,
     pub(super) wake_pipe_peer: bool,
+    // One pipe changed state since the last wake (two different ones set
+    // wake_pipe_peer instead), and the pipe the last attempt blocked on.
+    woken_pipe: Option<usize>,
+    blocked_pipe: Option<usize>,
     pub(super) epoll_count: usize,
     pub(super) timerfd_count: usize,
     eventfd_count: usize,
@@ -43,7 +47,21 @@ pub(crate) struct Files {
 impl Files {
     pub(crate) fn has_pollers(&self) -> bool { self.epoll_count != 0 || self.timerfd_count != 0 || self.eventfd_count != 0 }
 
-    pub(crate) fn pipe_wake(&mut self) -> bool { std::mem::take(&mut self.wake_pipe_peer) }
+    /// What the caller must wake after a syscall: everybody, the waiters
+    /// of one pipe, or nobody.
+    pub(crate) fn pipe_wake(&mut self) -> (bool, Option<usize>) {
+        (std::mem::take(&mut self.wake_pipe_peer), self.woken_pipe.take())
+    }
+
+    pub(super) fn wake_pipe(&mut self, id: usize) {
+        if self.woken_pipe.is_some_and(|other| other != id) { self.wake_pipe_peer = true; }
+        self.woken_pipe = Some(id);
+    }
+
+    pub(super) fn block_on_pipe(&mut self, id: usize) { self.blocked_pipe = Some(id); }
+
+    /// The pipe a blocking read or write just found empty or full, if any.
+    pub(crate) fn blocked_pipe(&mut self) -> Option<usize> { self.blocked_pipe.take() }
 
     pub(super) fn new_open(&mut self, kind: Fd, cloexec: bool) -> Descriptor {
         self.epoll_count += usize::from(matches!(kind, Fd::Epoll(_)));

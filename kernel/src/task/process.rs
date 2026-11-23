@@ -96,10 +96,15 @@ impl Instance {
             },
             FUTEX => {
                 let (outcome, woke) = k.futexes.call(pid, task.image.mm, &mut k.spaces[task.image.mm].mm, a);
-                if woke { self.wake.notify_all(); }
+                if woke { self.wake.notify_tids(&k.futexes.take_notify()); }
                 Call::Io(outcome)
             }
-            WAIT4 => k.wait4(tgid, task.image.mm, a),
+            WAIT4 => {
+                let call = k.wait4(tgid, task.image.mm, a);
+                // The reaped child is gone for a sibling parked on it, too.
+                if matches!(call, Call::Io(Outcome::Return(child, _)) if child > 0) { self.wake.notify_all(); }
+                call
+            }
             EXECVE => match self.exec(k, pid, task, a) {
                 Ok(()) => Call::Gone,
                 Err(e) => ret(neg(e)),
@@ -111,6 +116,8 @@ impl Instance {
                     if k.procs[&tgid].actions.auto_reap() {
                         k.procs.retain(|_, child| child.ppid != tgid || child.zombie.is_none());
                         k.reap_proc_view();
+                        // A sibling parked in wait4 may have no child left to wait for.
+                        self.wake.notify_all();
                     }
                 }
                 result(r)
@@ -120,7 +127,7 @@ impl Instance {
                 if target <= 0 || !(0..=64).contains(&sig) || nr == TGKILL && a[0] as i32 <= 0 { return ret(neg(EINVAL)); }
                 let Some(target) = k.lookup_tid(target as u32) else { return ret(neg(ESRCH)); };
                 if nr == TGKILL && k.threads[&target].pid != a[0] as u32 { return ret(neg(ESRCH)); }
-                if sig != 0 { k.post_thread(target, Event::thread(sig as u8, tgid)); self.wake.notify_all(); }
+                if sig != 0 { k.post_thread(target, Event::thread(sig as u8, tgid)); self.wake.notify_task(target); }
                 ret(0)
             }
             SIGALTSTACK => {
@@ -147,7 +154,7 @@ impl Instance {
                     if matches!(nr, SETUID | SETGID | SETREUID | SETREGID | SETRESUID | SETRESGID | SETGROUPS) { k.update_proc(tgid); }
                     if matches!(nr, SYS_READ | SYS_WRITE | READV | WRITEV | SENDFILE | SPLICE | COPY_FILE_RANGE | SENDTO | RECVFROM | RECVMSG | SHUTDOWN | CLOSE | DUP3 | EPOLL_CTL | TIMERFD_SETTIME | FCNTL) && k.files.has_pollers() {
                         let _ = k.files.refresh_epoll();
-                        self.wake.notify_all();
+                        self.wake.notify_shared(); // epoll waiters park on the shared condition variable
                     }
                 }
                 k.fs.set_pid(0);

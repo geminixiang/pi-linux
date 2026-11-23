@@ -44,7 +44,7 @@ impl Instance {
             k: Mutex::new(Kernel { fs, store_sync: Instant::now(), started: Instant::now(), pool, vdso, failure: None, files: Files::default(), procs: BTreeMap::new(), threads: BTreeMap::new(),
                 next_pid: REAPER_PID + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
                 futexes: futex::Futexes::default() }),
-            wake: Condvar::new(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, memory, xlat_trace, log_fd: Mutex::new(log_fd),
+            wake: Default::default(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, memory, xlat_trace, log_fd: Mutex::new(log_fd),
         });
         inst.init_timer_worker()?;
         Ok(inst)
@@ -229,6 +229,12 @@ impl Instance {
     }
     pub(super) fn wait_wake<'a>(&self, k: MutexGuard<'a, Kernel>) -> MutexGuard<'a, Kernel> {
         self.recover(self.wake.wait(k), |g| g)
+    }
+    pub(super) fn park<'a>(&self, k: MutexGuard<'a, Kernel>, tid: u32, pipe: Option<usize>, parker: &Arc<Condvar>,
+        until: Option<Instant>) -> MutexGuard<'a, Kernel> {
+        let _phase = profile::park();
+        let timeout = until.map(|at| at.saturating_duration_since(Instant::now()));
+        self.recover(self.wake.park(k, tid, pipe, parker, timeout), |g| g)
     }
     pub(super) fn wait_until<'a>(&self, k: MutexGuard<'a, Kernel>, at: Instant) -> MutexGuard<'a, Kernel> {
         let _phase = profile::park();

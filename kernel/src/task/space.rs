@@ -173,7 +173,7 @@ impl Instance {
             if let Some(profiler) = &self.profiler {
                 profiler.revocation(stop.cause, stop.started.elapsed(), stop.drained.duration_since(stop.started), stop.with_runner);
             }
-            self.wake.notify_all();
+            self.wake.notify_shared(); // tasks waiting to run again wait in await_resume
         }
     }
 }

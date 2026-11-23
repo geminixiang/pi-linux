@@ -17,6 +17,7 @@ mod futex;
 mod clone;
 mod control;
 mod timers;
+mod waker;
 pub(crate) use instance::{Config, FAILED, Proc, panic_message};
 
 pub struct Report {
@@ -138,7 +139,7 @@ struct Kernel {
 
 pub(crate) struct Instance {
     k: Mutex<Kernel>,
-    wake: Condvar,
+    wake: waker::Waker,
     timer_wake: Condvar,
     timer_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     interpreter: Option<Vec<u8>>,
@@ -195,6 +196,7 @@ impl Instance {
         let clock = completion.as_ref().and_then(|c| c.cpu_ns.as_ref());
         let cpu_start = clock.and_then(|_| crate::host::thread_cpu_ns());
         let mut blocked = false;
+        let parker = Arc::new(Condvar::new());
         let status = 'run: loop {
             let space_id = task.image.mm;
             k = self.await_resume(k, space_id);
@@ -256,7 +258,7 @@ impl Instance {
             if let Some(trace) = &mut counted { trace.attribute(&k.spaces[space_id].mm); }
             k.threads.get_mut(&pid).unwrap().running = None;
             if let Some(ns) = elapsed_cpu { k.charge_timers(tgid, ns); }
-            if k.spaces[space_id].leases.leave(pid) { self.wake.notify_all(); }
+            if k.spaces[space_id].leases.leave(pid) { self.wake.notify_shared(); } // the stopper drains there
             k = self.await_resume(k, space_id);
             if let Some(status) = k.exit_status(tgid, pid) { break status; }
             if event == xl::SYSCALL {
@@ -290,6 +292,7 @@ impl Instance {
                     let outcome = {
                         let _phase = profile::scope(profile::SYSCALL + nr.min(512) as usize);
                         if direct { k.spaces[space_id].mm.set_try_copy_out(true); }
+                        let _ = k.files.blocked_pipe(); // only this attempt may name the pipe it blocks on
                         let outcome = self.syscall(&mut k, pid, &mut task, nr, args);
                         if direct { k.spaces[space_id].mm.set_try_copy_out(false); }
                         outcome
@@ -313,13 +316,33 @@ impl Instance {
                         p.attempt(nr, parks, woken);
                         woken = parks;
                     }
+                    // A wait that few events can end parks narrow, and the events
+                    // that name their targets skip it (docs/kernel-wakeups.md):
+                    // a child, a signal or the deadline; a futex wake naming this
+                    // task; or the one pipe a blocking read or write waits for.
+                    let blocked_pipe = k.files.blocked_pipe();
+                    let narrow = match nr {
+                        abi::WAIT4 | abi::NANOSLEEP | abi::CLOCK_NANOSLEEP | abi::FUTEX => Some(None),
+                        abi::SYS_READ | abi::READV | abi::SYS_WRITE | abi::WRITEV => blocked_pipe.map(Some),
+                        _ => None,
+                    };
                     match outcome {
                         Call::Io(Outcome::Until(at)) => {
-                            if !k.signal_ready(pid) { k = self.wait_until(k, at); }
+                            if !k.signal_ready(pid) {
+                                k = match narrow {
+                                    Some(pipe) => self.park(k, pid, pipe, &parker, Some(at)),
+                                    None => self.wait_until(k, at),
+                                };
+                            }
                         }
                         Call::Io(Outcome::Block | Outcome::BlockUnlocked) => {
-                            if matches!(outcome, Call::Io(Outcome::BlockUnlocked)) { self.wake.notify_all(); }
-                            if !k.signal_ready(pid) { k = self.wait_lock(k); }
+                            if matches!(outcome, Call::Io(Outcome::BlockUnlocked)) { self.wake.notify_files(); }
+                            if !k.signal_ready(pid) {
+                                k = match narrow {
+                                    Some(pipe) => self.park(k, pid, pipe, &parker, None),
+                                    None => self.wait_lock(k),
+                                };
+                            }
                         }
                         Call::Io(Outcome::HostWait(wait)) => {
                             if !k.signal_ready(pid) {
@@ -337,8 +360,14 @@ impl Instance {
                         }
                         Call::Io(Outcome::Return(v, _)) => {
                             unsafe { (*cpu).x[0] = v as u64; }
-                            if k.files.pipe_wake() || nr == abi::FLOCK || v >= 0 && matches!(nr, abi::CLOSE | abi::DUP3 | abi::FCNTL) {
-                                self.wake.notify_all();
+                            let (descriptors, pipe) = k.files.pipe_wake();
+                            // Of fcntl only a record lock can let another task continue
+                            // (a resized pipe sets `descriptors` itself).
+                            let lock = nr == abi::FLOCK || nr == abi::FCNTL && matches!(args[1] as u32, abi::F_SETLK | abi::F_SETLKW);
+                            if descriptors || lock || v >= 0 && matches!(nr, abi::CLOSE | abi::DUP3) {
+                                self.wake.notify_files();
+                            } else if let Some(pipe) = pipe {
+                                self.wake.notify_pipe(pipe);
                             }
                             break;
                         }

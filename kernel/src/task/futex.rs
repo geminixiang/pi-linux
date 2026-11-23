@@ -16,6 +16,8 @@ const REALTIME: u32 = 256;
 pub(super) struct Futexes {
     queue: VecDeque<Waiter>,
     woken: BTreeSet<u32>,
+    // Tasks taken off the queue since the caller last asked whom to wake.
+    notify: Vec<u32>,
 }
 
 struct Waiter {
@@ -36,11 +38,15 @@ impl Futexes {
         self.queue.retain(|w| {
             if w.key.key != key || w.bits & bits == 0 || woke == count { return true; }
             self.woken.insert(w.tid);
+            self.notify.push(w.tid);
             woke += 1;
             false
         });
         woke
     }
+
+    /// The tasks the wakes since the last call took off the queue.
+    pub fn take_notify(&mut self) -> Vec<u32> { std::mem::take(&mut self.notify) }
 
     pub fn call(&mut self, tid: u32, id: space::SpaceId, mm: &mut Mm, args: [u64; 6]) -> (Outcome, bool) {
         let r = self.dispatch(tid, id.0, mm, args);

@@ -89,11 +89,15 @@ impl Syscalls {
             Fd::Pipe { id, write: true, nonblock } => {
                 let (id, nonblock) = (*id, *nonblock);
                 let pipe = files.pipes[id].as_mut().unwrap();
-                let bytes = pipe.writable(len, nonblock)?;
+                let bytes = match pipe.writable(len, nonblock) {
+                    Err(IoError::Block) => { files.block_on_pipe(id); return Err(IoError::Block); }
+                    r => r?,
+                };
                 let data = write_buffers(mm, &iov, bytes)?;
+                let pipe = files.pipes[id].as_mut().unwrap();
                 let empty = !pipe.has_input();
                 let result = pipe.write(&data, bytes);
-                files.wake_pipe_peer |= result.is_ok() && empty && bytes != 0;
+                if result.is_ok() && empty && bytes != 0 { files.wake_pipe(id); }
                 result
             }
             _ => Err(EBADF.into()),
@@ -108,7 +112,8 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
         let pipe = files.pipes[id].as_mut().unwrap();
         let tight = pipe.below_atomic_write();
         let result = pipe.read(mm, addr, len as u64, nonblock);
-        files.wake_pipe_peer |= tight && result.as_ref().is_ok_and(|(n, _)| *n != 0);
+        if tight && result.as_ref().is_ok_and(|(n, _)| *n != 0) { files.wake_pipe(id); }
+        if matches!(result, Err(IoError::Block)) { files.block_on_pipe(id); }
         return result;
     }
     if let Some(s) = socket::receiver(files.kind(d)) {
