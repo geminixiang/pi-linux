@@ -28,7 +28,7 @@ final class Guest {
         static native int networkProbe(String[] dns, int out);
         static native int pool(long instance, boolean audit, long[] values);
         static native int fsck(String directory, long[] counts);
-        static native int profile(String prefix);
+        static native int profile(String prefix, boolean summary);
         static native int open(String root, String store, long bytes, boolean dual, boolean guard,
                                boolean writable, boolean raw, String[] servers, long[] handle);
         static native int bootstrap(long instance, android.content.res.AssetManager assets, int out, int err);
@@ -91,14 +91,15 @@ final class Guest {
                     File store = new File(context.getFilesDir(), name);
                     // pl_open owns store setup; the app never pokes its journal/object layout.
                     long[] handle = new long[1];
-                    rc = Native.profile(trace == null ? null : new File(context.getFilesDir(), "results/" + trace).getPath());
+                    rc = Native.profile(trace == null ? null : new File(context.getFilesDir(), "results/" + trace).getPath(),
+                            request.getBoolean("profile_summary"));
                     if (rc == 0) {
                         long start = android.os.SystemClock.elapsedRealtimeNanos();
                         try {
                             rc = Native.open(root.getPath(), store.getPath(), bytes, useDual, useGuard,
                                     useStore, useRaw, servers, handle);
                         } finally {
-                            Native.profile(null);
+                            Native.profile(null, false);
                         }
                         reply.putLong("open_ns", android.os.SystemClock.elapsedRealtimeNanos() - start);
                     }

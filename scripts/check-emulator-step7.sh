@@ -60,6 +60,8 @@ for work in python git gc clone curl; do
     cmp "$expected" "$OUT/$work.stdout" || failed=1
 done
 
+# The seven-module suite is the long part; a driver may run it in a later call.
+if [[ ${DEVICE_SKIP_PYTHON_SUITE:-0} == 1 ]]; then return "$failed"; fi
 fixture=python3-tests-3.14.10-r1.apk
 stage_guest python-test-apk "$host" "$step7_reference/$fixture" "/$fixture" 420
 run_guest python-test-install "$host" normal /sbin/apk --repositories-file /dev/null --no-network add "/$fixture"

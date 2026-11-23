@@ -20,11 +20,15 @@ JNIEXPORT jint JNICALL JNI_METHOD(pool)(JNIEnv *env, jclass cls, jlong handle,
 
 // The Rust profilers read these paths synchronously during pl_open. Test
 // configure/open/clear calls are serialized on the single JNI worker.
-JNIEXPORT jint JNICALL JNI_METHOD(profile)(JNIEnv *env, jclass cls, jstring prefix) {
+// summary: the memory profile keeps its totals and drops the event stream,
+// which a build makes too large to pull from a phone.
+JNIEXPORT jint JNICALL JNI_METHOD(profile)(JNIEnv *env, jclass cls, jstring prefix, jboolean summary) {
     (void)cls;
     unsetenv("PL_WALL_PROFILE");
     unsetenv("PL_MEMORY_PROFILE");
+    unsetenv("PL_MEMORY_PROFILE_SUMMARY");
     if (!prefix) return 0;
+    if (summary && setenv("PL_MEMORY_PROFILE_SUMMARY", "1", 1)) return -errno;
     const char *base = (*env)->GetStringUTFChars(env, prefix, NULL);
     if (!base) return -EINVAL;
     char wall[1024], memory[1024];
@@ -36,6 +40,7 @@ JNIEXPORT jint JNICALL JNI_METHOD(profile)(JNIEnv *env, jclass cls, jstring pref
         int saved = errno;
         unsetenv("PL_WALL_PROFILE");
         unsetenv("PL_MEMORY_PROFILE");
+        unsetenv("PL_MEMORY_PROFILE_SUMMARY");
         return -saved;
     }
     return 0;

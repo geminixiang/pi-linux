@@ -31,6 +31,7 @@ run_guest() {
         *) return 2 ;;
     esac
     if [[ -n ${EMU_PROFILE:-} ]]; then set -- "$@" --es profile "$EMU_PROFILE"; fi
+    if [[ -n ${EMU_PROFILE_SUMMARY:-} ]]; then set -- "$@" --ez profile_summary true; fi
     if [[ ${EMU_VISIBLE:-0} == 1 ]]; then
         app_run_ui "$id" "$host" "${options[@]}" "$@" --ez spool true --es argv "$argv"
     else

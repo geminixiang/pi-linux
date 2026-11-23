@@ -13,7 +13,7 @@ done
 grep -Eq '^increments=[0-9]+ maps=[0-9]+ forks=[0-9]+$' "$OUT/native-stress.stdout"
 EMU_VISIBLE=1
 APP_TIMEOUT=$((stress_seconds + 90))
-for host in in service; do
+for host in ${DEVICE_STRESS_HOSTS:-in service}; do
     for name in step5-stress step5-threads; do
         stage_guest "$host-$name-stage" "$host" "build/$name" "/$name" 493
     done

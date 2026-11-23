@@ -108,5 +108,7 @@ case $phase in
     kill) s24_fresh service; source scripts/check-emulator-kill.sh ;;
     cycles) s24_fresh service; source scripts/check-emulator-cycles.sh ;;
     startup) s24_fresh service; source scripts/check-emulator-startup.sh ;;
+    step8) s24_fresh service; source scripts/check-s24-step8.sh ;;
+    screenoff) s24_fresh; source scripts/check-s24-screenoff.sh ;;
     *) echo "unknown phase: $phase" >&2; exit 2 ;;
 esac
