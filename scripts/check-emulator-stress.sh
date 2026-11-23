@@ -26,7 +26,9 @@ for host in ${DEVICE_STRESS_HOSTS:-in service}; do
     grep -Eq '^increments=[0-9]+ maps=[0-9]+ forks=[0-9]+$' "$OUT/$host-stress.stdout"
     app_run "$host-pool" "$host" "${options[@]}" --es profile "$EMU_PROFILE" --es op pool --ez audit true
     check_result "$host-pool" "$host" null
-    jq -e '.pool_bytes == 4096 and .pool_peak_bytes > .pool_bytes' "$OUT/$host-pool.json"
+    # The audit checks every reference; what stays is the root frame and,
+    # now that Android has the vDSO, the vvar page.
+    jq -e '.pool_bytes == 8192 and .pool_peak_bytes > .pool_bytes' "$OUT/$host-pool.json"
     app_run "$host-stress-close" "$host" --es op close
     check_result "$host-stress-close" "$host" null
     for profile_stream in wall mem; do
