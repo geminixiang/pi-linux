@@ -37,12 +37,15 @@ s24_guard() {
     printf 'battery=%s%% powered=%s mac_free_KiB=%s\n' "$level" "$powered" "$free" | tee "$OUT/guard.txt"
 }
 
-# A visible activity only while the phone is awake and unlocked; otherwise
-# (or with S24_VISIBLE=0) every request runs as a foreground service.
+# A visible activity only while the phone is awake, unlocked and showing the
+# launcher (or a test activity): never on top of an app the user has open.
+# Otherwise, or with S24_VISIBLE=0, every request runs as a foreground service.
 device_route() {
     if [[ ${S24_VISIBLE:-auto} != 0 && $1 == ui ]] &&
-            "${adb[@]}" shell -T 'dumpsys power; dumpsys window' 2>/dev/null |
-            awk '/mWakefulness=Awake/ { awake = 1 } /isKeyguardShowing=false/ { open = 1 } END { exit !(awake && open) }'; then
+            "${adb[@]}" shell -T 'dumpsys power; dumpsys window' 2>/dev/null | awk -v pkg="$pkg/" '
+                /mWakefulness=Awake/ { awake = 1 } /isKeyguardShowing=false/ { open = 1 }
+                /mCurrentFocus=/ && (index($0, "launcher") || index($0, pkg)) { free = 1 }
+                END { exit !(awake && open && free) }'; then
         echo ui
     else
         echo fgs
@@ -51,7 +54,11 @@ device_route() {
 
 s24_finish() {
     local status=$?
-    "${adb[@]}" logcat -d -s pi-linux-test libc AndroidRuntime > "$OUT/app-logcat.txt" 2>&1 || true
+    # Only the test package's own log lines, and its exit records.
+    uid=$("${adb[@]}" shell -T "dumpsys package $pkg" 2>/dev/null | awk -F'[= ]+' '/^[[:space:]]*(userId|appId)=/ { print $3; exit }')
+    if [[ $uid =~ ^[0-9]+$ ]]; then "${adb[@]}" logcat -d --uid "$uid" 2>&1 | tail -4000 > "$OUT/app-logcat.txt" || true; fi
+    "${adb[@]}" shell -T "dumpsys activity exit-info $pkg" > "$OUT/exit-info.txt" 2>&1 || true
+    "${adb[@]}" shell -T "am stopservice $pkg/.LinuxService" > /dev/null 2>&1 || true
     # Leave the launcher in front if a test activity is still there.
     if "${adb[@]}" shell -T 'dumpsys window' 2>/dev/null | grep -q "mCurrentFocus=.*$pkg/"; then
         "${adb[@]}" shell -T 'input keyevent KEYCODE_HOME' || true
@@ -93,6 +100,11 @@ source scripts/device-guest.sh
 s24_fresh() {
     "${adb[@]}" shell -T "pm clear $pkg" > "$OUT/clear.txt"
     grep -qx Success "$OUT/clear.txt"
+    # Between two commands both processes are cached, and this phone kills
+    # cached processes for memory within seconds while the user has apps open
+    # (exit records: LOW_MEMORY). An open instance would go with them, so
+    # :linux stays a foreground service for the whole phase.
+    "${adb[@]}" shell -T "am start-foreground-service -n $pkg/.LinuxService" > "$OUT/hold.txt" 2>&1
     if (( $# )); then device_bootstrap "$@"; fi
 }
 
