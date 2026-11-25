@@ -1,6 +1,6 @@
 use super::*;
 use crate::mm::{Code, Mm, leases::Leases};
-use std::sync::MutexGuard;
+use super::held::Held;
 use profile::stops::Cause;
 use std::ops::{Index, IndexMut};
 
@@ -144,15 +144,15 @@ impl Stop {
 }
 
 impl Instance {
-    pub(super) fn await_resume<'a>(&self, mut k: MutexGuard<'a, Kernel>, id: SpaceId) -> MutexGuard<'a, Kernel> {
+    pub(super) fn await_resume<'a>(&self, mut k: Held<'a>, id: SpaceId) -> Held<'a> {
         while !k.stopping && k.spaces[id].leases.stopped() { k = self.wait_lock(k); }
         k
     }
 
     // Stop only when there can be a sibling. The fast path keeps the
     // kernel lock, which also excludes all new leases until the operation ends.
-    pub(super) fn revoke<'a>(&self, mut k: MutexGuard<'a, Kernel>, id: SpaceId, tid: u32, cause: profile::stops::Cause)
-        -> (MutexGuard<'a, Kernel>, Option<Stop>) {
+    pub(super) fn revoke<'a>(&self, mut k: Held<'a>, id: SpaceId, tid: u32, cause: profile::stops::Cause)
+        -> (Held<'a>, Option<Stop>) {
         if k.spaces[id].cpus.len() == 1 { return (k, None); }
         let start = Instant::now();
         let space = &mut k.spaces[id];

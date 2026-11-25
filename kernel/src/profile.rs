@@ -1,4 +1,5 @@
 //! Opt-in wall sampler. Each live worker publishes its innermost activity.
+mod holds;
 pub(crate) mod lock;
 pub(crate) mod memory;
 pub(crate) mod stops;
@@ -84,6 +85,7 @@ pub(crate) struct Profiler {
 struct Metrics {
     lock_wait_ns: AtomicU64,
     lock_callers: lock::Waits,
+    holds: holds::Holds,
     attempts: waits::Attempts,
     revocation_ns: AtomicU64,
     drain_ns: AtomicU64,
@@ -115,11 +117,17 @@ impl Profiler {
 
     pub(crate) fn attempt(&self, nr: u64, parks: bool, woken: bool) { self.metrics.attempts.record(nr, parks, woken); }
 
-    pub(crate) fn lock_wait(&self, caller: lock::Caller, elapsed: Duration) {
+    /// `holder`: what the holder came in for when this wait began (`holder()`).
+    pub(crate) fn lock_wait(&self, caller: lock::Caller, holder: usize, elapsed: Duration) {
         let ns = elapsed.as_nanos() as u64;
         self.metrics.lock_wait_ns.fetch_add(ns, Relaxed);
         self.metrics.lock_callers.record(caller, ns);
+        self.metrics.holds.blocked(holder, ns);
     }
+
+    pub(crate) fn holder(&self) -> usize { self.metrics.holds.holder() }
+    pub(crate) fn hold_begin(&self, caller: lock::Caller) { self.metrics.holds.begin(caller); }
+    pub(crate) fn hold_end(&self, caller: lock::Caller, held: Duration) { self.metrics.holds.end(caller, held.as_nanos() as u64); }
 
     pub(crate) fn revocation(&self, cause: stops::Cause, elapsed: Duration, drain: Duration, with_runner: bool) {
         let elapsed = elapsed.as_nanos() as u64;
@@ -191,6 +199,7 @@ impl Profiler {
                 let _ = writeln!(f, "code_bit_drain_sum\t{:.9}", totals.code_drain_ns.load(Relaxed) as f64 / 1e9);
                 let _ = totals.causes.write(&mut f);
                 let _ = totals.lock_callers.write(&mut f, &lock_callers);
+                let _ = totals.holds.write(&mut f);
                 let _ = totals.attempts.write(&mut f);
                 for (i, name) in ["anon", "file", "cow"].into_iter().enumerate() {
                     let count: u64 = registry.iter().map(|slot| slot.faults[i].load(Relaxed)).sum();

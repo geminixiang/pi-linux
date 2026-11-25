@@ -1,7 +1,7 @@
 use super::*;
 use std::any::Any;
 use std::fs::File;
-use std::sync::MutexGuard;
+use super::held::Held;
 
 pub(crate) const FAILED: i32 = 4098;
 const RUNNING: i32 = -1;
@@ -203,42 +203,44 @@ impl Instance {
             }
         }
     }
-    pub(super) fn lock(&self) -> MutexGuard<'_, Kernel> {
+    pub(super) fn lock(&self) -> Held<'_> {
         self.lock_at(|| profile::lock::Caller::Other)
     }
-    pub(super) fn lock_at(&self, caller: impl FnOnce() -> profile::lock::Caller) -> MutexGuard<'_, Kernel> {
+    pub(super) fn lock_at(&self, caller: impl FnOnce() -> profile::lock::Caller) -> Held<'_> {
         if let Some(p) = &self.profiler {
             let caller = caller();
             let _phase = profile::lock_scope(caller);
-            match self.k.try_lock() {
-                Ok(k) => return k,
-                Err(std::sync::TryLockError::Poisoned(e)) => return self.recover(Err(e), |g| g),
+            let k = match self.k.try_lock() {
+                Ok(k) => k,
+                Err(std::sync::TryLockError::Poisoned(e)) => self.recover(Err(e), |g| g),
                 Err(std::sync::TryLockError::WouldBlock) => {
+                    let holder = p.holder();
                     let start = Instant::now();
                     let k = self.recover(self.k.lock(), |g| g);
-                    p.lock_wait(caller, start.elapsed());
-                    return k;
+                    p.lock_wait(caller, holder, start.elapsed());
+                    k
                 }
-            }
+            };
+            return Held::new(k, Some((p, caller)));
         }
-        self.recover(self.k.lock(), |g| g)
+        Held::new(self.recover(self.k.lock(), |g| g), None)
     }
-    pub(super) fn wait_lock<'a>(&self, k: MutexGuard<'a, Kernel>) -> MutexGuard<'a, Kernel> {
+    pub(super) fn wait_lock<'a>(&self, k: Held<'a>) -> Held<'a> {
         let _phase = profile::park();
         self.wait_wake(k)
     }
-    pub(super) fn wait_wake<'a>(&self, k: MutexGuard<'a, Kernel>) -> MutexGuard<'a, Kernel> {
-        self.recover(self.wake.wait(k), |g| g)
+    pub(super) fn wait_wake<'a>(&self, k: Held<'a>) -> Held<'a> {
+        k.wait(|k| self.recover(self.wake.wait(k), |g| g))
     }
-    pub(super) fn park<'a>(&self, k: MutexGuard<'a, Kernel>, tid: u32, pipe: Option<usize>, parker: &Arc<Condvar>,
-        until: Option<Instant>) -> MutexGuard<'a, Kernel> {
+    pub(super) fn park<'a>(&self, k: Held<'a>, tid: u32, pipe: Option<usize>, parker: &Arc<Condvar>,
+        until: Option<Instant>) -> Held<'a> {
         let _phase = profile::park();
         let timeout = until.map(|at| at.saturating_duration_since(Instant::now()));
-        self.recover(self.wake.park(k, tid, pipe, parker, timeout), |g| g)
+        k.wait(|k| self.recover(self.wake.park(k, tid, pipe, parker, timeout), |g| g))
     }
-    pub(super) fn wait_until<'a>(&self, k: MutexGuard<'a, Kernel>, at: Instant) -> MutexGuard<'a, Kernel> {
+    pub(super) fn wait_until<'a>(&self, k: Held<'a>, at: Instant) -> Held<'a> {
         let _phase = profile::park();
-        self.recover(self.wake.wait_timeout(k, at.saturating_duration_since(Instant::now())), |g| &mut g.0).0
+        k.wait(|k| self.recover(self.wake.wait_timeout(k, at.saturating_duration_since(Instant::now())), |g| &mut g.0).0)
     }
 }
 
@@ -253,7 +255,7 @@ impl Proc {
             if status != RUNNING { return Ok(status); }
             k = if let Some(timeout) = timeout {
                 let left = timeout.checked_sub(start.elapsed()).filter(|d| !d.is_zero()).ok_or(abi::ETIMEDOUT)?;
-                inst.recover(inst.wake.wait_timeout(k, left), |p| &mut p.0).0
+                k.wait(|k| inst.recover(inst.wake.wait_timeout(k, left), |p| &mut p.0).0)
             } else { inst.wait_lock(k) };
         }
     }

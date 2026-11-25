@@ -137,7 +137,7 @@ impl Instance {
         let max = if refresh_vdso { max.min(loader::vdso::REFRESH) } else { max };
         let delay = due.map_or(max, |at| at.saturating_duration_since(Instant::now()).min(max));
         // Keep the weak worker from owning an abandoned instance indefinitely.
-        drop(self.recover(self.timer_wake.wait_timeout(k, delay), |p| &mut p.0));
+        drop(k.wait(|k| self.recover(self.timer_wake.wait_timeout(k, delay), |p| &mut p.0).0));
         true
     }
 }

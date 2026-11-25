@@ -12,6 +12,7 @@ mod procview;
 mod group;
 mod cache;
 mod instance;
+mod held;
 mod space;
 mod futex;
 mod clone;
@@ -437,6 +438,7 @@ impl Instance {
                 self.resume(&mut k, space_id, pid, revoked);
             }
         };
+        k.relabel(Caller::TaskExit); // the hold that ends a task is its own row in the profile
         if task.clear_child_tid != 0 && !k.stopping && !k.threads[&pid].dying {
             let space = task.image.mm;
             k = self.await_resume(k, space);
