@@ -1,6 +1,6 @@
 # Wake-ups under the kernel lock
 
-**Built on 2026-11-23; measured on the Mac, not yet on the phone.** Waking only the tasks an event is for removes almost all futile wake-ups and takes the `bc` pipeline from 4.32 to 3.01 s (reduced bound) and from 71 to 53 s (full), and a cold `go build` from 32.0 to 29.2 s. The BusyBox suite ran in 100 s at the gates (139 s at the previous gates, not a controlled pair). The kernel lock is not split. Every regression gate passes. See [Built](#built).
+**Built on 2026-11-23; measured on the Mac, then on the S24 on 2026-11-25 and 27 ([On the S24](#on-the-s24): −12% `go build`, −13% `go test`, −24% `bc`).** Waking only the tasks an event is for removes almost all futile wake-ups and takes the `bc` pipeline from 4.32 to 3.01 s (reduced bound) and from 71 to 53 s (full), and a cold `go build` from 32.0 to 29.2 s. The BusyBox suite ran in 100 s at the gates (139 s at the previous gates, not a controlled pair). The kernel lock is not split. Every regression gate passes. See [Built](#built).
 
 ## What the phone showed
 
@@ -103,11 +103,64 @@ Regression gates on the final build (`build/kernel-lock/gates.log`), each as its
 | Step 7 with the seven-module Python suite | same tree hash; 1,183 tests, 117 skips, `SUCCESS` on both sides; offline `apk add` 1.11 s against 0.35 s natively (3.17×; 1.69 s and 4.45× at the Step 7 closeout) |
 | Ten-minute eight-thread stress with the pool audit | exit 0: 4,757,485,568 checked increments, 18,583,928 map/unmap rounds, 580,752 fork/wait pairs (4,379,019,008 at the previous gates); pool references consistent |
 
-**Not measured: the phone.** There the lock wait was 23–30% of a Go build and 30% of the `bc` pipeline, against 14% and 26–31% on the Mac before this change, so the gain should be at least as large; that is an expectation until `go build` and the `bc` pipeline run on the S24 again. The Python test that fails one run in ten on the phone ([s24-results.md](s24-results.md#the-one-python-difference)) is about cold call latency and is not addressed by this.
+**The phone:** see [On the S24](#on-the-s24). The Python test that fails one run in ten on the phone ([s24-results.md](s24-results.md#the-one-python-difference)) is about cold call latency and is not addressed by this.
+
+## On the S24
+
+**Measured on 2026-11-25 and 2026-11-27: narrow waiters take a cold `go build` from 228 to 200 s (−12%), a cold `go test` from 267 to 232 s (−13%) and the `bc` pipeline at the full bound from about 366 to 278 s (−24%), and remove 93–94% of the futile wake-ups in Go and all of them in `bc`.** What is left of the lock wait on the phone is the subject of [kernel-lock.md](kernel-lock.md).
+
+`:linux` as a foreground service, nothing shown and no input sent, the hosting of the earlier S24 numbers ([s24-results.md](s24-results.md)). The two builds alternated:
+
+- before: `build/s24/before.apk`, `afc7955` (the counters only)
+- after: `build/s24/after.apk`, `33bbb3c` (narrow waiters)
+
+Every run was profiled. Medians, range in brackets; times are the profile's sampled wall.
+
+| S24, 2026-11-25 | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `go build` cold | 228.0 s [227.5–305.5] | 200.2 s [194.2–209.5] | −12% |
+| share waiting for the kernel lock | 24–25% | 11–12% | |
+| translated code / lock wait / other kernel / translation, median run | 126.8 / 53.6 / 5.4 / 15.6 s | 130.3 / 24.4 / 4.1 / 15.4 s | |
+| futile wake-ups | 1.50–1.71 M | 98 k | −94% |
+| `go test` cold | 267.0 s [258.5–290.5] | 232.0 s [192.5–247.7] | −13% |
+| share waiting for the kernel lock | 29–30% | 15–17% | |
+| translated code / lock wait / other kernel / translation, median run | 130.3 / 78.0 / 7.7 / 18.9 s | 142.0 / 35.4 / 5.8 / 18.3 s | |
+| futile wake-ups | 2.21–2.39 M | 150–156 k | −93% |
+| `bc` pipeline, full bound | 353.3 s [212.2–378.8] | 267.6 s, one clean run | see the reruns |
+| share waiting for the kernel lock | 29–30% | 26% | |
+| futile wake-ups | 3.3–7.9 M | 26 | |
+
+- The order was before-after, after-before, before-after. Two `bc` "after" runs overlapped a test the user ran in pi (17:32–17:37, 277.4 and 244.7 s) and are left out. Android killed the test processes for low memory once (18:33); that run was repeated.
+- Conditions (`build/s24/lock.log`, `lock2.log`): battery 32.4–41.8 °C; on the charger until about 18:21, then not; the user was on other apps during most Go runs. The native `bc` took 24.5 s at 17:29 and 57–65 s afterwards: the phone's own speed changed more than twofold during the session.
+- An earlier A/B of the same two builds on the night of 23 November (`build/s24/session3b.log`) agrees: the `go build` lock wait went from 47.6–49.6 s to 22.7–25.0 s.
+
+### `bc` reruns, 2026-11-27
+
+After, before, after (`build/s24/rerun.sh`), plus the hold-time run of the same day (the after build with `7dd8e3a`'s hold timers). Nobody used the phone during any of them (sampled every 20 s, `build/s24/rerun.watch`). The charger was out and the screen off, and **the phone slept during every run**: the test app holds no wake lock. The table gives the awake time (the guest's own wait, equal to the sampled wall within 3 s) and the elapsed time with sleep.
+
+| 2026-11-27 | Awake | Elapsed with sleep | Lock wait (share) | Other kernel | Futile wake-ups | Native `bc` | Battery |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| after + hold timers | 337.8 s | 450.1 s | 101.0 s (30%) | 74.4 s | 28 | 60.8 s | 38.1 °C, 92%, no charger |
+| after, rerun 1 | 313.8 s | 467.3 s | 92.5 s (29%) | 69.9 s | 32 | 68.0 s | 35.7 °C, 91%, no charger |
+| before, rerun 2 | 425.7 s | 661.2 s | 133.8 s (31%) | 101.2 s | 7,438,685 | 47.6 s | 30.2 °C, 84%, no charger |
+| after, rerun 3 | 278.2 s | 345.3 s | 82.6 s (29%) | 65.3 s | 19 | 23.7 s | 32.3 °C, 82%, no charger |
+
+- The before run is 36% and 53% slower than the after runs on either side of it. Over both days, the three clean after runs have a median of 278.2 s [267.6–313.8]; the four before runs 366.1 s [212.2–425.7]. −24%, as on the Mac (−25%).
+- **In `bc` the share of lock wait did not fall** (29–31% before, 26–30% after) though the futile wake-ups are gone: they cost lock wait and other kernel work in proportion. What is left is the hand-over between the three processes at the two pipes ([kernel-lock.md](kernel-lock.md#who-holds-and-for-how-long)).
+- The native `bc` moved from 23.7 to 68.0 s in the same hour, so a guest-to-native ratio says nothing here.
+- A first attempt at the before rerun (02:58) gave no result: Android killed the test app's main process for low memory at 03:20 while `:linux` ran on (`build/s24/bc.5B0NPV/exit-info.txt`). It was repeated.
+
+### Go with the hold timers, 2026-11-27
+
+One run each of the after build with `7dd8e3a`, screen off, no charger, nobody on the phone, the phone did not sleep: `go build` 178.9 s with 29.3 s (16%) of lock wait, `go test` 209.1 s with 34.2 s (16%). The lock-wait share is higher than in the after runs of 25 November (11–12% and 15–17%): timing every hold adds two clock reads to each of about 2 M holds. Those runs are the measurements in [kernel-lock.md](kernel-lock.md).
+
+### Verdict
+
+Narrow waiters did on the phone what they did on the Mac. **Go still waits for the kernel lock 11–17% of its sampled wall and `bc` 26–30%,** over the line of about 15% set for starting a design. [kernel-lock.md](kernel-lock.md) is that design: two thirds of the Go lock wait is page faults queueing behind other processes.
 
 ## Not in this design
 
-- **Splitting the kernel lock, or running syscalls without it under the run lease.** The 2026-11-21 decision stands until the wake-ups are out of the numbers; what is left of the lock wait afterwards is the evidence for or against that work.
+- **Splitting the kernel lock, or running syscalls without it under the run lease.** The 2026-11-21 decision stands until the wake-ups are out of the numbers; what is left of the lock wait afterwards is the evidence for or against that work. That evidence and the design are in [kernel-lock.md](kernel-lock.md).
 - **`epoll_pwait`, `poll` and `select`** stay on the shared condition variable; the 70,796 futile wake-ups left in the Go build are there. Naming their targets needs the readiness of each watched descriptor at wake time.
 - **Process-directed signals, exits and timers** still wake everybody.
 - The pipe copies byte by byte under the lock (`VecDeque` iteration). It is a separate, small change and is measured separately.
@@ -116,6 +169,6 @@ Regression gates on the final build (`build/kernel-lock/gates.log`), each as its
 
 | | Question | Default taken here |
 | --- | --- | --- |
-| U1 | Is the phone needed before this merges? The mechanism is host-independent and the counters prove the wake-ups are gone; the gain in seconds on the S24 is unknown until it runs there. | Built and gated on the Mac and pushed; measure `go build` and the `bc` pipeline on the S24 at the next session. |
-| U2 | Is what remains of the lock wait worth a design for pipe I/O without the kernel lock (under the run lease)? In the full `bc` run it is 9 s of lock wait and 10 s of other kernel work of 54 s. | Open. Not started. |
+| U1 | Is the phone needed before this merges? The mechanism is host-independent and the counters prove the wake-ups are gone; the gain in seconds on the S24 is unknown until it runs there. | Answered: measured on the S24 on 2026-11-25 and 27 ([On the S24](#on-the-s24)). |
+| U2 | Is what remains of the lock wait worth a design for pipe I/O without the kernel lock (under the run lease)? In the full `bc` run it is 9 s of lock wait and 10 s of other kernel work of 54 s. | Not proposed: [kernel-lock.md](kernel-lock.md) §2 weighs it against narrower splits. |
 | U3 | Give `epoll_pwait`, `poll` and `select` named wake-ups too? It would remove most of the 89,233 futile wake-ups left in the Go build; the time at stake on the Mac is under the 2.0 s of lock wait that remain. | Open. Measure on the S24 first. |
