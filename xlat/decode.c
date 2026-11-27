@@ -55,6 +55,7 @@ static const Leaf leaves[] = {
     R(0xff000000,0xd8000000,XL_HINT), // PRFM literal
     {0xffe00c00,0xf8a00800,XL_HINT,0,INDEX}, // PRFM register offset
     R(0xffc00000,0xf9800000,XL_HINT), // PRFM (unsigned immediate): no guest memory access
+    R(0xffe00c00,0xf8800000,XL_HINT), // PRFUM (unscaled immediate)
     {0xbf200000,0x0c000000,XL_STRUCT,0,STRUCT}, // AdvSIMD multiple structures
     {0xbf000000,0x0d000000,XL_STRUCT,0,STRUCT}, // lane and replicate
     {0x3a000000,0x28000000,XL_MEM,0,MEMFORM}, // integer or SIMD pairs
@@ -84,6 +85,7 @@ static const Leaf leaves[] = {
     R(0xffffffff,0xd503219f,XL_HINT), R(0xffffffff,0xd50321df,XL_HINT),
     R(0xffffff1f,0xd503231f,XL_HINT), // PAC/AUT using SP or x17/x16
     R(0xffffff3f,0xd503241f,XL_HINT), // BTI
+    R(0xfffff01f,0xd503201f,XL_HINT), // every other hint: a NOP where its feature is absent (CHKFEAT, CLRBHB, ...)
     R(0xffffffe0,0xd53bd040,XL_SYSTEM), R(0xffffffe0,0xd51bd040,XL_SYSTEM),
     R(0xffffffe0,0xd53b4200,XL_SYSTEM), R(0xffffffe0,0xd51b4200,XL_SYSTEM),
     R(0xffffffe0,0xd53b4400,XL_SYSTEM), R(0xffffffe0,0xd51b4400,XL_SYSTEM),

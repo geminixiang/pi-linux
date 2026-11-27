@@ -46,3 +46,4 @@ One commit each, in order. *Sweep missing* is what the whole-space sweep still l
 | Two-register miscellaneous, vector integer (SUQADD, USQADD, SQABS, SQNEG, compares with zero, ABS, NEG, ADDLP, ADALP, CLS, CLZ, SQXTN, UQXTN, SQXTUN), FCVTN .4h, FCVTXN, URECPE, URSQRTE, and all the scalar forms | 9404 | 217 |
 | Scalar three same: SQADD, UQADD, SQSUB, UQSUB, SQSHL, UQSHL, SQRSHL, UQRSHL, SQDMULH, SQRDMULH, FMULX, FCMEQ, FCMGE, FCMGT, FACGE, FACGT, FRECPS, FRSQRTS | 1244 | 134 |
 | The rest: FNMUL, FCVT to and from half, FMOV vector immediate .2s/.4s, INS (element) with its ignored index bits; FCMP/FCMPE with zero and a nonzero should-be-zero Rm stay rejected on purpose (124 words) | 0 | 0 |
+| Outside SIMD: every unimplemented hint as a NOP (CHKFEAT and hint #39 in Rust code), PRFUM as a no-op (libvips) | 0 | 0 | 0 |

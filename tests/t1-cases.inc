@@ -479,3 +479,5 @@ G(BARRIER, 0xd5033b9f, 0), // dsb ish
 G(BARRIER, 0xd5033fdf, 0), // isb
 G(HINT, 0xd503201f, 0), // nop
 G(HINT, 0xd503203f, 0), // yield
+G(HINT, 0xd50324ff, 0), G(HINT, 0xd503251f, 0), G(HINT, 0xd5032fff, 0), // hints #39, #40 (CHKFEAT), #127: unimplemented hints are NOPs
+V(HINT, 0xf881c020, 0, 0), // PRFUM (libvips)
