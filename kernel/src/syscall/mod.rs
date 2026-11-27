@@ -166,8 +166,11 @@ impl Syscalls {
                         let nonblock = u64::from(O_NONBLOCK);
                         self.fcntl(files, a, F_SETFL, (old & !nonblock) | if i32::from_le_bytes(value) != 0 { nonblock } else { 0 })?
                     }
-                    TIOCGWINSZ => return Err(ENOTTY),
-                    _ => return Err(EINVAL),
+                    TIOCGWINSZ => return Err(ENOTTY), // not a terminal
+                    // FICLONE, FICLONERANGE: no reflinks here, as on ext4.
+                    0x4004_9409 | 0x4020_940d => return Err(ENOTSUP),
+                    // What a file does not know is ENOTTY on Linux.
+                    _ => return Err(ENOTTY),
                 }
             }
             CLOSE => { files.release(self.slot(a)?.take().unwrap(), self.pid); 0 }
