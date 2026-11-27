@@ -8,10 +8,16 @@ mod address;
 mod options;
 pub(crate) use address::Address;
 
-pub(crate) struct Socket(OwnedFd);
+pub(crate) struct Socket {
+    fd: OwnedFd,
+    /// Darwin's TCP_NOPUSH can hold a request back about 5 s after it is
+    /// cleared, so TCP_CORK is only remembered there, never sent to the host.
+    #[cfg(target_os = "macos")]
+    cork: std::sync::atomic::AtomicBool,
+}
 
 impl AsRawFd for Socket {
-    fn as_raw_fd(&self) -> i32 { self.0.as_raw_fd() }
+    fn as_raw_fd(&self) -> i32 { self.fd.as_raw_fd() }
 }
 
 fn result(rc: i32) -> Result<(), i32> { if rc < 0 { Err(errno()) } else { Ok(()) } }
@@ -20,7 +26,11 @@ fn size(rc: libc::ssize_t) -> Result<usize, i32> { if rc < 0 { Err(errno()) } el
 impl Socket {
     fn adopt(fd: i32) -> Result<Arc<Self>, i32> {
         result(fd)?;
-        let socket = Self(unsafe { OwnedFd::from_raw_fd(fd) });
+        let socket = Self {
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            #[cfg(target_os = "macos")]
+            cork: std::sync::atomic::AtomicBool::new(false),
+        };
         #[cfg(target_os = "macos")]
         {
             result(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;

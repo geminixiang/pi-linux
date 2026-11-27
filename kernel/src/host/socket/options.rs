@@ -12,8 +12,6 @@ fn option(level: i32, name: i32) -> Result<(i32, i32), i32> {
         (1, 8) => (libc::SOL_SOCKET, libc::SO_RCVBUF),
         (1, 9) => (libc::SOL_SOCKET, libc::SO_KEEPALIVE),
         (6, 1) => (libc::IPPROTO_TCP, libc::TCP_NODELAY),
-        #[cfg(target_os = "macos")]
-        (6, 3) => (libc::IPPROTO_TCP, libc::TCP_NOPUSH),
         #[cfg(not(target_os = "macos"))]
         (6, 3) => (libc::IPPROTO_TCP, libc::TCP_CORK),
         #[cfg(target_os = "macos")]
@@ -33,11 +31,18 @@ impl Socket {
     }
 
     pub(crate) fn set_option(&self, level: i32, name: i32, value: i32) -> Result<(), i32> {
+        #[cfg(target_os = "macos")]
+        if (level, name) == (6, 3) {
+            self.cork.store(value != 0, std::sync::atomic::Ordering::Relaxed);
+            return Ok(());
+        }
         let (host_level, host_name) = option(level, name)?;
         self.set_int(host_level, host_name, value)
     }
 
     pub(crate) fn get_option(&self, level: i32, name: i32) -> Result<i32, i32> {
+        #[cfg(target_os = "macos")]
+        if (level, name) == (6, 3) { return Ok(i32::from(self.cork.load(std::sync::atomic::Ordering::Relaxed))); }
         let (host_level, host_name) = option(level, name)?;
         let mut value: i32 = 0;
         let mut len = 4;
