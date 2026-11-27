@@ -152,6 +152,9 @@ V(SIMD, 0x6e230040, D|N|M, 0), V(SIMD, 0x2ea30040, D|N|M, 0), // UADDL2/UADDL
 V(SIMD, 0x4f01b45f, D, 0), V(SIMD, 0x0f0717e0, D, 0), // ORR immediate .8h/.2s
 V(SIMD, 0x6e7de7dd, D|N|M, 0), V(SIMD, 0x2e20e420, D|N|M, 0), // FCMGE
 V(SIMD, 0x2ea13bfe, D|N, 0), V(SIMD, 0x6e613bfe, D|N, 0), // SHLL/SHLL2
+V(SIMD, 0x0e201841, D|N, 0), V(SIMD, 0x4e201bff, D|N, 0), // REV16 .8b/.16b (Django's SQLite)
+V(SIMD, 0x0e617bff, D|N, 0), V(SIMD, 0x4e617bbe, D|N, 0), // FCVTL/FCVTL2 .2d from .2s/.4s
+V(SIMD, 0x0e217841, D|N, 0), V(SIMD, 0x4e217841, D|N, 0), // FCVTL/FCVTL2 .4s from .4h/.8h
 V(SIMD, 0x7ee23423, D|N|M, 0), // scalar CMHI d
 V(SIMD, 0x6f07f61f, D, 0), // FMOV immediate .2d
 V(SIMD, 0x6ea06880, D|N, 0), V(SIMD, 0x2e206880, D|N, 0), // UADALP

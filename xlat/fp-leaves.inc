@@ -48,6 +48,7 @@ V2(0x0e205800), V2(0x4e205800), V2(0x2e205800), V2(0x6e205800), // CNT, NOT
 V2(0x0e31b800), V2(0x4e31b800), V2(0x0e71b800), V2(0x4e71b800), V2(0x4eb1b800), // ADDV
 V2(0x2e303800), V2(0x6e303800), // UADDLV from .8b/.16b
 V2(0x2e200800), V2(0x6e200800), // REV32 .8b/.16b
+V2(0x0e201800), V2(0x4e201800), // REV16 .8b/.16b; other sizes are unallocated
 V3(0x7e602c00), // UQSUB h
 V3(0x7ea0d400), V3(0x7ee0d400), // scalar FABD s/d
 V3(0x0e201c00), V3(0x4e201c00), // AND
@@ -84,6 +85,7 @@ SAME(0x2e200000,SIMD_SMALL), // UADDL / UADDL2
 #undef SAME
 S(0xbf208c00,0x0e000000,0,ANY), // TBL/TBX, 1–4 registers
 S(0xbf3ffc00,0x0e200800,0,SIMD_SMALL), // REV64
+S(0xbfbffc00,0x0e217800,0,ANY), // FCVTL/FCVTL2, half to single and single to double
 S(0xbf3ffc00,0x2e204800,0,SIMD_SMALL), // CLZ
 S(0xbf3ffc00,0x2e202800,0,SIMD_SMALL), // UADDLP
 S(0xbf3ffc00,0x2e206800,0,SIMD_SMALL), // UADALP
