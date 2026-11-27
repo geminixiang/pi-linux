@@ -141,6 +141,33 @@ FPE(0x0f801000), FPE(0x0f805000), FPE(0x0f809000), FPE(0x2f809000),
 #define FPP(value) S(0xffbffc00,value,0,ANY)
 FPP(0x7e30c800), FPP(0x7e30d800), FPP(0x7e30f800), FPP(0x7eb0c800), FPP(0x7eb0f800),
 #undef FPP
+// AdvSIMD two-register miscellaneous, vector integer: SUQADD, USQADD, SQABS,
+// SQNEG, compares with zero, ABS, NEG (any size, no .1d); SADDLP, UADDLP,
+// SADALP, UADALP, CLS, CLZ, SQXTN, UQXTN, SQXTUN (8-32 bits); FCVTN and
+// FCVTXN; URECPE and URSQRTE (32 bits).
+S(0xbf3ffc00,0x0e203800,0,SIMD_2D), S(0xbf3ffc00,0x0e207800,0,SIMD_2D), S(0xbf3ffc00,0x0e208800,0,SIMD_2D),
+S(0xbf3ffc00,0x0e209800,0,SIMD_2D), S(0xbf3ffc00,0x0e20b800,0,SIMD_2D), S(0xbf3ffc00,0x2e203800,0,SIMD_2D),
+S(0xbf3ffc00,0x2e207800,0,SIMD_2D), S(0xbf3ffc00,0x2e208800,0,SIMD_2D), S(0xbf3ffc00,0x2e209800,0,SIMD_2D),
+S(0xbf3ffc00,0x2e20b800,0,SIMD_2D), S(0xbf3ffc00,0x0e20a800,0,SIMD_2D), S(0xbf3ffc00,0x0e202800,0,SIMD_SMALL),
+S(0xbf3ffc00,0x0e204800,0,SIMD_SMALL), S(0xbf3ffc00,0x0e206800,0,SIMD_SMALL), S(0xbf3ffc00,0x0e214800,0,SIMD_SMALL),
+S(0xbf3ffc00,0x2e202800,0,SIMD_SMALL), S(0xbf3ffc00,0x2e204800,0,SIMD_SMALL), S(0xbf3ffc00,0x2e206800,0,SIMD_SMALL),
+S(0xbf3ffc00,0x2e214800,0,SIMD_SMALL), S(0xbf3ffc00,0x2e212800,0,SIMD_SMALL), S(0xbfbffc00,0x0e216800,0,ANY),
+S(0xbffffc00,0x2e616800,0,ANY), S(0xbffffc00,0x0ea1c800,0,ANY), S(0xbffffc00,0x2ea1c800,0,ANY),
+// The scalar forms: saturating ones any size, compares with zero, ABS and NEG
+// for D only, narrowing to 8-32 bits, and the single and double precision
+// conversions, compares with zero and estimates (not FP16).
+S(0xff3ffc00,0x5e203800,0,ANY), S(0xff3ffc00,0x5e207800,0,ANY), S(0xff3ffc00,0x7e203800,0,ANY),
+S(0xff3ffc00,0x7e207800,0,ANY), S(0xff3ffc00,0x5e208800,0,SIZE_D), S(0xff3ffc00,0x5e209800,0,SIZE_D),
+S(0xff3ffc00,0x5e20b800,0,SIZE_D), S(0xff3ffc00,0x7e208800,0,SIZE_D), S(0xff3ffc00,0x7e209800,0,SIZE_D),
+S(0xff3ffc00,0x7e20b800,0,SIZE_D), S(0xff3ffc00,0x5e20a800,0,SIZE_D), S(0xff3ffc00,0x5e214800,0,SIMD_SMALL),
+S(0xff3ffc00,0x7e214800,0,SIMD_SMALL), S(0xff3ffc00,0x7e212800,0,SIMD_SMALL), S(0xfffffc00,0x7e616800,0,ANY),
+S(0xffbffc00,0x5e21a800,0,ANY), S(0xffbffc00,0x5e21b800,0,ANY), S(0xffbffc00,0x5e21c800,0,ANY),
+S(0xffbffc00,0x5e21d800,0,ANY), S(0xffbffc00,0x7e21a800,0,ANY), S(0xffbffc00,0x7e21b800,0,ANY),
+S(0xffbffc00,0x7e21c800,0,ANY), S(0xffbffc00,0x7e21d800,0,ANY), S(0xffbffc00,0x5ea0c800,0,ANY),
+S(0xffbffc00,0x5ea0d800,0,ANY), S(0xffbffc00,0x5ea1a800,0,ANY), S(0xffbffc00,0x5ea1b800,0,ANY),
+S(0xffbffc00,0x5ea1d800,0,ANY), S(0xffbffc00,0x7ea0c800,0,ANY), S(0xffbffc00,0x7ea0d800,0,ANY),
+S(0xffbffc00,0x7ea1a800,0,ANY), S(0xffbffc00,0x7ea1b800,0,ANY), S(0xffbffc00,0x7ea1d800,0,ANY),
+S(0xffbffc00,0x5ea0e800,0,ANY), S(0xffbffc00,0x5ea1f800,0,ANY),
 // AdvSIMD across lanes: SADDLV, UADDLV, SMAXV, UMAXV, SMINV, UMINV, ADDV, and
 // FMAXNMV, FMINNMV, FMAXV, FMINV on .4s (the U=0 forms are FP16).
 #define ACR(value) S(0xbf3ffc00,value,0,ACROSS)
