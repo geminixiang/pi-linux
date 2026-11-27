@@ -83,6 +83,7 @@ struct Process {
     zombie: Option<i32>,
     group_exit: Option<i32>,
     leader_exit: Option<i32>,
+    started: std::time::Instant, // fork or spawn; execve keeps it
 }
 
 impl Process {
@@ -92,7 +93,8 @@ impl Process {
         let auxv = task.image.auxv.clone();
         Self { ppid, group, session, execed: false, comm, exe, cmdline, auxv, completion, syscalls,
             actions: Actions::default(), pending: VecDeque::new(), timers: timers::IntervalTimers::default(),
-            tids: BTreeSet::from([pid]), vfork_parent: None, zombie: None, group_exit: None, leader_exit: None }
+            tids: BTreeSet::from([pid]), vfork_parent: None, zombie: None, group_exit: None, leader_exit: None,
+            started: std::time::Instant::now() }
     }
 }
 

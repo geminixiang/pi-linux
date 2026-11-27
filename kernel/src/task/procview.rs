@@ -16,7 +16,7 @@ impl Kernel {
         table.insert(pid, ProcInfo {
             ppid: p.ppid, pgid: p.group, sid: p.session, threads,
             uid: creds.uid, gid: creds.gid, groups: creds.groups.clone(), sig_ignore, sig_catch,
-            comm: p.comm.clone(), exe: p.exe.clone(), cmdline: p.cmdline.clone(), auxv: p.auxv.clone(), zombie: p.zombie.is_some(),
+            comm: p.comm.clone(), exe: p.exe.clone(), cmdline: p.cmdline.clone(), auxv: p.auxv.clone(), zombie: p.zombie.is_some(), started: p.started,
         });
     }
 

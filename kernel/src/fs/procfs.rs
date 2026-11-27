@@ -1,7 +1,9 @@
 use super::*;
 use crate::abi::{EINVAL, ENOENT, ENOTDIR};
 
-pub(super) struct ProcFs { pub frames: u64, pub processes: BTreeMap<u32, ProcInfo> }
+// Boot is the instance's start, as for sysinfo: btime is its wall-clock time,
+// uptime and each process's start time (in clock ticks, AT_CLKTCK = 100) count from it.
+pub(super) struct ProcFs { pub frames: u64, pub processes: BTreeMap<u32, ProcInfo>, pub boot: std::time::Instant, pub btime: u64 }
 
 #[derive(Clone)]
 pub(crate) struct ProcInfo {
@@ -19,6 +21,7 @@ pub(crate) struct ProcInfo {
     pub groups: Arc<[u32]>,
     pub sig_ignore: u64,
     pub sig_catch: u64,
+    pub started: std::time::Instant,
 }
 
 const DEV: u64 = 4;
@@ -31,6 +34,8 @@ const KERNEL: u64 = 6;
 const PID_MAX: u64 = 7;
 const RELEASE: u64 = 8;
 const TYPE: u64 = 9;
+const STAT: u64 = 10;
+const UPTIME: u64 = 11;
 const PROCESS: u64 = 1 << 32;
 pub(super) fn is_self(st: Stat) -> bool { st.dev == DEV && st.ino == SELF }
 pub(super) fn fd_owner((dev, ino): (u64, u64)) -> Option<u32> {
@@ -41,6 +46,7 @@ const BASE: &[(u64, &[u8], u32)] = &[
     (ROOT, b"", S_IFDIR), (SELF, b"self", S_IFLNK), (CPU, b"cpuinfo", S_IFREG),
     (MEM, b"meminfo", S_IFREG), (SYS, b"sys", S_IFDIR), (KERNEL, b"kernel", S_IFDIR),
     (PID_MAX, b"pid_max", S_IFREG), (RELEASE, b"osrelease", S_IFREG), (TYPE, b"ostype", S_IFREG),
+    (STAT, b"stat", S_IFREG), (UPTIME, b"uptime", S_IFREG),
 ];
 const PID_NAMES: &[(&[u8], u32)] = &[
     (b"", S_IFDIR), (b"stat", S_IFREG), (b"maps", S_IFREG), (b"fd", S_IFDIR),
@@ -85,6 +91,15 @@ impl ProcFs {
             PID_MAX => b"2147483647\n".to_vec(),
             RELEASE => b"6.6.0-pilinux\n".to_vec(),
             TYPE => b"Linux\n".to_vec(),
+            STAT => {
+                let up = self.boot.elapsed().as_millis() as u64 / 10;
+                format!("cpu  0 0 0 {up} 0 0 0 0 0 0\ncpu0 0 0 0 {up} 0 0 0 0 0 0\nintr 0\nctxt 0\nbtime {}\nprocesses {}\nprocs_running 1\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n",
+                    self.btime, self.processes.len()).into_bytes()
+            }
+            UPTIME => {
+                let up = self.boot.elapsed().as_millis() as u64 / 10;
+                format!("{}.{:02} {}.{:02}\n", up / 100, up % 100, up / 100, up % 100).into_bytes()
+            }
             _ => {
                 let (pid, part) = split(i).ok_or(ENOENT)?;
                 let p = self.processes.get(&pid).ok_or(ENOENT)?;
@@ -93,8 +108,9 @@ impl ProcFs {
                         let mut stat = format!("{pid} (").into_bytes();
                         stat.extend(&p.comm);
                         let state = if p.zombie { 'Z' } else { 'R' };
-                        // Field 20 is num_threads (including a zombie leader).
-                        stat.extend(format!(") {state} {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+                        // Field 20 is num_threads (including a zombie leader), 22 starttime in ticks after boot.
+                        let start = p.started.saturating_duration_since(self.boot).as_millis() as u64 / 10;
+                        stat.extend(format!(") {state} {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {} 0 {start} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
                             p.ppid, p.pgid, p.sid, p.threads).bytes());
                         stat
                     }

@@ -65,7 +65,8 @@ impl Vfs {
         }
         self.attach(b"/dev", dev::DevFs)?;
         let proc = self.mounts.len();
-        self.attach(b"/proc", procfs::ProcFs { frames: bytes as u64, processes: BTreeMap::new() })?;
+        self.attach(b"/proc", procfs::ProcFs { frames: bytes as u64, processes: BTreeMap::new(), boot: std::time::Instant::now(),
+            btime: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) })?;
         self.proc_mount = Some(proc);
         self.attach(b"/dev/shm", tmpfs::TmpFs::new(6, mm.pool_frames(), 0o1777))?;
         self.anon_mount = Some(self.mounts.len());
