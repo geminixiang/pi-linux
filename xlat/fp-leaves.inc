@@ -83,6 +83,17 @@ SAME(0x0e201000,SIMD_SMALL), SAME(0x2e201000,SIMD_SMALL), // SADDW, UADDW
 SAME(0x2e202000,SIMD_SMALL), SAME(0x0e203000,SIMD_SMALL), // USUBL, SSUBW
 SAME(0x2e200000,SIMD_SMALL), // UADDL / UADDL2
 #undef SAME
+// AdvSIMD three same, floating point, single and double precision (Arm ARM
+// DDI 0487, "Advanced SIMD three same"): U, a and opcode 11000-11111 select
+// the operation. The gaps are FP16, FHM, FAMINMAX and FP8, not advertised.
+#define FP3(value) S(0xbfa0fc00,value,0,FP_VEC)
+FP3(0x0e20c400), FP3(0x0e20cc00), FP3(0x0e20d400), FP3(0x0e20dc00), // FMAXNM, FMLA, FADD, FMULX
+FP3(0x0e20e400), FP3(0x0e20f400), FP3(0x0e20fc00),                  // FCMEQ, FMAX, FRECPS
+FP3(0x0ea0c400), FP3(0x0ea0cc00), FP3(0x0ea0d400), FP3(0x0ea0f400), FP3(0x0ea0fc00), // FMINNM, FMLS, FSUB, FMIN, FRSQRTS
+FP3(0x2e20c400), FP3(0x2e20d400), FP3(0x2e20dc00), FP3(0x2e20e400), // FMAXNMP, FADDP, FMUL, FCMGE
+FP3(0x2e20ec00), FP3(0x2e20f400), FP3(0x2e20fc00),                  // FACGE, FMAXP, FDIV
+FP3(0x2ea0c400), FP3(0x2ea0d400), FP3(0x2ea0e400), FP3(0x2ea0ec00), FP3(0x2ea0f400), // FMINNMP, FABD, FCMGT, FACGT, FMINP
+#undef FP3
 S(0xbf208c00,0x0e000000,0,ANY), // TBL/TBX, 1–4 registers
 S(0xbf3ffc00,0x0e200800,0,SIMD_SMALL), // REV64
 S(0xbfbffc00,0x0e217800,0,ANY), // FCVTL/FCVTL2, half to single and single to double
