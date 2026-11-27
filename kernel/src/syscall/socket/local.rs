@@ -164,6 +164,8 @@ pub(super) fn call(s: &Local, mm: &mut Mm, nr: u64, [_, a, b, c, d, e]: [u64; 6]
         GETSOCKOPT => {
             let value: i32 = match (a as i32, b as i32) {
                 (1, 3) => s.kind as i32, // SO_TYPE
+                (1, 38) => 0, // SO_PROTOCOL
+                (1, 39) => 1, // SO_DOMAIN: AF_UNIX
                 (1, 4) => 0, // SO_ERROR
                 (1, 7 | 8) => CAP as i32,
                 _ => return Err(ENOPROTOOPT.into()),

@@ -32,6 +32,7 @@ fn option(level: i32, name: i32) -> Result<(i32, i32), i32> {
         (1, 7) => (libc::SOL_SOCKET, libc::SO_SNDBUF),
         (1, 8) => (libc::SOL_SOCKET, libc::SO_RCVBUF),
         (1, 9) => (libc::SOL_SOCKET, libc::SO_KEEPALIVE),
+        (1, 15) => (libc::SOL_SOCKET, libc::SO_REUSEPORT),
         (6, 1) => (libc::IPPROTO_TCP, libc::TCP_NODELAY),
         #[cfg(not(target_os = "macos"))]
         (6, 3) => (libc::IPPROTO_TCP, libc::TCP_CORK),
@@ -79,7 +80,7 @@ impl Socket {
         result(unsafe { libc::getsockopt(self.as_raw_fd(), host_level, host_name, (&raw mut value).cast(), &mut len) })?;
         Ok(match (level, name) {
             (1, 4) if value != 0 => super::super::map_error(std::io::Error::from_raw_os_error(value)),
-            (1, 2 | 6 | 9) | (6, 1 | 3) | (0, 11) | (41, 25 | 26) => i32::from(value != 0),
+            (1, 2 | 6 | 9 | 15) | (6, 1 | 3) | (0, 11) | (41, 25 | 26) => i32::from(value != 0),
             _ => value,
         })
     }

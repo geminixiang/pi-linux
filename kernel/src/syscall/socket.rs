@@ -21,14 +21,16 @@ pub(super) struct Inet {
     host: Arc<Socket>,
     pub(super) nonblock: bool,
     datagram: bool,
+    /// SO_DOMAIN and SO_PROTOCOL: AF_INET or AF_INET6, IPPROTO_TCP or IPPROTO_UDP.
+    domain: i32,
     connecting: bool,
     /// SO_RCVTIMEO and SO_SNDTIMEO.
     timeouts: [Option<Duration>; 2],
 }
 
 impl Inet {
-    fn new(host: Arc<Socket>, flags: u32, datagram: bool) -> Self {
-        Self { host, nonblock: flags & O_NONBLOCK != 0, datagram, connecting: false, timeouts: [None; 2] }
+    fn new(host: Arc<Socket>, flags: u32, datagram: bool, domain: i32) -> Self {
+        Self { host, nonblock: flags & O_NONBLOCK != 0, datagram, domain, connecting: false, timeouts: [None; 2] }
     }
 
     fn io<T>(&self, r: Result<T, i32>, write: bool, flags: u32) -> Result<T, IoError> {
@@ -76,7 +78,7 @@ impl Syscalls {
             let [slot] = self.slots()?;
             let flags = b as u32 & FLAGS;
             let kind = (b as u32 & !FLAGS) as i32;
-            let socket = Inet::new(Socket::new(a as i32, kind, c as i32)?, flags, kind == 2);
+            let socket = Inet::new(Socket::new(a as i32, kind, c as i32)?, flags, kind == 2, a as i32);
             self.set(slot, files.new_open(Fd::Inet(socket), flags & O_CLOEXEC != 0));
             return Ok((slot as u64, Change::default()));
         }
@@ -100,7 +102,8 @@ impl Syscalls {
                 output.check_copy_out(mm, MAX_INET_ADDRESS)?;
                 let (host, addr) = s.io(s.host.accept(), false, 0)?;
                 let change = output.write(mm, &addr.linux()?)?;
-                self.set(slot, files.new_open(Fd::Inet(Inet::new(host, flags, false)), flags & O_CLOEXEC != 0));
+                let domain = s.domain;
+                self.set(slot, files.new_open(Fd::Inet(Inet::new(host, flags, false, domain)), flags & O_CLOEXEC != 0));
                 return Ok((slot as u64, change));
             }
             GETSOCKNAME | GETPEERNAME => {
@@ -117,6 +120,11 @@ impl Syscalls {
                 let t = Duration::new(sec as u64, usec as u32 * 1000);
                 let Fd::Inet(s) = files.kind_mut(desc) else { unreachable!() };
                 s.timeouts[usize::from(c == 21)] = (!t.is_zero()).then_some(t);
+            }
+            GETSOCKOPT if b == 1 && matches!(c, 38 | 39) => { // SO_PROTOCOL, SO_DOMAIN
+                let v: i32 = if c == 39 { s.domain } else if s.datagram { 17 } else { 6 };
+                let out = AddressOut::new(mm, d, e)?;
+                return Ok((0, out.write(mm, &v.to_le_bytes())?));
             }
             GETSOCKOPT if b == 1 && matches!(c, 20 | 21) => {
                 let out = AddressOut::new(mm, d, e)?;
