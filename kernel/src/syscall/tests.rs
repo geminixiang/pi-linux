@@ -13,7 +13,7 @@ fn nofile_preserves_open_descriptors_above_a_lowered_limit() {
     sys.limits.update(&mut mm, rlimit::NOFILE as u64, ptr, ptr + 16).unwrap();
     let mut old = [0; 16];
     mm.copy_in(ptr + 16, &mut old).unwrap();
-    assert_eq!(old, [1024u64.to_le_bytes(), 1024u64.to_le_bytes()].concat().as_slice());
+    assert_eq!(old, [1024u64.to_le_bytes(), 524_288u64.to_le_bytes()].concat().as_slice());
     assert!(sys.fd(10).is_ok());
     assert_eq!(sys.dup3(&mut files, 10, 4, 0), Err(EBADF));
     assert_eq!(sys.fcntl(&mut files, 10, 0, 4), Err(EINVAL));

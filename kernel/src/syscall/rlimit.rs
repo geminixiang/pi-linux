@@ -5,6 +5,8 @@ pub(crate) const NOFILE: usize = 7;
 const COUNT: usize = 16;
 const INFINITY: u64 = u64::MAX;
 pub(super) const FD_LIMIT: u64 = 1024;
+// Linux's hard limit under systemd and in Docker; Node raises its soft limit to it.
+const FD_HARD_LIMIT: u64 = 524_288;
 
 #[derive(Clone, Copy)]
 struct Limit { soft: u64, hard: u64 }
@@ -17,7 +19,7 @@ impl Default for Limits {
         let mut limits = [Limit { soft: INFINITY, hard: INFINITY }; COUNT];
         limits[3].soft = 8 << 20; // reserved stack
         limits[4].soft = 0; // no core files
-        limits[NOFILE] = Limit { soft: FD_LIMIT, hard: FD_LIMIT };
+        limits[NOFILE] = Limit { soft: FD_LIMIT, hard: FD_HARD_LIMIT };
         Self(limits)
     }
 }
