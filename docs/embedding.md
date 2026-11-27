@@ -83,4 +83,4 @@ SM-S9210, Android 17 (`CP2A.260605.016`), on AC, screen dozing, 38–40 °C. Thr
 
 - Every run passed hello (pi-env 1.5.2, `os linux`, `arch aarch64`, pid 2), `exec apk --version` (`apk-tools 3.0.9-r0`), a forced close (wait status 9, stdout at EOF) and a reopen (`cat /etc/alpine-release` gave 3.24.4). Two DNS servers came from the active network.
 - The installed store is 11.4 MB on disk (`du -sk`).
-- The five warm outliers (341–1,522 ms) all fell in cold runs 7–10 of the first session. The 80 per-phase samples of the second session had none, so their cause is not known. In that session, a warm open split as `Native.open` 6–44 ms, spawn 1–4 ms, and hello 19–63 ms after the open reply. The rest, about 3–5 ms, is the Messenger round trip.
+- The five warm outliers (341–1,522 ms) all fell in cold runs 7–10 of the first session. The 80 per-phase samples of the second session had none, so their cause is not known. In that session, a warm open split as `Native.open` 6–44 ms, spawn 1–4 ms, and hello 19–63 ms after the open reply. The rest (median 6 ms, 3–10) is the Messenger round trip and the pipe setup.
