@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Harness for the pi-mobile JNI: no activity, no foreground service, driven by am instrument. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.geminixiang.pilinux.embedtest">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <application android:label="pi-linux embed test" android:debuggable="true"
+        android:allowBackup="false" android:extractNativeLibs="false">
+        <service android:name=".LinuxHost" android:exported="false" android:process=":linux" />
+    </application>
+    <instrumentation android:name=".Measure"
+        android:targetPackage="dev.geminixiang.pilinux.embedtest" />
+</manifest>
