@@ -102,6 +102,7 @@ pub(crate) const PSELECT6: u64 = 72;
 pub(crate) const PPOLL: u64 = 73;
 pub(crate) const READLINKAT: u64 = 78;
 pub(crate) const NEWFSTATAT: u64 = 79;
+pub(crate) const MSYNC: u64 = 227;
 pub(crate) const STATX: u64 = 291;
 pub(crate) const FSTAT: u64 = 80;
 pub(crate) const SYNC: u64 = 81;

@@ -263,6 +263,21 @@ impl Mm {
         change
     }
 
+    /// Nothing to write back: anonymous and private memory has no file, writable
+    /// shared file maps exist only on TmpFs, and StoreFs shared maps are read-only.
+    /// So msync only checks its arguments, as Linux does.
+    pub(crate) fn msync(&self, addr: u64, len: u64, flags: u32) -> Result<(), i32> {
+        const ASYNC: u32 = 1;
+        const SYNC: u32 = 4;
+        if flags & !(ASYNC | 2 | SYNC) != 0 || flags & (ASYNC | SYNC) == ASYNC | SYNC || addr != page_down(addr) {
+            return Err(errno::EINVAL);
+        }
+        if len == 0 { return Ok(()); }
+        let end = range(addr, page_up(len).ok_or(errno::ENOMEM)?)?;
+        if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
+        Ok(())
+    }
+
     pub(crate) fn mprotect(&mut self, addr: u64, len: u64, prot: u8) -> Result<Change, i32> {
         if prot & !PERMS != 0 || addr != page_down(addr) { return Err(errno::EINVAL); }
         if len == 0 { return Ok(Change::default()); }
