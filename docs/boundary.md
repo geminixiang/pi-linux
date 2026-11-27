@@ -90,6 +90,24 @@ was tested works at native throughput; the open edges are named Unix sockets
 (dimension 2), fd passing (`SCM_RIGHTS`, both directions), and on the Mac host
 the 128-connection backlog.
 
+## 6. Storage (Mac part run; the S24 crash and fsync rows to come)
+
+| Probe | Mac guest | VM | Reading |
+| --- | ---: | ---: | --- |
+| Store size vs guest content | 1,620,876 KiB on the host for 1,570,032 KiB and 24,213 files in the guest | — | +3%: one host object per guest file plus 13 MB of metadata (journal and snapshot) |
+| 100 k files of 100 B: create / `find` / `du` / `rm -r` | 19.1 / 0.06 / 0.1 / 5.4 s | 2.6 / 0.03 / 0.12 / 0.62 s | works; create 7×, remove 9×. Each guest file is a host file (APFS rounds to 4 KiB), so 500 k small files cost about 2 GB of Mac disk; not run at 500 k for that reason |
+| `du` of those files | 50,404 KiB | 402,004 KiB | the store reports blocks from bytes, not 4 KiB allocations |
+| 1 GiB file: write (`dd` + `sync`) / read + sha256 | 2.15 / 1.01 s | 1.01 / 0.59 s | same hash; 508 MB/s writes |
+| 4 GiB sparse file (`truncate`), 1 MiB written at 3.9 GiB | size right; `du` says 4 GiB before and after | `du` 0, then 1 MiB | holes are not reported (`st_blocks` follows the size); free Mac disk did not drop by 4 GiB, so the host object stays sparse |
+| `fsync` after each 4 KiB write | 120/s | 2,856/s | the store flushes for real (`F_FULLFSYNC`, the Mac host itself does 263/s); the VM's virtio disk does not reach the Mac disk, so it is not a durable baseline |
+| SQLite, 2,000 autocommit inserts, `synchronous=full`, rollback journal | 31/s (63.7 s) | 1,300/s | fsync-bound as above: about 4 durable flushes per commit |
+| Crash: `kill -9` of `pilinux` during SQLite commits and file rewrites, then `pilinux fsck` and reopen | fsck `journal_tail=0 garbage=0 torn=0 missing=0`; SQLite `integrity_check` ok, 242 rows (all committed ones); the 50 rewritten files readable | — | durable and consistent on the Mac; the S24 `:linux` kill is to come |
+
+**Boundary:** correctness holds (crash, big and many files); the costs are a
+durable `fsync` at about 120/s on the Mac (an fsync-per-commit database
+manages about 30 commits/s) and one host file per guest file, which makes
+hundreds of thousands of tiny files expensive in disk, not in time.
+
 ## 7. Instruction coverage (run)
 
 `scripts/boundary-census.py` ran `pilinux census --unknown-words` over every
