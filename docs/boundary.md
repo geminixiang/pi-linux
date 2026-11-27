@@ -89,7 +89,7 @@ What still fails, by cause (CPython cases / Go tests):
 | `rt_sigtimedwait` ENOSYS | 4 | — | small |
 | `if_nameindex` (netlink route socket, `ENOBUFS`) | 4 | — | medium |
 | `readv` returns after the first non-empty iovec (documented subset) | 1 | — | small |
-| `shutil.disk_usage` reports 0 free | 1 | — | small (statfs) |
+| `statfs`: `/` always reports 4 GiB total and 4 GiB free whatever the store holds or the host has left; `/tmp` reports 0 total (so `shutil.disk_usage('/tmp')` is 0 free); no `/proc/mounts` (`df` warns) | 1 | — | small: the host's `statvfs` of the store directory, the pool for TmpFs, a synthetic `/proc/mounts` |
 | `sethostname`, `pthread_getcpuclockid`, interrupted unbuffered write (`EINTR` partial write) | 4 | — | small each |
 
 **Boundary:** the Python and Go standard libraries work except where they
