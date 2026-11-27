@@ -44,3 +44,4 @@ One commit each, in order. *Sweep missing* is what the whole-space sweep still l
 | Three different, vector and scalar: ADDL, ADDW, SUBL, SUBW, ADDHN, RADDHN, ABAL, SUBHN, RSUBHN, ABDL, MLAL, MLSL, MULL, SQDMLAL, SQDMLSL, SQDMULL | 31629 | 7335 |
 | Shift by immediate, vector and scalar, with fixed-point SCVTF, UCVTF, FCVTZS, FCVTZU | 10149 | 1146 |
 | Two-register miscellaneous, vector integer (SUQADD, USQADD, SQABS, SQNEG, compares with zero, ABS, NEG, ADDLP, ADALP, CLS, CLZ, SQXTN, UQXTN, SQXTUN), FCVTN .4h, FCVTXN, URECPE, URSQRTE, and all the scalar forms | 9404 | 217 |
+| Scalar three same: SQADD, UQADD, SQSUB, UQSUB, SQSHL, UQSHL, SQRSHL, UQRSHL, SQDMULH, SQRDMULH, FMULX, FCMEQ, FCMGE, FCMGT, FACGE, FACGT, FRECPS, FRSQRTS | 1244 | 134 |

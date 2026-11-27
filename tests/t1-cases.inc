@@ -388,6 +388,25 @@ V(SIMD, 0x5ee0a808, D|N, 0), V(SIMD, 0x5ee0a818, D|N, 0), V(SIMD, 0x5ee0a841, D|
 V(SIMD, 0x5ee0b808, D|N, 0), V(SIMD, 0x5ee0b818, D|N, 0), V(SIMD, 0x5ee0b841, D|N, 0), // ABS
 V(SIMD, 0x6e616808, D|N, 0), V(SIMD, 0x6e616818, D|N, 0), V(SIMD, 0x6e616841, D|N, 0), // FCVTXN2
 V(SIMD, 0x7ee0b808, D|N, 0), V(SIMD, 0x7ee0b818, D|N, 0), V(SIMD, 0x7ee0b841, D|N, 0), // NEG
+// AdvSIMD scalar three same
+V(SIMD, 0x5e200c41, D|N|M, 0), V(SIMD, 0x5ea00c41, D|N|M, 0), V(SIMD, 0x5eff0c18, D|N|M, 0), // SQADD
+V(SIMD, 0x5e202c41, D|N|M, 0), V(SIMD, 0x5ea02c41, D|N|M, 0), V(SIMD, 0x5eff2c18, D|N|M, 0), // SQSUB
+V(SIMD, 0x5e204c41, D|N|M, 0), V(SIMD, 0x5ea04c41, D|N|M, 0), V(SIMD, 0x5eff4c18, D|N|M, 0), // SQSHL
+V(SIMD, 0x5e205c41, D|N|M, 0), V(SIMD, 0x5ea05c41, D|N|M, 0), V(SIMD, 0x5eff5c18, D|N|M, 0), // SQRSHL
+V(SIMD, 0x7e200c41, D|N|M, 0), V(SIMD, 0x7ea00c41, D|N|M, 0), V(SIMD, 0x7eff0c18, D|N|M, 0), // UQADD
+V(SIMD, 0x7e204c41, D|N|M, 0), V(SIMD, 0x7ea04c41, D|N|M, 0), V(SIMD, 0x7eff4c18, D|N|M, 0), // UQSHL
+V(SIMD, 0x7e205c41, D|N|M, 0), V(SIMD, 0x7ea05c41, D|N|M, 0), V(SIMD, 0x7eff5c18, D|N|M, 0), // UQRSHL
+V(SIMD, 0x7e202c41, D|N|M, 0), V(SIMD, 0x7eb02c41, D|N|M, 0), V(SIMD, 0x7eff2c18, D|N|M, 0), // UQSUB
+V(SIMD, 0x5e20dc41, D|N|M, 0), V(SIMD, 0x5e60dc41, D|N|M, 0), V(SIMD, 0x5e7fdc18, D|N|M, 0), // FMULX
+V(SIMD, 0x5e20e441, D|N|M, 0), V(SIMD, 0x5e60e441, D|N|M, 0), V(SIMD, 0x5e7fe418, D|N|M, 0), // FCMEQ
+V(SIMD, 0x5e20fc41, D|N|M, 0), V(SIMD, 0x5e60fc41, D|N|M, 0), V(SIMD, 0x5e7ffc18, D|N|M, 0), // FRECPS
+V(SIMD, 0x5e60b441, D|N|M, 0), V(SIMD, 0x5ea0b441, D|N|M, 0), V(SIMD, 0x5ebfb418, D|N|M, 0), // SQDMULH
+V(SIMD, 0x5ea0fc41, D|N|M, 0), V(SIMD, 0x5ee0fc41, D|N|M, 0), V(SIMD, 0x5efffc18, D|N|M, 0), // FRSQRTS
+V(SIMD, 0x7e20e441, D|N|M, 0), V(SIMD, 0x7e60e441, D|N|M, 0), V(SIMD, 0x7e7fe418, D|N|M, 0), // FCMGE
+V(SIMD, 0x7e20ec41, D|N|M, 0), V(SIMD, 0x7e60ec41, D|N|M, 0), V(SIMD, 0x7e7fec18, D|N|M, 0), // FACGE
+V(SIMD, 0x7e60b441, D|N|M, 0), V(SIMD, 0x7ea0b441, D|N|M, 0), V(SIMD, 0x7ebfb418, D|N|M, 0), // SQRDMULH
+V(SIMD, 0x7ea0e441, D|N|M, 0), V(SIMD, 0x7ee0e441, D|N|M, 0), V(SIMD, 0x7effe418, D|N|M, 0), // FCMGT
+V(SIMD, 0x7ea0ec41, D|N|M, 0), V(SIMD, 0x7ee0ec41, D|N|M, 0), V(SIMD, 0x7effec18, D|N|M, 0), // FACGT
 // End of the SIMD class blocks.
 V(SIMD, 0x0e201841, D|N, 0), V(SIMD, 0x4e201bff, D|N, 0), // REV16 .8b/.16b (Django's SQLite)
 V(SIMD, 0x0e617bff, D|N, 0), V(SIMD, 0x4e617bbe, D|N, 0), // FCVTL/FCVTL2 .2d from .2s/.4s

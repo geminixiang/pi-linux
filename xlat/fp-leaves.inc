@@ -120,6 +120,15 @@ FP3(0x2ea0c400), FP3(0x2ea0d400), FP3(0x2ea0e400), FP3(0x2ea0ec00), FP3(0x2ea0f4
 #define SC3(value) S(0xdfe0fc00,value,0,ANY)
 SC3(0x5ee03400), SC3(0x5ee03c00), SC3(0x5ee04400), SC3(0x5ee05400), SC3(0x5ee08400), SC3(0x5ee08c00),
 #undef SC3
+// AdvSIMD scalar three same, the rest: SQADD, UQADD, SQSUB, UQSUB, SQSHL,
+// UQSHL, SQRSHL, UQRSHL (any size), SQDMULH, SQRDMULH (h, s), and FMULX,
+// FCMEQ, FRECPS, FRSQRTS, FCMGE, FACGE, FCMGT, FACGT (s, d; not FP16).
+S(0xff20fc00,0x5e200c00,0,ANY), S(0xff20fc00,0x5e202c00,0,ANY), S(0xff20fc00,0x5e204c00,0,ANY),
+S(0xff20fc00,0x5e205c00,0,ANY), S(0xff20fc00,0x7e200c00,0,ANY), S(0xff20fc00,0x7e202c00,0,ANY),
+S(0xff20fc00,0x7e204c00,0,ANY), S(0xff20fc00,0x7e205c00,0,ANY), S(0xff20fc00,0x5e20b400,0,SIMD_WIDE),
+S(0xff20fc00,0x7e20b400,0,SIMD_WIDE), S(0xffa0fc00,0x5e20dc00,0,ANY), S(0xffa0fc00,0x5e20e400,0,ANY),
+S(0xffa0fc00,0x5e20fc00,0,ANY), S(0xffa0fc00,0x5ea0fc00,0,ANY), S(0xffa0fc00,0x7e20e400,0,ANY),
+S(0xffa0fc00,0x7e20ec00,0,ANY), S(0xffa0fc00,0x7ea0e400,0,ANY), S(0xffa0fc00,0x7ea0ec00,0,ANY),
 // AdvSIMD two-register miscellaneous, floating point, single and double:
 // rounding, conversions to and from integers, compares with zero, FABS,
 // FNEG, FRECPE, FRSQRTE, FSQRT. Not FP16, FCVTXN, FRINT32/64 or the integer
