@@ -1,5 +1,6 @@
 use super::*;
 use crate::host::socket::{Address, Socket};
+use std::time::Duration;
 
 mod message;
 mod local;
@@ -21,11 +22,13 @@ pub(super) struct Inet {
     pub(super) nonblock: bool,
     datagram: bool,
     connecting: bool,
+    /// SO_RCVTIMEO and SO_SNDTIMEO.
+    timeouts: [Option<Duration>; 2],
 }
 
 impl Inet {
     fn new(host: Arc<Socket>, flags: u32, datagram: bool) -> Self {
-        Self { host, nonblock: flags & O_NONBLOCK != 0, datagram, connecting: false }
+        Self { host, nonblock: flags & O_NONBLOCK != 0, datagram, connecting: false, timeouts: [None; 2] }
     }
 
     fn io<T>(&self, r: Result<T, i32>, write: bool, flags: u32) -> Result<T, IoError> {
@@ -36,7 +39,11 @@ impl Inet {
         }
     }
 
-    fn wait(&self, write: bool) -> IoError { IoError::HostWait(HostWait::new(self.host.clone(), write)) }
+    fn wait(&self, write: bool) -> IoError {
+        let mut wait = HostWait::new(self.host.clone(), write);
+        wait.2 = self.timeouts[usize::from(write)];
+        IoError::HostWait(wait)
+    }
 
     fn connect(&mut self, addr: &Address) -> Result<(), IoError> {
         if !self.nonblock && self.connecting {
@@ -100,6 +107,24 @@ impl Syscalls {
                 let out = AddressOut::new(mm, b, c)?;
                 let bytes = s.host.name(nr == GETPEERNAME)?.linux()?;
                 return Ok((0, out.write(mm, &bytes)?));
+            }
+            SETSOCKOPT if b == 1 && matches!(c, 20 | 21) => { // SO_RCVTIMEO, SO_SNDTIMEO
+                if (e as u32) < 16 { return Err(EINVAL.into()); }
+                let mut tv = [0; 16];
+                mm.copy_in(d, &mut tv)?;
+                let (sec, usec) = (i64::from_le_bytes(tv[..8].try_into().unwrap()), i64::from_le_bytes(tv[8..].try_into().unwrap()));
+                if sec < 0 || !(0..1_000_000).contains(&usec) { return Err(EDOM.into()); }
+                let t = Duration::new(sec as u64, usec as u32 * 1000);
+                let Fd::Inet(s) = files.kind_mut(desc) else { unreachable!() };
+                s.timeouts[usize::from(c == 21)] = (!t.is_zero()).then_some(t);
+            }
+            GETSOCKOPT if b == 1 && matches!(c, 20 | 21) => {
+                let out = AddressOut::new(mm, d, e)?;
+                let t = s.timeouts[usize::from(c == 21)].unwrap_or_default();
+                let mut tv = (t.as_secs() as i64).to_le_bytes().to_vec();
+                tv.extend((i64::from(t.subsec_micros())).to_le_bytes());
+                out.check_copy_out(mm, 16)?;
+                return Ok((0, out.write(mm, &tv)?));
             }
             SETSOCKOPT => {
                 if (e as u32) < 4 { return Err(EINVAL.into()); }

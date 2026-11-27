@@ -147,7 +147,15 @@ impl Instance {
                 k.fs.set_pid(tgid);
                 let io = &mut k.procs.get_mut(&tgid).unwrap().syscalls;
                 io.deadline = task.deadline.take();
-                let r = io.call(&mut k.files, &mut k.spaces[task.image.mm].mm.lock(), &mut k.fs, nr, a);
+                let mut r = io.call(&mut k.files, &mut k.spaces[task.image.mm].mm.lock(), &mut k.fs, nr, a);
+                // A socket timeout bounds the whole call, across its retries.
+                if let Outcome::HostWait(wait) = &mut r {
+                    if let Some(timeout) = wait.2 {
+                        let now = std::time::Instant::now();
+                        let at = *io.deadline.get_or_insert(now + timeout);
+                        if now >= at { r = Outcome::Return(-i64::from(EAGAIN), Change::default()); } else { wait.3 = Some(at); }
+                    }
+                }
                 task.deadline = io.deadline.take();
                 if matches!(r, Outcome::Return(v, _) if v >= 0) {
                     if nr == TIMERFD_SETTIME { self.timer_wake.notify_one(); }

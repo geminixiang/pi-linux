@@ -92,11 +92,13 @@ fn rdhup() -> libc::c_short {
 }
 
 // The Arc pins the host descriptor across poll after releasing the kernel lock.
-pub(crate) struct HostWait(Arc<dyn AsRawFd + Send + Sync>, libc::c_short);
+// A socket's SO_RCVTIMEO or SO_SNDTIMEO sets `timeout`; the syscall layer
+// turns it into the call's deadline (`until`), after which the call fails EAGAIN.
+pub(crate) struct HostWait(Arc<dyn AsRawFd + Send + Sync>, libc::c_short, pub Option<std::time::Duration>, pub Option<std::time::Instant>);
 
 impl HostWait {
     pub(crate) fn new(fd: Arc<impl AsRawFd + Send + Sync + 'static>, write: bool) -> Self {
-        Self(fd, if write { libc::POLLOUT } else { libc::POLLIN })
+        Self(fd, if write { libc::POLLOUT } else { libc::POLLIN }, None, None)
     }
 
     pub(crate) fn wait(self, wake: &WakeFd) -> Result<(), i32> {
@@ -105,7 +107,8 @@ impl HostWait {
             libc::pollfd { fd: wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
         ];
         loop {
-            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } >= 0 { return Ok(()); }
+            let ms = self.3.map_or(-1, |at| at.saturating_duration_since(std::time::Instant::now()).as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int);
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, ms) } >= 0 { return Ok(()); }
             let e = errno();
             if e != abi::EINTR { return Err(e); }
         }
