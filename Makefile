@@ -31,7 +31,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 
 .PHONY: check check-local
 check: build/step8-shared-map build/vdso-counter build/vdso-clock build/hwcap-absent build/counter-android
-check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages build/read-full build/nofile build/proc-times build/sigsuspend build/epoll-edge build/sock-timeout build/waitid build/statx build/tcp-cork build/udp-options build/sendmsg build/sock-info build/ioctl-unknown build/msync build/fchmodat2 build/sched-yield build/prctl-privs build/statfs-space build/proc-mounts build/sigtimedwait build/unix-socket build/unix-rights build/futex-shared-file
+check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages build/read-full build/nofile build/proc-times build/sigsuspend build/epoll-edge build/sock-timeout build/waitid build/statx build/tcp-cork build/udp-options build/sendmsg build/sock-info build/ioctl-unknown build/msync build/fchmodat2 build/sched-yield build/prctl-privs build/statfs-space build/proc-mounts build/sigtimedwait build/unix-socket build/unix-rights build/futex-shared-file build/embed-host build/embed-open build/embed-fake-tar
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
 	./build/t1-mac
@@ -112,6 +112,7 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 		PL_WALL_PROFILE="$$profile" ./build/pilinux-mac run --root . /build/step8-copyout && \
 		awk '$$1 == "stop_count:syscall:63:read" && $$2 == 2 {ok=1} END {exit !ok}' "$$profile"
 	./build/embed-check
+	@dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; ./build/embed-host "$$dir" build/embed-fake-tar build/embed-read
 	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; ./build/store-embed --selftest "$$store" build/embed-read build/step4-memfd
 	./build/pilinux-mac run --root . /build/step8-shared-map /build/step8-shared-map host
 	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; \
@@ -130,6 +131,15 @@ build/step7-startup: tests/step7-startup.c include/pilinux.h build/libpilinux.dy
 
 build/embed-check: tests/embed.c include/pilinux.h build/libpilinux.dylib
 	$(MAC_CC) -std=c11 $(WARN) -Iinclude tests/embed.c build/libpilinux.dylib -Wl,-rpath,@executable_path -o $@
+
+build/embed-host: tests/embed-host.c embed/embed.c embed/embed.h include/pilinux.h build/libpilinux.dylib
+	$(MAC_CC) -std=c11 $(WARN) -Iinclude -Iembed tests/embed-host.c embed/embed.c build/libpilinux.dylib -lz -Wl,-rpath,@executable_path -o $@
+
+build/embed-open: tests/embed-open.c embed/embed.c embed/embed.h include/pilinux.h build/libpilinux.dylib
+	$(MAC_CC) -std=c11 $(WARN) -Iinclude -Iembed tests/embed-open.c embed/embed.c build/libpilinux.dylib -lz -Wl,-rpath,@executable_path -o $@
+
+build/embed-fake-tar: tests/embed-fake-tar.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
 build/embed-read: tests/embed-read.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
