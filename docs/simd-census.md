@@ -42,3 +42,4 @@ One commit each, in order. *Sweep missing* is what the whole-space sweep still l
 | `TBL`/`TBX` with `op2` ≠ 00 rejected (8,165 extra words) | 83,469 | 21,621 |
 | Vector and scalar x indexed element, integer: MUL, MLA, MLS, SMLAL, SMLSL, SMULL, SQDMLAL, SQDMLSL, SQDMULL, SQDMULH, SQRDMULH | 48909 | 10060 |
 | Three different, vector and scalar: ADDL, ADDW, SUBL, SUBW, ADDHN, RADDHN, ABAL, SUBHN, RSUBHN, ABDL, MLAL, MLSL, MULL, SQDMLAL, SQDMLSL, SQDMULL | 31629 | 7335 |
+| Shift by immediate, vector and scalar, with fixed-point SCVTF, UCVTF, FCVTZS, FCVTZU | 10149 | 1146 |
