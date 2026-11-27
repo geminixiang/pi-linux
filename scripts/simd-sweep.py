@@ -64,6 +64,8 @@ def main():
         m = n.split()[0] if n else '<unknown>'
         if m == '<unknown>' and h and w >> 24 != 0xce:  # SHA-512 is advertised, cortex-a53 lacks it
             extra[f'{w & 0xff20fc00:08x}'].append(w)
+        elif m in ('fcmp', 'fcmpe') and w & 8 and (w >> 16) & 31:
+            pass  # compare with #0.0 and a nonzero should-be-zero Rm: rejected on purpose
         elif m != '<unknown>' and not h and not SHA512.match(m):
             missing[f'{m} {n.split()[1].split(",")[0] if len(n.split()) > 1 else ""}'].append(w)
     flt = re.compile(a.filter)

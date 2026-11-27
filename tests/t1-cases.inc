@@ -407,6 +407,12 @@ V(SIMD, 0x7e20ec41, D|N|M, 0), V(SIMD, 0x7e60ec41, D|N|M, 0), V(SIMD, 0x7e7fec18
 V(SIMD, 0x7e60b441, D|N|M, 0), V(SIMD, 0x7ea0b441, D|N|M, 0), V(SIMD, 0x7ebfb418, D|N|M, 0), // SQRDMULH
 V(SIMD, 0x7ea0e441, D|N|M, 0), V(SIMD, 0x7ee0e441, D|N|M, 0), V(SIMD, 0x7effe418, D|N|M, 0), // FCMGT
 V(SIMD, 0x7ea0ec41, D|N|M, 0), V(SIMD, 0x7ee0ec41, D|N|M, 0), V(SIMD, 0x7effec18, D|N|M, 0), // FACGT
+// The remaining baseline forms: FNMUL, FCVT to and from half, FMOV immediate .2s/.4s, INS with ignored index bits
+V(FP, 0x1e208841, D|N|M, 0), V(FP, 0x1e608841, D|N|M, 0), // FNMUL s, d
+V(FP, 0x1e23c041, D|N, 0), V(FP, 0x1e63c041, D|N, 0), // FCVT h from s, h from d
+V(FP, 0x1ee24041, D|N, 0), V(FP, 0x1ee2c041, D|N, 0), // FCVT s from h, d from h
+V(SIMD, 0x0f00f441, D, 0), V(SIMD, 0x4f07f7e1, D, 0), // FMOV .2s, .4s immediate
+V(SIMD, 0x6e020c41, D|N, 0), V(SIMD, 0x6e0c3441, D|N, 0), V(SIMD, 0x6e147c41, D|N, 0), // INS h, s with low index bits set
 // End of the SIMD class blocks.
 V(SIMD, 0x0e201841, D|N, 0), V(SIMD, 0x4e201bff, D|N, 0), // REV16 .8b/.16b (Django's SQLite)
 V(SIMD, 0x0e617bff, D|N, 0), V(SIMD, 0x4e617bbe, D|N, 0), // FCVTL/FCVTL2 .2d from .2s/.4s

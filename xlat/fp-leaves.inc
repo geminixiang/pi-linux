@@ -1,6 +1,8 @@
 // Scalar FP instructions using S or D registers, no FP16 or extension forms.
 F(0xff000000,0x1f000000,0,FP_TYPE), // fused multiply/add/subtract
 F(0xff208c00,0x1e200800,0,FP_TYPE), // two-source, op 0..7
+F(0xff20fc00,0x1e208800,0,FP_TYPE), // FNMUL
+F(0xffff7c00,0x1ee24000,0,ANY), // FCVT from half to single or double (base Armv8.0, not FP16)
 F(0xff207c00,0x1e204000,0,FP_ONE),
 F(0xff20fc07,0x1e202000,0,FP_ZERO),
 F(0xff200c00,0x1e200400,0,FP_TYPE), // FCCMP/E
@@ -253,7 +255,7 @@ MOVI(0x0f00a400), MOVI(0x4f00a400), MOVI(0x2f00a400), MOVI(0x6f00a400),
 MOVI(0x0f00c400), MOVI(0x4f00c400), MOVI(0x2f00c400), MOVI(0x6f00c400),
 MOVI(0x0f00d400), MOVI(0x4f00d400), MOVI(0x2f00d400), MOVI(0x6f00d400),
 MOVI(0x0f00e400), MOVI(0x4f00e400), MOVI(0x2f00e400), MOVI(0x6f00e400),
-MOVI(0x6f00f400), // FMOV immediate .2d
+MOVI(0x6f00f400), MOVI(0x0f00f400), MOVI(0x4f00f400), // FMOV immediate .2d, .2s, .4s
 MOVI(0x2f001400), MOVI(0x6f001400), MOVI(0x2f003400), MOVI(0x6f003400), // BIC
 MOVI(0x2f005400), MOVI(0x6f005400), MOVI(0x2f007400), MOVI(0x6f007400),
 MOVI(0x2f009400), MOVI(0x6f009400), MOVI(0x2f00b400), MOVI(0x6f00b400),

@@ -171,7 +171,7 @@ static int valid(const Leaf *l, uint32_t w) {
     case FP_TYPE: return type < 2;
     case FP_ONE: {
         unsigned op = bits(w,15,6);
-        return type < 2 && (op < 4 || op == 4 + (type ^ 1) || (op >= 8 && op <= 15 && op != 13));
+        return type < 2 && (op < 4 || op == 4 + (type ^ 1) || op == 7 || (op >= 8 && op <= 15 && op != 13)); // 7: FCVT to half
     }
     case FP_ZERO: return type < 2 && (!(w & 8) || bits(w,16,5) == 0);
     case FIXED: return type < 2 && (sf || imms >= 32);
@@ -179,7 +179,7 @@ static int valid(const Leaf *l, uint32_t w) {
         unsigned imm = bits(w,16,5), q = bits(w,30,1), kind = bits(w,11,4);
         if (!imm || !(imm & 15)) return 0;
         unsigned size = __builtin_ctz(imm);
-        if (w & (1u << 29)) return !(bits(w,11,4) & ((1u << size) - 1));
+        if (w & (1u << 29)) return 1; // INS (element): index bits below the size are ignored
         if (kind <= 1) return size != 3 || q;
         if (kind == 3) return q;
         if (kind == 5) return size < (q ? 3u : 2u); // SMOV
