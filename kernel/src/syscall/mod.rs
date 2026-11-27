@@ -140,7 +140,7 @@ impl Syscalls {
             NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
             CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),
             FCNTL if matches!(args[1] as u32, F_GETLK | F_SETLK | F_SETLKW) => return self.record_lock(files, mm, fs, args).into(),
-            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | FSTAT | GETDENTS64 | DUP | DUP3 | LSEEK => self.file_call(files, mm, fs, nr, args),
+            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | STATX | FSTAT | GETDENTS64 | DUP | DUP3 | LSEEK => self.file_call(files, mm, fs, nr, args),
             GETCWD | CHDIR | FCHDIR | MKNODAT | MKDIRAT | UNLINKAT | SYMLINKAT | LINKAT | RENAMEAT | RENAMEAT2
             | FACCESSAT | FACCESSAT2 | READLINKAT | FCHMOD | FCHMODAT | FCHOWNAT | FCHOWN | UTIMENSAT
             | SYNC | FSYNC | FDATASYNC | TRUNCATE | FTRUNCATE | FALLOCATE | UMASK | STATFS | FSTATFS => self.path_call(files, mm, fs, nr, args),
@@ -153,7 +153,7 @@ impl Syscalls {
         }
     }
 
-    fn file_call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<(u64, Change), i32> {
+    fn file_call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, [a, b, c, d, e, _]: [u64; 6]) -> Result<(u64, Change), i32> {
         let value = match nr {
             IOCTL => {
                 self.fd(a)?;
@@ -189,9 +189,11 @@ impl Syscalls {
                 self.set(fd, files.new_open(Fd::File(f), flags & O_CLOEXEC != 0));
                 fd as u64
             }
-            NEWFSTATAT => {
-                let flags = d as u32;
-                if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 { return Err(EINVAL); }
+            NEWFSTATAT | STATX => {
+                // statx(dirfd, path, flags, mask, out); the mask is a request, the result says what is filled.
+                let (flags, sync) = if nr == STATX { (c as u32, AT_STATX_SYNC_TYPE) } else { (d as u32, 0) };
+                if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | AT_NO_AUTOMOUNT | sync) != 0 { return Err(EINVAL); }
+                if sync != 0 && flags & sync == sync { return Err(EINVAL); } // FORCE_SYNC and DONT_SYNC together
                 let path = if b == 0 && flags & AT_EMPTY_PATH != 0 { Vec::new() } else { user_path(mm, b)? };
                 let stat = if path.is_empty() && flags & AT_EMPTY_PATH != 0 && a as i32 != AT_FDCWD {
                     self.fstat(files, fs, a)?
@@ -203,6 +205,7 @@ impl Syscalls {
                         None => fs.stat(self.dir(files, a, path)?, path, follow)?,
                     }
                 };
+                if nr == STATX { return mm.copy_out(e, &stat.encode_statx()).map(|change| (0, change)); }
                 return mm.copy_out(c, &stat.encode()).map(|change| (0, change));
             }
             FSTAT => return mm.copy_out(b, &self.fstat(files, fs, a)?.encode()).map(|change| (0, change)),
@@ -273,7 +276,7 @@ pub(crate) fn user_path(mm: &mut Mm, mut ptr: u64) -> Result<Vec<u8>, i32> {
 pub(crate) fn name(nr: u64) -> &'static str {
     match nr {
         FCNTL => "fcntl", FLOCK => "flock", IOCTL => "ioctl", OPENAT => "openat", CLOSE => "close",
-        GETDENTS64 => "getdents64", SYS_WRITE => "write", WRITEV => "writev", NEWFSTATAT => "newfstatat",
+        GETDENTS64 => "getdents64", SYS_WRITE => "write", WRITEV => "writev", NEWFSTATAT => "newfstatat", STATX => "statx",
         DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", READV => "readv", SENDFILE => "sendfile",
         SPLICE => "splice", COPY_FILE_RANGE => "copy_file_range",
         STATFS => "statfs", FSTATFS => "fstatfs", MEMFD_CREATE => "memfd_create",
