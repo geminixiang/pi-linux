@@ -107,6 +107,9 @@ impl Syscalls {
     }
 
     pub(crate) fn call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, args: [u64; 6]) -> Outcome {
+        if matches!(nr, SYS_READ | READV | PREAD64 | SYS_WRITE | WRITEV | PWRITE64 | RECVFROM | RECVMSG | SENDTO) && files.epoll_count != 0 {
+            if let Ok(d) = self.fd(args[0]) { files.touch(d.open); }
+        }
         let r = match nr {
             EXIT_GROUP => return Outcome::Exit(args[0] as u8),
             GETUID | GETEUID | GETGID | GETEGID | GETGROUPS | SETGROUPS | SETUID | SETGID | SETREUID

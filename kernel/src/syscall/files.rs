@@ -25,6 +25,8 @@ impl Fd {
 struct Open {
     refs: usize,
     kind: Fd,
+    /// Reads and writes through this description, for edge-triggered epoll.
+    io: u64,
 }
 
 // All methods operate under the instance lock. The two pipe endpoints are
@@ -67,7 +69,7 @@ impl Files {
         self.epoll_count += usize::from(matches!(kind, Fd::Epoll(_)));
         self.eventfd_count += usize::from(matches!(kind, Fd::Event(_)));
         self.timerfd_count += usize::from(matches!(kind, Fd::Timer(_)));
-        let open = insert(&mut self.open, Open { refs: 1, kind });
+        let open = insert(&mut self.open, Open { refs: 1, kind, io: 0 });
         Descriptor { open, cloexec }
     }
 
@@ -90,6 +92,8 @@ impl Files {
         self.open.iter_mut().flatten().map(|open| &mut open.kind)
     }
     pub(super) fn open_len(&self) -> usize { self.open.len() }
+    pub(super) fn io_count(&self, i: usize) -> u64 { self.open.get(i).and_then(Option::as_ref).map_or(0, |o| o.io) }
+    pub(super) fn touch(&mut self, i: usize) { if let Some(Some(o)) = self.open.get_mut(i) { o.io += 1; } }
     pub(super) fn kind_at(&self, i: usize) -> Option<&Fd> { self.open.get(i)?.as_ref().map(|open| &open.kind) }
     pub(super) fn take_epoll(&mut self, i: usize) -> Fd {
         std::mem::replace(&mut self.open[i].as_mut().unwrap().kind, Fd::Epoll(epoll::Epoll::default()))

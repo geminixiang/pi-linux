@@ -18,6 +18,7 @@ struct Watch {
     observed: u32,
     pending: u32,
     enabled: bool,
+    io: u64,
 }
 
 impl Files {
@@ -43,8 +44,15 @@ impl Epoll {
             let Some(fd) = files.kind_at(open) else { continue; };
             let (ready, _) = files.poll_kind(fd, w.flags as u16)?;
             let ready = u32::from(ready) & (w.flags | ALWAYS);
-            if w.flags & EDGE != 0 { w.pending |= ready & !w.observed; }
+            // Linux reports an edge at every wake of the file: new data, an
+            // eventfd written while nonzero. After the guest read or wrote the
+            // file, whatever is ready again counts as new (tokio clears its
+            // readiness after a short read and waits for that edge).
+            let io = files.io_count(open);
+            let seen = if io != w.io { 0 } else { w.observed };
+            if w.flags & EDGE != 0 { w.pending |= ready & !seen; }
             else { w.pending = ready; }
+            w.io = io;
             w.observed = ready;
         }
         Ok(())
@@ -78,7 +86,7 @@ impl Syscalls {
                 mm.copy_in(timeout, &mut wire)?;
                 let flags = u32::from_le_bytes(wire[..4].try_into().unwrap());
                 let data = u64::from_le_bytes(wire[8..].try_into().unwrap());
-                e.watches.insert(key, Watch { flags, data, observed: 0, pending: 0, enabled: true });
+                e.watches.insert(key, Watch { flags, data, observed: 0, pending: 0, enabled: true, io: 0 });
             }
             files.refresh_epoll()?;
             return Ok((0, Change::default()));
