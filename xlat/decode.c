@@ -1,4 +1,5 @@
 #include "decode.h"
+#include <pthread.h>
 
 // These checks reject the unallocated subencodings of otherwise shared masks.
 enum Check { ANY, LOGIMM, WIDE, BITFIELD, EXTRACT, EXTEND, SHIFT, LOGSHIFT,
@@ -220,9 +221,27 @@ static int valid(const Leaf *l, uint32_t w) {
     return 0;
 }
 
+// The leaves in table order, split by bits 28..21 of the word: each bucket
+// keeps the leaves that can match a word with those bits, in the same order,
+// so the first match is the same as a scan of the whole table.
+enum { KEY_SHIFT = 21, KEY_BITS = 8, NLEAVES = sizeof leaves / sizeof *leaves };
+_Static_assert(NLEAVES < 65536, "bucket entries are 16 bits");
+static uint16_t bucket[1u << KEY_BITS][NLEAVES], bucket_size[1u << KEY_BITS];
+static pthread_once_t buckets_once = PTHREAD_ONCE_INIT;
+static void build_buckets(void) {
+    const uint32_t key = ((1u << KEY_BITS) - 1) << KEY_SHIFT;
+    for (uint32_t b = 0; b < 1u << KEY_BITS; b++)
+        for (size_t i = 0; i < NLEAVES; i++) {
+            uint32_t fixed = leaves[i].mask & key;
+            if (((b << KEY_SHIFT) & fixed) == (leaves[i].value & fixed)) bucket[b][bucket_size[b]++] = (uint16_t)i;
+        }
+}
+
 Decode xl_decode(uint32_t w) {
-    for (size_t i = 0; i < sizeof leaves / sizeof *leaves; i++) {
-        const Leaf *l = &leaves[i];
+    pthread_once(&buckets_once, build_buckets);
+    uint32_t b = (w >> KEY_SHIFT) & ((1u << KEY_BITS) - 1);
+    for (unsigned k = 0; k < bucket_size[b]; k++) {
+        const Leaf *l = &leaves[bucket[b][k]];
         if ((w & l->mask) != l->value || !valid(l,w)) continue;
         enum XlClass cls = l->cls;
         if (cls == XL_MEM && (w & (1u << 26))) cls = XL_VECMEM;
