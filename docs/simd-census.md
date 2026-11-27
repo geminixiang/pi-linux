@@ -13,25 +13,25 @@ The ELF files: `node` 24.22.3 (Alpine), sharp 0.35.5 and its libvips 8.18.7 (mus
 
 ## Census
 
-Undecoded words per file; *SIMD/FP baseline* is what this work removes.
+Undecoded words per file, at the start and after the last commit. *SIMD/FP baseline* is what this work removes; *other baseline* is rejected by design (system registers the guest is not given, `HLT`, `SYSL`, `MSR SVCR`, exclusives whose status register overlaps a transfer register, which are constrained unpredictable); what is left beyond both is SVE (11,630 words of `node`), FP16, dot product, I8MM and the other unadvertised extensions, `UDF`, and data in `.text`.
 
-| File | Undecoded, start | SIMD/FP baseline, start | Other baseline, start |
+| File | Undecoded | SIMD/FP baseline | Other baseline |
 | --- | ---: | ---: | ---: |
-| libvips-cpp.so | 24,496 | 21,621 | 38 (`PRFUM`) |
-| node | 11,719 | 81 | 8 (`HLT`, `MRS`, `MSR`) |
-| libgcc_s.so | 190 | 127 (`FCVT` to and from half) | 21 |
-| libsimdutf.so | 62 | 62 | 0 |
-| rolldown.node | 28 | 24 | 2 |
-| pagefind | 25 | 7 | 5 |
-| astro-compiler.node | 23 | 19 (`FMOV` immediate) | 2 |
-| lightningcss.node | 8 | 8 | 0 |
-| libpython3.14.so | 3 | 3 (`FNMUL`) | 0 |
-| cmath.so, sharp.node | 1, 1 | 1, 1 | 0, 0 |
-| esbuild | 99 | 0 | 11 |
-| libcrypto.so | 2,317 | 0 | 7 |
-| oxide.node, libsqlite3.so | 1, 0 | 0, 0 | 0, 0 |
+| libvips-cpp.so | 24,496 → 2,837 | **21,621 → 0** | 38 → 0 (`PRFUM`) |
+| node | 11,719 → 11,638 | 81 → 0 | 8 → 8 (`HLT`, `MRS`, `MSR`) |
+| libgcc_s.so | 190 → 57 | 127 → 0 (`FCVT` to and from half) | 21 → 15 |
+| libsimdutf.so | 62 → 0 | 62 → 0 | 0 |
+| rolldown.node | 28 → 2 | 24 → 0 | 2 → 0 (hints) |
+| pagefind | 25 → 16 | 7 → 0 | 5 → 3 |
+| astro-compiler.node | 23 → 2 | 19 → 0 (`FMOV` immediate) | 2 → 0 (hints) |
+| lightningcss.node | 8 → 0 | 8 → 0 | 0 |
+| libpython3.14.so | 3 → 0 | 3 → 0 (`FNMUL`) | 0 |
+| cmath.so, sharp.node | 1 → 0, 1 → 0 | 1 → 0, 1 → 0 | 0 |
+| esbuild | 99 → 99 | 0 | 11 → 11 |
+| libcrypto.so | 2,317 → 2,317 | 0 | 7 → 7 |
+| oxide.node, libsqlite3.so | 1 → 1, 0 | 0 | 0 |
 
-The sweep at the start: 83,469 missing words in 127 forms, and 8,165 extra: `TBL`/`TBX` accepted with a nonzero `op2` (bits 23–22), which is unallocated. Fixed first.
+The sweep at the start: 83,469 missing words in 127 forms, and 8,165 extra: `TBL`/`TBX` accepted with a nonzero `op2` (bits 23–22), which is unallocated. Fixed first. **At the end: no missing and no extra word**, apart from `FCMP`/`FCMPE` with `#0.0` and a nonzero should-be-zero `Rm` (124 words), which stay a guest `SIGILL` on purpose.
 
 ## Classes
 
@@ -48,3 +48,17 @@ One commit each, in order. *Sweep missing* is what the whole-space sweep still l
 | The rest: FNMUL, FCVT to and from half, FMOV vector immediate .2s/.4s, INS (element) with its ignored index bits; FCMP/FCMPE with zero and a nonzero should-be-zero Rm stay rejected on purpose (124 words) | 0 | 0 |
 | Outside SIMD: every unimplemented hint as a NOP (CHKFEAT and hint #39 in Rust code), PRFUM as a no-op (libvips) | 0 | 0 |
 | Not a class: the decoder looks up its leaves by bits 28..21 instead of scanning all of them; classification of 30.9 M words (the text of every file above and 40 MB of random words) is identical, and decoding libpython's text takes 26 ns per word, against 126 after the classes above and 79 before them | 0 | 0 |
+
+## The blog build
+
+`geminixiang/blog` (Astro 7, Svelte 5, Tailwind 4, sharp for images, pagefind), commit `e966274`, built in the Mac guest from a fresh clone (from a bundle: the repository is private) with `pnpm install --frozen-lockfile` and `pnpm build`, against the same steps natively in `alpine:3.24` in the VM. Mac guest at `5cb8c0c`, 4 guest CPUs. Evidence: `/tmp/blog/` (not in the repository).
+
+| Step | Mac guest | Alpine VM, native |
+| --- | ---: | ---: |
+| `git clone` | 1.8 s | 0.35 s |
+| `pnpm install --frozen-lockfile` (packages already in pnpm's store) | 7.9 s | — |
+| `pnpm build`: 42 pages, 40 optimized images, pagefind | **71.1 s**, exit 0 | 6.5 s, 5.9 s |
+
+- **Output.** Every one of the 91 images (the 40 sharp outputs, the Open Graph PNGs, SVGs) and every JS, CSS and data file is byte-identical to the VM's. The 42 HTML pages are the same after masking Astro's random island `uid`s and the random element IDs of an embedded GitHub card, which change on every build natively too; pagefind's index differs only where those pages do (same 49 files).
+- **Memory.** The build needs more guest memory than the S24's default pool: the guest pool peaked at **1,095 MiB** (`PL_MEMORY_PROFILE`), and runs at 889 MiB (the S24's `MemTotal / 8`) and at 1 GiB were killed by the pool's out-of-memory rule during image optimization. Natively the largest process alone reaches 1.37 GB resident (`/usr/bin/time -v`), so this is the workload, not a leak. The default pool size is the user's decision of 2026-11-20 (`clamp(MemTotal / 8, 256 MiB, 1 GiB)`).
+- **Calls still answered with `ENOSYS`, all covered by fallbacks:** `sched_yield` (up to 5,654 per build), `pwritev` and `pwritev2` (about 1,470 each), `capget`, `io_uring_setup`, `statx`.
