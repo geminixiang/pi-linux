@@ -132,6 +132,7 @@ impl Profiler {
 
     pub(crate) fn holder(&self) -> (usize, u64) { self.metrics.holds.holder() }
     pub(crate) fn step(&self, step: Step) -> StepTimer<'_> { StepTimer::new(&self.metrics.steps, step) }
+    pub(crate) fn fast_fault(&self, how: usize) { self.metrics.steps.fast(how); }
     pub(crate) fn hold_begin(&self, caller: lock::Caller) { self.metrics.holds.begin(caller); }
     pub(crate) fn hold_end(&self, caller: lock::Caller, held: Duration) { self.metrics.holds.end(caller, held.as_nanos() as u64); }
 

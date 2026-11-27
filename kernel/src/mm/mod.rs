@@ -343,6 +343,22 @@ impl Mm {
         self.code_shared && prot & EXEC != 0 || pte == 0 && file || pte != 0 && pte & u64::from(WRITE) == 0
     }
 
+    /// A fault that today already leaves siblings running (no stop) and does
+    /// not touch translated code, handled under this mm's own lock while the
+    /// task keeps its run lease (docs/kernel-lock.md §2 B). `None`: nothing
+    /// was done; the task loop takes the kernel lock and handles it as before,
+    /// including a fault that fails and becomes a signal. A returned change is
+    /// not expected; the caller flushes it under a stop if there is one.
+    #[cfg(feature = "xlat")]
+    pub(crate) fn fault_alone(&mut self, addr: u64, access: u8) -> Option<Change> {
+        if !matches!(access, READ | WRITE | EXEC) || self.fault_needs_stop(addr, access) || self.code_write_fault(addr, access) {
+            return None;
+        }
+        let prot = self.check(addr, access).ok()?;
+        if self.code_shared && access == WRITE && prot & EXEC != 0 { return None; }
+        self.fault(addr, access).ok()
+    }
+
     pub(crate) fn fault(&mut self, addr: u64, access: u8) -> Result<Change, i32> {
         if !matches!(access, READ | WRITE | EXEC) { return Err(errno::EINVAL); }
         let prot = self.check(addr, access)?;

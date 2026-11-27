@@ -45,6 +45,7 @@ impl Instance {
                 next_pid: REAPER_PID + 1, stopping: false, log: Vec::new(), stats: [0; 2], regprof: [0; 32], caches: cache::Caches::default(), spaces: space::Spaces::default(),
                 futexes: futex::Futexes::default() }),
             wake: Default::default(), timer_wake: Condvar::new(), timer_worker: Mutex::new(None), interpreter: interp.map(<[u8]>::to_vec), trace, regprof, config, profiler, memory, xlat_trace, log_fd: Mutex::new(log_fd),
+            fast: super::fastfault::FastFaults::from_env(),
         });
         inst.init_timer_worker()?;
         Ok(inst)

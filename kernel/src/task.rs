@@ -15,6 +15,7 @@ mod instance;
 mod held;
 mod space;
 mod mmlock;
+mod fastfault;
 mod futex;
 mod clone;
 mod control;
@@ -152,6 +153,7 @@ pub(crate) struct Instance {
     memory: Option<Arc<profile::memory::MemoryTrace>>,
     xlat_trace: Option<profile::xlat::Trace>,
     log_fd: Mutex<Option<std::fs::File>>,
+    fast: fastfault::FastFaults,
 }
 
 pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i32> {
@@ -240,13 +242,27 @@ impl Instance {
             assert!(k.spaces[space_id].leases.take(pid));
             k.threads.get_mut(&pid).unwrap().running = Some(Lease(cpu));
             let timer_sample = k.procs[&tgid].timers.cpu_active().then(crate::host::thread_cpu_ns).flatten();
+            // Faults that need no stop are handled under the address space's
+            // own lock, without leaving the lease (task/fastfault.rs).
+            let fast = (self.fast.on && counted.is_none()).then(|| k.spaces[space_id].mm.clone());
             drop(k);
-            let event = {
-                let _phase = profile::scope(profile::CODE);
-                unsafe {
-                    if let Some(trace) = &mut counted { trace.run(cpu) }
-                    else if self.profiler.is_some() { xl::xl_run_profile(cpu, profile::translation) }
-                    else { xl::xl_run(cpu) }
+            let mut pending = None;
+            let event = loop {
+                let event = {
+                    let _phase = profile::scope(profile::CODE);
+                    unsafe {
+                        if let Some(trace) = &mut counted { trace.run(cpu) }
+                        else if self.profiler.is_some() { xl::xl_run_profile(cpu, profile::translation) }
+                        else { xl::xl_run(cpu) }
+                    }
+                };
+                let (true, Some(mm)) = (event == xl::FAULT, &fast) else { break event };
+                let how = self.fast.fault(mm, cpu);
+                if let Some(p) = &self.profiler { p.fast_fault(match how { Fast::Done => 0, Fast::Locked => 1, Fast::Flush(_) => 2 }); }
+                match how {
+                    Fast::Done => continue,
+                    Fast::Locked => break event,
+                    Fast::Flush(change) => { pending = Some(change); break event; }
                 }
             };
             let elapsed_cpu = timer_sample.and_then(|start| crate::host::thread_cpu_ns().map(|end| end.saturating_sub(start)));
@@ -414,6 +430,14 @@ impl Instance {
                 if poll && !interrupted_poll { k.threads.get_mut(&pid).unwrap().signals.end_wait_mask(); }
                 if nr == abi::FUTEX { k.futexes.remove(pid); }
                 task.deadline = None;
+            } else if let Some(change) = pending {
+                // A fast fault changed what other runners may have cached: flush under a stop.
+                let revoked;
+                (k, revoked) = self.revoke(k, space_id, pid, profile::stops::Cause::WriteFault);
+                if k.spaces[space_id].flush(change, self.config.dual, self.regprof, profile::stops::Cause::WriteFault).is_err() {
+                    self.fail_locked(&mut k, "failed to invalidate code after a page fault".into());
+                }
+                self.resume(&mut k, space_id, pid, revoked);
             } else {
                 let needs_stop = match event {
                     xl::CODE_WRITABLE | xl::CACHE_FULL => true,
@@ -480,3 +504,4 @@ fn absolute_exe(fs: &Vfs, cwd: Option<&crate::fs::DirPath>, path: &[u8]) -> Vec<
 
 fn neg(errno: i32) -> i64 { -i64::from(errno) }
 use process::{Call, trace};
+use fastfault::Fast;

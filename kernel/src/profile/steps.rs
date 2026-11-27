@@ -38,10 +38,14 @@ impl Row {
 }
 
 #[derive(Default)]
-pub(super) struct Steps { steps: [Row; 8], behind: [Row; 3] }
+pub(super) struct Steps { steps: [Row; 8], behind: [Row; 3], fast: [AtomicU64; 3] }
 
 impl Steps {
     pub(super) fn step(&self, step: Step, ns: u64) { self.steps[step as usize].add(ns); }
+
+    /// A translated-code fault and how `task/fastfault.rs` took it: 0 handled
+    /// without the kernel lock, 1 the locked path, 2 handled but flushed there.
+    pub(super) fn fast(&self, how: usize) { self.fast[how].fetch_add(1, Relaxed); }
 
     /// A contended fault wait; `holder`: the holder's space when it began.
     pub(super) fn fault_wait(&self, holder: u64, ns: u64) {
@@ -53,6 +57,10 @@ impl Steps {
     pub(super) fn write(&self, out: &mut impl Write) -> io::Result<()> {
         for (row, name) in self.steps.iter().zip(STEPS) { row.write(out, "lock_step", name)?; }
         for (row, name) in self.behind.iter().zip(BEHIND) { row.write(out, "fault_wait", name)?; }
+        for (n, name) in self.fast.iter().zip(["done", "locked", "flush"]) {
+            let n = n.load(Relaxed);
+            if n != 0 { writeln!(out, "fault_fast:{name}\t{n}")?; }
+        }
         Ok(())
     }
 }
