@@ -19,7 +19,7 @@ fn result(r: Result<Change, i32>) -> Call {
 // guest bytes or consuming an irreversible result. Inherited host stdio
 // preserves bytes already read for the retry.
 pub(super) fn retryable_copy_out(nr: u64) -> bool {
-    matches!(nr, WAIT4 | EPOLL_PWAIT | EPOLL_PWAIT2 | SYS_READ | READV | PREAD64
+    matches!(nr, WAIT4 | WAITID | EPOLL_PWAIT | EPOLL_PWAIT2 | SYS_READ | READV | PREAD64
         | CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | RT_SIGACTION | RT_SIGPROCMASK | SIGALTSTACK
         | FSTAT | NEWFSTATAT | GETDENTS64 | GETCWD | READLINKAT | STATFS | FSTATFS | UNAME | SYSINFO
         | GETGROUPS | GETRANDOM | PIPE2 | SOCKETPAIR | SCHED_GETPARAM | SCHED_GETAFFINITY
@@ -99,10 +99,11 @@ impl Instance {
                 if woke { self.wake.notify_tids(&k.futexes.take_notify()); }
                 Call::Io(outcome)
             }
-            WAIT4 => {
-                let call = k.wait4(tgid, task.image.mm, a);
+            WAIT4 | WAITID => {
+                let before = k.procs.len();
+                let call = if nr == WAIT4 { k.wait4(tgid, task.image.mm, a) } else { k.waitid(tgid, task.image.mm, a) };
                 // The reaped child is gone for a sibling parked on it, too.
-                if matches!(call, Call::Io(Outcome::Return(child, _)) if child > 0) { self.wake.notify_all(); }
+                if k.procs.len() < before { self.wake.notify_all(); }
                 call
             }
             EXECVE => match self.exec(k, pid, task, a) {
@@ -499,6 +500,60 @@ impl Kernel {
         self.procs.remove(&child);
         self.update_proc(child);
         Call::Io(Outcome::Return(i64::from(child), change))
+    }
+}
+
+impl Kernel {
+    /// waitid for exits only: P_ALL, P_PID, P_PGID; WNOHANG and WNOWAIT. Stops
+    /// and continues are never reported, as by wait4.
+    fn waitid(&mut self, pid: u32, space: space::SpaceId, [idtype, id, info, options, usage, _]: [u64; 6]) -> Call {
+        const WNOHANG: u32 = 1;
+        const WEXITED: u32 = 4;
+        const WNOWAIT: u32 = 0x100_0000;
+        let options = options as u32;
+        if options & !(WNOHANG | 2 | WEXITED | 8 | WNOWAIT | 0xe000_0000) != 0 || options & (2 | WEXITED | 8) == 0 || idtype > 2 {
+            return ret(neg(EINVAL));
+        }
+        let group = id as u32;
+        let mut live = false;
+        let mut zombie = None;
+        for (&child_id, child) in &self.procs {
+            let matches = match idtype { 0 => true, 1 => child_id == id as u32, _ => child.group == if group == 0 { self.procs[&pid].group } else { group } };
+            if child.ppid != pid || !matches { continue; }
+            if let (Some(code), true) = (child.zombie, options & WEXITED != 0) { zombie = Some((child_id, code, child.syscalls.creds.uid[0])); break; }
+            live = true;
+        }
+        if zombie.is_none() && !live { return ret(neg(ECHILD)); }
+        if zombie.is_none() && options & WNOHANG == 0 { return Call::Io(Outcome::Block); }
+        // siginfo_t: signo, errno, code, then pid, uid and status at 16, 20 and 24.
+        let mut si = [0u8; 128];
+        if let Some((child, code, uid)) = zombie {
+            let (kind, status) = match code & 0x7f { 0 => (1, (code >> 8) & 0xff), sig => (if code & 0x80 != 0 { 3 } else { 2 }, sig) };
+            si[..4].copy_from_slice(&17i32.to_le_bytes()); // SIGCHLD
+            si[8..12].copy_from_slice(&(kind as i32).to_le_bytes());
+            si[16..20].copy_from_slice(&(child as i32).to_le_bytes());
+            si[20..24].copy_from_slice(&uid.to_le_bytes());
+            si[24..28].copy_from_slice(&status.to_le_bytes());
+        }
+        let outputs = [(info, si.as_slice()), (usage, &[0u8; 144])];
+        let mut mm = self.spaces[space].mm.lock();
+        for (addr, data) in outputs.into_iter().filter(|(addr, _)| *addr != 0) {
+            if let Err(e) = mm.check_copy_out(addr, data.len()) { return ret(neg(e)); }
+        }
+        let mut change = Change::default();
+        for (addr, data) in outputs {
+            if addr == 0 { continue; }
+            match mm.copy_out(addr, data) {
+                Ok(next) => change.merge(next),
+                Err(e) => return Call::Io(Outcome::Return(neg(e), change)),
+            }
+        }
+        drop(mm);
+        if let Some((child, ..)) = zombie.filter(|_| options & WNOWAIT == 0) {
+            self.procs.remove(&child);
+            self.update_proc(child);
+        }
+        Call::Io(Outcome::Return(0, change))
     }
 }
 

@@ -31,7 +31,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 
 .PHONY: check check-local
 check: build/step8-shared-map build/vdso-counter build/vdso-clock build/hwcap-absent build/counter-android
-check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages build/read-full build/nofile build/proc-times build/sigsuspend build/epoll-edge build/sock-timeout
+check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages build/read-full build/nofile build/proc-times build/sigsuspend build/epoll-edge build/sock-timeout build/waitid
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
 	./build/t1-mac
@@ -71,6 +71,7 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 	./build/pilinux-mac run --root . /build/sigsuspend
 	./build/pilinux-mac run --root . /build/epoll-edge
 	./build/pilinux-mac run --root . /build/sock-timeout
+	./build/pilinux-mac run --root . /build/waitid
 	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; \
 		./build/store-embed --copy "$$store" /proc-times build/proc-times && ./build/pilinux-mac run --store "$$store" /proc-times
 	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; \
@@ -125,6 +126,9 @@ build/step8-copyout: tests/step8-copyout.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
 
 build/step8-shared-map: tests/step8-shared-map.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
+
+build/waitid: tests/waitid.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
 build/sock-timeout: tests/sock-timeout.c | build
