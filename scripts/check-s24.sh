@@ -125,12 +125,18 @@ case $phase in
     cycles) s24_fresh service; source scripts/check-emulator-cycles.sh ;;
     startup) s24_fresh service; source scripts/check-emulator-startup.sh ;;
     step8)
+        # S24_STEP8_HOST: in (the app process) or service (:linux, the default).
+        # S24_STEP8_KEEP=1 stages that host's store next to one staged before.
         if [[ ${S24_STEP8_STAGED:-0} == 1 ]]; then
             # Results of an earlier call would answer for this one's ids.
             "${adb[@]}" shell -T "am force-stop $pkg; run-as $pkg rm -rf files/results"
             s24_hold
+        elif [[ ${S24_STEP8_KEEP:-0} == 1 ]]; then
+            "${adb[@]}" shell -T "am force-stop $pkg; run-as $pkg rm -rf files/results"
+            s24_hold
+            device_bootstrap "${S24_STEP8_HOST:-service}"
         else
-            s24_fresh service
+            s24_fresh "${S24_STEP8_HOST:-service}"
         fi
         source scripts/check-s24-step8.sh ;;
     sched) s24_fresh in service; source scripts/check-s24-sched.sh ;;

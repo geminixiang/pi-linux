@@ -2,7 +2,7 @@
 # tools in one store, installed from the signed snapshot of docs/step8-results.md,
 # at the S24's default pool (MemTotal / 8). S24_STEP8_CASES limits the cases.
 step8=${S24_STEP8:-build/step8}
-host=service
+host=${S24_STEP8_HOST:-service}
 EMU_VISIBLE=1
 APP_TIMEOUT=600
 apk=(/sbin/apk --repositories-file /step8-repo/repositories --no-network)
