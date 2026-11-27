@@ -190,3 +190,41 @@ builds for `armv8-a`).
 **Boundary:** the advertised baseline is fully decoded for everything installed
 here; the edge is the unadvertised extensions, which cost codec speed (x265,
 AV1 encoders fall back to NEON), not correctness.
+
+## Written up, not built
+
+### Program loading reads the whole executable
+
+`Vfs::read_elf` and `FileSource::read_all` (`kernel/src/fs/mod.rs`,
+`kernel/src/mm/file.rs`) copy the entire ELF file into a host `Vec` on every
+`execve`, capped at 128 MiB (`EOVERFLOW` above it). The loader then uses the
+copy only for the ELF and program headers, `PT_INTERP`, and the partial last
+page of each segment; whole pages are already mapped from the file through
+`FileSource`.
+
+Measured (Mac, run):
+
+- Chromium 158's `chromium` is 265 MiB: `execve` fails `EOVERFLOW` ("Value too
+  large for data type"); with the cap raised to 1 GiB in a throwaway build it
+  starts and reaches the next gaps (dimension 2).
+- `node` (49 MB): ten `node -e 0` take 1.43 s; the ten `execve`s read 52 ms
+  from the store and hold the kernel lock 62 ms in all, so about 5 ms of copy
+  per start on the Mac (host page cache warm). One `node -e 0` peaks at
+  199 MB host RSS, of which the transient copy is 49 MB.
+- `gcc -c` (cc1, 37 MB): 20 `execve`s held the kernel lock 46 ms of a 9.1 s run.
+
+So on the Mac the copy costs little time; what it costs is the 128 MiB edge
+(Chromium, Electron-sized binaries, statically linked LLVM tools: Alpine's
+`libLLVM.so` is 168 MiB but a shared library, which `mmap` maps without the
+cap) and a transient host allocation the size of the program per concurrent
+`execve` (four parallel `cc1` starts: about 150 MB outside the guest pool,
+which on the phone counts against the LMK, not against the pool).
+
+Change (not built): read only the first page plus the program-header table and
+`PT_INTERP` (bounded by `PATH_MAX`), read each segment's partial tail page with
+`FileSource::read_at`, drop `read_all` from `execve`. It touches the `execve`
+path, so per AGENTS.md it needs counted and sampled runs before and after
+(`PL_WALL_PROFILE` on cold `go build` at 889 MiB and on a `node`-heavy run),
+and the S24's store reads are the number that decides whether it is also a
+speed-up there (estimate: small on the Mac, unknown on the phone).
+
