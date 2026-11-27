@@ -1,6 +1,6 @@
 # The kernel lock on the S24: who holds it, who waits, and how to cut the wait
 
-**Design of 2026-11-27; B approved and built the same day, measured on the Mac ([Step 2](#step-2-b-built-measured-on-the-mac)); the S24 run is pending.** After narrow waiters ([kernel-wakeups.md](kernel-wakeups.md#on-the-s24)), a cold `go build` on the phone still spends 11–16% of its sampled wall waiting for the kernel lock, `go test` 15–17%, and the `bc` pipeline 26–30% (the higher figures are the runs below, with every hold timed). The hold-time profile (`7dd8e3a`) shows that in Go the waiting is not done by syscalls: **two thirds of it is page faults** of translated code, which take the one kernel lock for a few microseconds of work and queue behind everything else every process is doing. The `bc` pipeline is the other shape: three processes handing bytes across two pipes, all of it pipe I/O under the one lock.
+**Design of 2026-11-27; B approved and built the same day, measured on the Mac ([Step 2](#step-2-b-built-measured-on-the-mac)) and on the S24 ([Step 3](#step-3-b-on-the-s24)): the lock wait of a cold Go build or test halves on the phone (−47 to −51%).** After narrow waiters ([kernel-wakeups.md](kernel-wakeups.md#on-the-s24)), a cold `go build` on the phone still spends 11–16% of its sampled wall waiting for the kernel lock, `go test` 15–17%, and the `bc` pipeline 26–30% (the higher figures are the runs below, with every hold timed). The hold-time profile (`7dd8e3a`) shows that in Go the waiting is not done by syscalls: **two thirds of it is page faults** of translated code, which take the one kernel lock for a few microseconds of work and queue behind everything else every process is doing. The `bc` pipeline is the other shape: three processes handing bytes across two pipes, all of it pipe I/O under the one lock.
 
 The recommendation (§4) is a per-address-space lock with a fault fast path that never takes the kernel lock, measured first by one cheap counter. Expected: 9–17 s of the 29 s of lock wait in a 179 s `go build`, 5–9% of its wall time.
 
@@ -199,13 +199,41 @@ Regression gates on this build (`build/kernel-lock/b-gates.log`):
 | Fault race, 300 s, with the pool audit | exit 0: 200,743,147 checked writes, 2,164,113 remaps, 336,191 forks and vfork-execs; pool references consistent |
 | Fault race, 60 s, every fast fault holding the address space's lock 0.5 ms | exit 0: 27,766,726 writes, 9,223 remaps, 3,891 forks and execs |
 
-On the Mac the whole lock wait was 2–3.5 s, so B can take at most that; it took about two thirds, as step 1 predicted. **On the S24 the same share of 29–34 s is the expected 9–17 s of §4.** What the phone run needs is in the hand-off report; nothing there has run yet.
+On the Mac the whole lock wait was 2–3.5 s, so B can take at most that; it took about two thirds, as step 1 predicted.
+
+### Step 3: B on the S24
+
+2026-11-27, 14:43–15:56. `:linux` as a foreground service, nothing shown, the phone on the charger (89–100%, 34.7–41.9 °C; it warmed through the session). Two builds alternated before-after, after-before, before-after:
+
+- before: `build/s24/b-before.apk`, `bc1552c` (wake lock, step-1 counters, no B; built by the lead, re-signed with this tree's test key, same library and classes)
+- after: `build/s24/b-after.apk`, `ab90712` (B)
+
+Every run profiled. Four runs that the user overlapped were marked and repeated (`build/s24/b.log`); the table has the clean runs only, three per cell. Run and wait times agree to 0.1 s in every run: the phone did not sleep.
+
+| S24 | Before | After (B) | Change |
+| --- | ---: | ---: | ---: |
+| `go build` cold, wall | 164.2, 149.6, 157.4 s | 150.5, 201.1, 145.1 s | median 157.4 → 150.5 s (−4%) |
+| sampled lock wait | 21.2, 19.6, 20.9 s | 10.2, 14.5, 9.6 s | **median 20.9 → 10.2 s (−51%)** |
+| share of the sampled wall | 12.8, 13.0, 13.2% | 6.7, 7.2, 6.6% | |
+| `go test` cold, wall | 214.6, 192.9, 187.1 s | 190.5, 228.1, 191.9 s | median 192.9 → 191.9 s (−1%) |
+| sampled lock wait | 34.5, 32.9, 32.2 s | 16.5, 22.3, 17.6 s | **median 32.9 → 17.6 s (−47%)** |
+| share of the sampled wall | 16.1, 17.0, 17.1% | 8.6, 9.8, 9.2% | |
+| contended waits summed, `go build` / `go test` (medians) | 137.4 / 208.1 task-s | 62.2 / 110.8 task-s | −55% / −47% |
+| faults taken without the kernel lock | — | 1.56 M of 1.69 M / 2.33 M of 2.55 M (92%) | |
+| sampled lock wait of the faults, first round | 13.9 s / 22.1 s | 0.5 s / 1.2 s | |
+
+- **The lock wait halves, as on the Mac (−64%).** It came off the 9–17 s estimated in §4 for `go build`: 10.7 s of 20.9. The baseline this afternoon was 21 s, not the 29 s of the hold-timer runs, so the result is at the low end in seconds and in the middle as a share.
+- **The wall times do not show it cleanly.** The phone's own speed moved more than B did: translated code alone took 94–150 s across these runs, and the round-2 after run of each workload was 23–40 s slower in translated code than the other two after runs. Taking translated code out of each run, what is left (lock, other kernel work, translation, dispatch) has a median of 59.6 → 47.9 s for `go build` (−12 s) and 78.6 → 68.3 s for `go test` (−10 s).
+- **What waits now** in the after runs: `poll` exits (a task kicked out of translated code: 1.8 / 3.0 s), `futex` (1.4 / 2.4 s), `nanosleep`, `rt_sigreturn`, `fcntl`; faults are under 1.3 s.
+- **The wake lock works.** The `bc` run at the end (after build, full bound) held `pi-linux:linux` for 4 min 45 s (`dumpsys power`) and its run and wait times agree (285.1 s); the user touched the phone 230 s into it, so its time is not comparable. Its lock wait share is 27%, as before B: B does nothing for pipes.
+
+Evidence: `build/s24/step8.*` named in `build/s24/b.log`, summaries in `build/kernel-lock/s24-b/`.
 
 ## 5. Open questions
 
 | | Question | Default |
 | --- | --- | --- |
-| U1 | Approve B, preceded by the measurement of §4 step 1? | Approved 2026-11-27; step 1 found 84–87% of fault waits behind other processes; B built and gated on the Mac. S24 run pending. |
-| U2 | The test app holds no wake lock, and on battery with the screen off the phone slept 112 s inside a 450 s `bc` run. The hosting decision gives `:linux` a partial wake lock. Add it to the test app before the next S24 session? | Approved; built (`628242f`), not yet run on the phone. |
+| U1 | Approve B, preceded by the measurement of §4 step 1? | Approved 2026-11-27; step 1 found 84–87% of fault waits behind other processes; B built and gated on the Mac; on the S24 the Go lock wait halves (step 3). |
+| U2 | The test app holds no wake lock, and on battery with the screen off the phone slept 112 s inside a 450 s `bc` run. The hosting decision gives `:linux` a partial wake lock. Add it to the test app before the next S24 session? | Approved; built (`628242f`); on the S24 it held the lock through a whole `bc` run and the phone did not sleep. |
 | U3 | Holds are 4–10× the Mac's on the phone; part may be a holder losing its core. Measure the same run in the visible app process (the `sched` phase of the driver) to separate core speed from scheduling? | Later, after B is measured on the S24 (user, 2026-11-27). |
 | U4 | Is the `bc` pipeline a goal workload that justifies C? | No C (user, 2026-11-27); A4 later. |
