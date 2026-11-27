@@ -61,6 +61,10 @@ enum XlExit xl_run_profile(XlCpu *, void (*phase)(int));
 /* Opt-in probe; enable on the fresh arena before generating any blocks. */
 typedef struct {
     uint64_t lookups, misses, recheck_hits, direct_exits, indirect_probes, indirect_misses, indirect_full_exits;
+    /* Calls of the memory helper: TLB refills, page-crossing accesses, the
+       split-store commit, aligned atomics (all exclusive, ordered and LSE
+       accesses), STXR among them, and faults. */
+    uint64_t mmu_refills, mmu_splits, mmu_split_commits, mmu_atomics, mmu_stxr, mmu_faults;
 } XlCounts;
 typedef void (*XlPublished)(void *, uint64_t pc, const uint8_t *code, size_t len, uint64_t ns);
 void xl_cache_enable_counts(XlCache *);
@@ -83,5 +87,17 @@ void xl_cache_set_poll(XlCache *, int enable);
 void xl_clear_exclusive(XlCpu *);
 void xl_cache_set_regprof(XlCache *, int enable);
 void xl_regprof(const XlCache *, uint64_t out[32]);
+
+/* Profile only, on a fresh arena and never with regprof: tag every emitted
+   host word with what emitted it. With mix, each block also counts its own
+   executions, and xl_prof_totals reports executed host words per tag,
+   guest instructions per class and spill accesses per register. */
+int xl_cache_enable_tags(XlCache *, int mix);
+enum { XL_PROF_TOTALS = 4 + 2 * 16 + 16 + 7 };
+void xl_prof_totals(uint64_t out[XL_PROF_TOTALS]);
+/* Sampling: the host thread of a worker, and where it is now (macOS only). */
+typedef struct { uint64_t pc, guest_pc; const char *symbol; unsigned tag, words; uint16_t mix[32]; } XlSample;
+unsigned xl_prof_thread_self(void);
+int xl_prof_sample(unsigned thread, XlSample *);
 
 #endif

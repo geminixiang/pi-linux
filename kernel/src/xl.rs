@@ -46,6 +46,24 @@ pub(crate) struct Counts {
     pub indirect_probes: u64,
     pub indirect_misses: u64,
     pub indirect_full_exits: u64,
+    pub mmu_refills: u64,
+    pub mmu_splits: u64,
+    pub mmu_split_commits: u64,
+    pub mmu_atomics: u64,
+    pub mmu_stxr: u64,
+    pub mmu_faults: u64,
+}
+
+/// Profile only: totals of `xl_prof_totals`, and one `xl_prof_sample`.
+pub(crate) const PROF_TOTALS: usize = 4 + 2 * 16 + 16 + 7;
+#[repr(C)]
+pub(crate) struct Sample {
+    pub pc: u64,
+    pub guest_pc: u64,
+    pub symbol: *const std::ffi::c_char,
+    pub tag: u32,
+    pub words: u32,
+    pub mix: [u16; 32],
 }
 
 /// What one `xl_cache_invalidate` call retired before it returned.
@@ -92,6 +110,10 @@ unsafe extern "C" {
     pub fn xl_regprof(cache: *const Cache, out: *mut u64);
     pub fn xl_classify(word: u32) -> c_int;
     pub fn xl_guest_hwcap() -> u64;
+    pub fn xl_cache_enable_tags(cache: *mut Cache, mix: c_int) -> c_int;
+    pub fn xl_prof_totals(out: *mut u64);
+    pub fn xl_prof_thread_self() -> u32;
+    pub fn xl_prof_sample(thread: u32, out: *mut Sample) -> c_int;
 }
 
 pub(crate) struct State {

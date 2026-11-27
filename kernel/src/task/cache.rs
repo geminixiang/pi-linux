@@ -79,6 +79,9 @@ pub(super) fn fresh(dual: bool, profile: bool, trace: Option<&Arc<profile::memor
     let mut arena = xl::CacheOwner::new(dual)?;
     unsafe { xl::xl_cache_set_regprof(arena.as_ptr(), profile.into()); }
     if counted { arena.enable_counts(); }
+    if let Some(mix) = profile::xlat::tags(counted).filter(|_| !profile) {
+        unsafe { xl::xl_cache_enable_tags(arena.as_ptr(), mix.into()); }
+    }
     if let Some(trace) = trace.filter(|t| t.records_events()) { arena.watch(trace); }
     Ok(Arc::new(arena))
 }

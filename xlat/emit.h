@@ -8,6 +8,12 @@ enum { A = 12, T = 13, H = 14, S = 15, C = 10, SP = 11, Z = 31 };
 enum { MAX_INSNS = 64, INITIAL_BLOCK_BITS = 15, MAX_BLOCK_WORDS = 4096 };
 typedef uint32_t Pos;
 typedef struct Block Block;
+// Profile only: what emitted each host word (prof.c). COLD, STUB and PROFILE
+// words are off the path a block takes when every check hits.
+enum XlTag { TAG_GUEST, TAG_SPILL, TAG_MEM_ADDR, TAG_MEM_SPLIT, TAG_MEM_TLB, TAG_MEM_ACCESS,
+             TAG_MEM_WB, TAG_BRANCH, TAG_LINK, TAG_POLL, TAG_INDIRECT, TAG_CONST, TAG_ATOMIC,
+             TAG_COLD, TAG_STUB, TAG_PROFILE, XL_NTAGS };
+enum { XL_NBUCKETS = 16, XL_NSPILLED = 7 };
 struct Block {
     uint64_t pc;
     _Atomic Pos code_plus1;
@@ -48,6 +54,13 @@ struct XlCache {
     PageSlot *pages;
     unsigned page_bits, npages;
     uint64_t retired; // bytes of retired host code not reused since the last flush
+    // Profile only (prof.c): a tag per host word, published block starts,
+    // and executed-block counters. Block.regs then holds the static mix.
+    uint8_t *tags;
+    struct XlStart { Pos start; Block *block; } *starts;
+    unsigned nstarts, starts_cap;
+    bool mix;
+    XlCache *prof_next;
 };
 typedef struct {
     uint32_t host_op;
@@ -71,7 +84,19 @@ typedef struct {
     unsigned ncold, nout;
     Pos poll_site, start;
     bool step; // one unpublished instruction: no block, no links
+    uint8_t tag;
+    uint16_t spill[XL_NSPILLED];
 } Gen;
+
+// prof.c, all no-ops unless the arena has tags.
+unsigned set_tag(Gen *, unsigned tag); // returns the previous tag; a cold path stays COLD
+void xl_prof_spill(Gen *, unsigned r);
+void xl_prof_counter(Gen *);
+void xl_prof_block(Gen *, const uint32_t *words, unsigned n);
+void xl_prof_publish(XlCache *, Block *, Pos start);
+void xl_prof_retire(XlCache *, Block *); // adds its executions to the totals
+void xl_prof_flush(XlCache *);
+void xl_prof_free(XlCache *);
 
 Pos emit(Gen *, uint32_t w);
 void patch(XlCache *, Pos from, Pos to, unsigned lsb, unsigned width);

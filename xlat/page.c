@@ -93,6 +93,7 @@ static bool retire(XlCache *cache, Block *b, XlRetired *out) {
     // A later block for this pc redirects the old first word to itself.
     cache->links[cache->nlinks++] = (Link){first, b->forward};
     b->forward = cache->nlinks;
+    xl_prof_retire(cache, b);
     if (cache->profile) {
         for (unsigned r = 0; r < 32; r++) cache->regs[r] += b->count * b->regs[r];
         b->count = 0;

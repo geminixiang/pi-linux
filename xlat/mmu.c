@@ -75,7 +75,19 @@ static RUN void copy(uint8_t *dst, const uint8_t *src, unsigned len) {
 
 /* Zero signals a fault. STXR returns status + 1; ordinary accesses return a
  * translated pointer. The split-store commit cannot fail. */
+static RUN uint64_t access(Cpu *, uint64_t, uint32_t, uint64_t);
 RUN uint64_t xl_mmu_access(Cpu *cpu, uint64_t va, uint32_t op, uint64_t desired) {
+    if (!cpu->counting) return access(cpu, va, op, desired);
+    unsigned bytes = op & 255, kind = !op ? MMU_SPLIT_COMMIT : op & MM_ALIGNED ? MMU_ATOMIC :
+        bytes > GUEST_PAGE_SIZE - (va & 4095) ? MMU_SPLIT : MMU_REFILL;
+    cpu->mmu_counts[kind]++;
+    if (op & MM_STXR) cpu->mmu_counts[MMU_STXR]++;
+    uint64_t result = access(cpu, va, op, desired);
+    if (!result) cpu->mmu_counts[MMU_FAULT]++;
+    return result;
+}
+
+static RUN uint64_t access(Cpu *cpu, uint64_t va, uint32_t op, uint64_t desired) {
     if (!op) {
         copy(cpu->split_lo, cpu->bounce, cpu->split_first);
         copy(cpu->split_hi, cpu->bounce + cpu->split_first, cpu->split_bytes - cpu->split_first);
