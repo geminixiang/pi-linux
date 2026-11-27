@@ -126,12 +126,27 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
         Fd::Event(e) => e.read(mm, addr, count),
         Fd::Timer(t) => t.read(mm, addr, count),
         Fd::File(f) => {
-            // Zero/full are not bounded by pipe availability or an object read.
-            // Keep the copy bounded, but let a normal multi-page dd block fill.
-            let len = if f.zero_fills() { count.min(WRITE_CAP as u64) as usize } else { len };
-            let mut data = buffer(len)?;
-            let n = f.read_at(fs, &mut data, positioned.unwrap_or(f.offset))?;
-            let change = mm.copy_out(addr, &data[..n])?;
+            // Linux returns a short read of a file only at its end, and Node's
+            // fs.promises.readFile relies on it. Read up to the write bound in
+            // chunks, so a small file never costs a large buffer.
+            let want = count.min(WRITE_CAP as u64) as usize;
+            let start = positioned.unwrap_or(f.offset);
+            let mut data = Vec::new();
+            while data.len() < want {
+                let have = data.len();
+                let chunk = (want - have).min(READ_CAP);
+                data.try_reserve_exact(chunk).map_err(|_| ENOMEM)?;
+                data.resize(have + chunk, 0);
+                let n = match f.read_at(fs, &mut data[have..], start + have as u64) {
+                    Ok(n) => n,
+                    Err(e) if have == 0 => return Err(e.into()),
+                    Err(_) => 0,
+                };
+                data.truncate(have + n);
+                if n < chunk { break; }
+            }
+            let n = data.len();
+            let change = mm.copy_out(addr, &data)?;
             if positioned.is_none() { f.offset += n as u64; }
             Ok((n as u64, change))
         }
