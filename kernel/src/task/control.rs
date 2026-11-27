@@ -39,7 +39,7 @@ impl Instance {
             if creds.uid[1] != 0 && !owner.uid[..2].contains(&creds.uid[1]) { return Err(EPERM); }
         }
         let sched = &mut k.threads.get_mut(&target).unwrap().sched;
-        let mm = &mut k.spaces[id].mm;
+        let mut mm = k.spaces[id].mm.lock();
         if nr == SCHED_GETAFFINITY {
             if size < 8 || size % 8 != 0 { return Err(EINVAL); }
             return Ok((8, mm.copy_out(addr, &sched.mask.unwrap_or(available).to_le_bytes())?));
@@ -88,12 +88,12 @@ impl Instance {
         wire[40..48].copy_from_slice(&(k.pool.pool_free() as u64).to_le_bytes());
         wire[80..82].copy_from_slice(&(k.threads.len().min(u16::MAX as usize) as u16).to_le_bytes());
         wire[104..108].copy_from_slice(&1u32.to_le_bytes()); // memory values in bytes
-        k.spaces[mm].mm.copy_out(ptr, &wire)
+        k.spaces[mm].mm.lock().copy_out(ptr, &wire)
     }
 
     pub(super) fn prctl(k: &mut Kernel, tid: u32, id: space::SpaceId, [op, addr, ..]: [u64; 6]) -> Result<Change, i32> {
         let t = k.threads.get_mut(&tid).unwrap();
-        let mm = &mut k.spaces[id].mm;
+        let mut mm = k.spaces[id].mm.lock();
         match op {
             PR_GET_NAME => mm.copy_out(addr, &t.comm),
             PR_SET_NAME => {
@@ -102,6 +102,7 @@ impl Instance {
                     mm.copy_in(addr.checked_add(i as u64).ok_or(crate::abi::EFAULT)?, std::slice::from_mut(b))?;
                     if *b == 0 { break; }
                 }
+                drop(mm);
                 t.comm = comm;
                 if t.pid == t.visible_tid {
                     let len = comm.iter().position(|&b| b == 0).unwrap_or(comm.len());

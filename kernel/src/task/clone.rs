@@ -50,7 +50,8 @@ impl Instance {
         let mut invalidation_failed = false;
         for ptr in [if flags & CLONE_PARENT_SETTID != 0 { ptid } else { 0 }, if flags & CLONE_CHILD_SETTID != 0 { ctid } else { 0 }] {
             if ptr == 0 { continue; }
-            if let Ok(change) = space.mm.futex_store(ptr, child) {
+            let stored = space.mm.lock().futex_store(ptr, child);
+            if let Ok(change) = stored {
                 invalidation_failed |= space.flush(change, self.config.dual, false, profile::stops::Cause::Syscall(abi::CLONE)).is_err();
             }
         }
@@ -71,12 +72,14 @@ impl Instance {
         let addr = task.clear_child_tid;
         let space = &mut k.spaces[id];
         if addr == 0 || space.cpus.len() == 1 { return; }
-        let Ok(change) = space.mm.futex_store(addr, 0) else { return; };
+        let stored = space.mm.lock().futex_store(addr, 0);
+        let Ok(change) = stored else { return; };
         if space.flush(change, self.config.dual, self.regprof, profile::stops::Cause::ClearTid).is_err() {
             self.fail_locked(k, "failed to invalidate code after clearing a clone TID".into());
             return;
         }
-        if let Ok(key) = space.mm.futex_key(id.0, addr, false) {
+        let key = space.mm.lock().futex_key(id.0, addr, false);
+        if let Ok(key) = key {
             if k.futexes.wake(key.key, 1, u32::MAX) != 0 { self.wake.notify_tids(&k.futexes.take_notify()); }
         }
     }

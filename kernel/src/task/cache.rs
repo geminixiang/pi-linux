@@ -50,12 +50,14 @@ impl space::Space {
         unsafe { xl::xl_cache_saved_pages(cache, pages.as_mut_ptr(), pages.len()); }
         let mut faulted = 0;
         let mut first = None;
+        let mut mm = self.mm.lock();
         for va in pages {
-            if let Err(errno) = self.mm.fault(va, crate::mm::EXEC) {
+            if let Err(errno) = mm.fault(va, crate::mm::EXEC) {
                 faulted += 1;
                 first.get_or_insert((va, errno));
             }
         }
+        drop(mm);
         let hit = unsafe { xl::xl_cache_reuse(task.state.cpu.as_ptr()) };
         if let Some(trace) = self.arena.memory_trace() {
             if let Some((va, errno)) = first { trace.record(format_args!("reuse_faults\t{cache:p}\t{faulted}\t{va:#x}\t{errno}")); }

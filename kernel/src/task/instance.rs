@@ -211,6 +211,7 @@ impl Instance {
         self.lock_at(|| profile::lock::Caller::Other)
     }
     pub(super) fn lock_at(&self, caller: impl FnOnce() -> profile::lock::Caller) -> Held<'_> {
+        super::mmlock::assert_none_held();
         if let Some(p) = &self.profiler {
             let caller = caller();
             let _phase = profile::lock_scope(caller);

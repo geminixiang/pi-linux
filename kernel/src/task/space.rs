@@ -1,5 +1,6 @@
 use super::*;
 use crate::mm::{Code, Mm, leases::Leases};
+pub(super) use super::mmlock::MmLock;
 use super::held::Held;
 use profile::stops::Cause;
 use std::ops::{Index, IndexMut};
@@ -10,7 +11,8 @@ pub(super) struct SpaceId(pub(super) u64);
 
 pub(super) struct Space {
     id: SpaceId,
-    pub mm: Mm,
+    /// Its own lock: docs/kernel-lock.md §2 B, `mmlock.rs`.
+    pub mm: MmLock,
     pub arena: cache::Arena,
     pub cpus: BTreeMap<u32, Arc<xl::State>>,
     pub leases: Leases,
@@ -27,7 +29,7 @@ impl Spaces {
     pub fn insert(&mut self, mm: Mm, arena: cache::Arena) -> SpaceId {
         let id = SpaceId(self.next);
         self.next = self.next.checked_add(1).unwrap();
-        self.by_id.insert(id, Space { id, mm, arena, cpus: BTreeMap::new(), leases: Leases::default(), membarrier: false });
+        self.by_id.insert(id, Space { id, mm: MmLock::new(mm), arena, cpus: BTreeMap::new(), leases: Leases::default(), membarrier: false });
         id
     }
 
@@ -58,12 +60,14 @@ impl IndexMut<SpaceId> for Spaces {
 impl Space {
     pub fn attach(&mut self, tid: u32, pid: u32, state: &Arc<xl::State>, regs: xl::Cpu) {
         let cpu = state.cpu.as_ptr();
-        let (base, len) = self.mm.pool_bounds();
+        let mm = self.mm.lock();
+        let (base, len) = mm.pool_bounds();
         unsafe {
             *cpu = regs;
             xl::xl_cpu_set_pool(cpu, base.cast(), len);
-            xl::xl_cpu_bind(cpu, self.mm.root(), self.arena.as_ptr());
+            xl::xl_cpu_bind(cpu, mm.root(), self.arena.as_ptr());
         }
+        drop(mm);
         assert!(self.cpus.insert(tid, state.clone()).is_none());
         if let Some(trace) = self.arena.memory_trace() {
             trace.record(format_args!("bind\t{}\t{tid}\t{pid}\t{:p}", self.id.0, self.arena.as_ptr()));
@@ -78,7 +82,8 @@ impl Space {
     pub fn flush(&mut self, change: Change, dual: bool, profile: bool, cause: Cause) -> Result<(), i32> {
         if !change.code.any() && !change.flush_tlb { return Ok(()); }
         assert!(self.leases.drained());
-        let shared = self.mm.code_shared();
+        let mut mm = self.mm.lock();
+        let shared = mm.code_shared();
         let owners = Arc::strong_count(&self.arena);
         let whole = match change.code {
             Code::Keep => false,
@@ -92,7 +97,7 @@ impl Space {
         if detach {
             let next = cache::fresh(dual, profile, self.arena.memory_trace(), self.arena.counted())?;
             for state in self.cpus.values() {
-                unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), self.mm.root(), next.as_ptr()); }
+                unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), mm.root(), next.as_ptr()); }
             }
             if let Some(trace) = next.memory_trace() { trace.record(format_args!("move\t{}\t{:p}", self.id.0, next.as_ptr())); }
             self.arena = next;
@@ -124,7 +129,7 @@ impl Space {
                 trace.record(format_args!("code_flush\t{}\t{previous:p}\t{}\t{mode}\t{}", self.id.0, cause.label(), u8::from(shared)));
             }
             // No block is left in the arena this space is bound to now.
-            self.mm.retire_code();
+            mm.retire_code();
         }
         Ok(())
     }
@@ -195,14 +200,14 @@ mod tests {
         let mut spaces = Spaces::default();
         let id = spaces.insert(mm, arena.clone());
         let sibling = spaces.insert(fork_mm, arena);
-        assert!(spaces[id].mm.code_write_fault(a, WRITE));
+        assert!(spaces[id].mm.lock().code_write_fault(a, WRITE));
         let drop_code = Change::ALL_CODE;
         spaces[id].flush(drop_code, false, false, Cause::WriteFault).unwrap();
-        assert!(!spaces[id].mm.code_write_fault(a, WRITE));
-        assert!(!spaces[id].mm.fault(a, WRITE).unwrap().code.any());
-        assert!(spaces[sibling].mm.code_write_fault(a, WRITE));
+        assert!(!spaces[id].mm.lock().code_write_fault(a, WRITE));
+        assert!(!spaces[id].mm.lock().fault(a, WRITE).unwrap().code.any());
+        assert!(spaces[sibling].mm.lock().code_write_fault(a, WRITE));
         spaces[sibling].flush(drop_code, false, false, Cause::WriteFault).unwrap();
-        assert!(!spaces[sibling].mm.code_write_fault(a, WRITE));
+        assert!(!spaces[sibling].mm.lock().code_write_fault(a, WRITE));
     }
 
     #[test]
@@ -223,17 +228,17 @@ mod tests {
         // The first code event gives up everything, in the arena it kept.
         let space = &mut spaces[parent];
         for page in [a, a + PAGE] {
-            space.mm.fault(page, EXEC).unwrap();
-            space.mm.protect_code(page).unwrap();
+            space.mm.lock().fault(page, EXEC).unwrap();
+            space.mm.lock().protect_code(page).unwrap();
         }
-        let first = space.mm.fault(a, WRITE).unwrap();
+        let first = space.mm.lock().fault(a, WRITE).unwrap();
         assert_eq!(first.code, Code::All);
         space.flush(first, false, false, Cause::WriteFault).unwrap();
         assert_eq!(space.arena.as_ptr(), addr);
-        assert!(!space.mm.code_write_fault(a + PAGE, WRITE));
+        assert!(!space.mm.lock().code_write_fault(a + PAGE, WRITE));
         // From then on a write names its page.
-        space.mm.protect_code(a + PAGE).unwrap();
-        assert_eq!(space.mm.fault(a + PAGE, WRITE).unwrap().code, pages(a + PAGE, a + 2 * PAGE));
+        space.mm.lock().protect_code(a + PAGE).unwrap();
+        assert_eq!(space.mm.lock().fault(a + PAGE, WRITE).unwrap().code, pages(a + PAGE, a + 2 * PAGE));
     }
 
     fn pages(start: u64, end: u64) -> Code {
@@ -260,8 +265,8 @@ mod tests {
             let (addr, access) = unsafe { ((*cpu).fault_addr, (*cpu).fault_access as u8) };
             let change = match event {
                 xl::SYSCALL => return unsafe { (*cpu).x[0] },
-                xl::FAULT => space.mm.fault(addr, access).unwrap(),
-                xl::CODE_WRITABLE => space.mm.protect_code(addr).unwrap(),
+                xl::FAULT => space.mm.lock().fault(addr, access).unwrap(),
+                xl::CODE_WRITABLE => space.mm.lock().protect_code(addr).unwrap(),
                 _ => panic!("translator exit {event}"),
             };
             space.flush(change, false, false, Cause::WriteFault).unwrap();
@@ -293,21 +298,21 @@ mod tests {
         assert_eq!((run(space, 1, a), run(space, 1, a + PAGE)), (1, 2));
         let blocks = published(space);
 
-        let change = space.mm.copy_out(a, &returns(3)).unwrap();
+        let change = space.mm.lock().copy_out(a, &returns(3)).unwrap();
         assert_eq!(change.code, pages(a, a + PAGE));
         space.flush(change, false, false, Cause::WriteFault).unwrap();
         assert_eq!(space.arena.as_ptr(), arena);
         // The other page keeps its mark and its block.
-        assert!(space.mm.code_write_fault(a + PAGE, WRITE));
+        assert!(space.mm.lock().code_write_fault(a + PAGE, WRITE));
         assert_eq!((run(space, 1, a + PAGE), published(space)), (2, blocks));
         assert_eq!((run(space, 1, a), published(space)), (3, blocks + 1));
 
         // Unmapping and mapping the same address again runs the new code.
-        let change = space.mm.munmap(a, PAGE).unwrap();
+        let change = space.mm.lock().munmap(a, PAGE).unwrap();
         assert_eq!(change.code, pages(a, a + PAGE));
         space.flush(change, false, false, Cause::Syscall(abi::MUNMAP)).unwrap();
-        space.mm.mmap(a, PAGE, READ | EXEC | WRITE, MAP_PRIVATE | MAP_ANON | crate::mm::MAP_FIXED).unwrap();
-        space.mm.copy_out(a, &returns(4)).unwrap();
+        space.mm.lock().mmap(a, PAGE, READ | EXEC | WRITE, MAP_PRIVATE | MAP_ANON | crate::mm::MAP_FIXED).unwrap();
+        space.mm.lock().copy_out(a, &returns(4)).unwrap();
         assert_eq!((run(space, 1, a), published(space)), (4, blocks + 2));
         assert_eq!((run(space, 1, a + PAGE), published(space)), (2, blocks + 2));
     }
@@ -328,11 +333,11 @@ mod tests {
         unsafe { (*space.cpus[&1].cpu.as_ptr()).x[2] = a + 2 * PAGE; }
         assert_eq!(run(space, 1, a + PAGE), 2);
         let mut rounds = 0;
-        while space.mm.code_write_fault(a + PAGE, WRITE) {
+        while space.mm.lock().code_write_fault(a + PAGE, WRITE) {
             rounds += 1;
             run(space, 1, a);
             assert_eq!(published(space), 1 + 16 * rounds);
-            let change = space.mm.copy_out(a, &code[..4]).unwrap();
+            let change = space.mm.lock().copy_out(a, &code[..4]).unwrap();
             assert_eq!(change.code, pages(a, a + PAGE));
             space.flush(change, false, false, Cause::WriteFault).unwrap();
         }
@@ -368,7 +373,7 @@ mod tests {
         assert!(spaces[id].leases.leave(5));
         spaces.remove_task(id, 5);
         let space = &mut spaces[id];
-        let change = space.mm.munmap(a, PAGE).unwrap();
+        let change = space.mm.lock().munmap(a, PAGE).unwrap();
         assert!(change.flush_tlb && change.code == pages(a, a + PAGE));
         // A page is named, but the arena has another owner: detach.
         space.flush(change, false, false, Cause::Syscall(abi::MUNMAP)).unwrap();

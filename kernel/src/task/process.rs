@@ -59,7 +59,7 @@ impl Instance {
                 if nr != PRLIMIT64 && a[1] == 0 { return ret(neg(EFAULT)); }
                 let owner = k.lookup_tid(target).map_or(target, |tid| k.threads[&tid].pid);
                 let Some(target) = k.procs.get_mut(&owner) else { return ret(neg(ESRCH)); };
-                result(target.syscalls.limits.update(&mut k.spaces[task.image.mm].mm, resource, new, old))
+                result(target.syscalls.limits.update(&mut k.spaces[task.image.mm].mm.lock(), resource, new, old))
             }
             PRCTL => result(Self::prctl(k, pid, task.image.mm, a)),
             SCHED_GETSCHEDULER | SCHED_GETPARAM => {
@@ -67,7 +67,7 @@ impl Instance {
                 if a[0] as u32 != 0 && k.lookup_tid(a[0] as u32).is_none() { return ret(neg(ESRCH)); }
                 // Guest tasks use SCHED_OTHER, with no real-time priority.
                 if nr == SCHED_GETSCHEDULER { ret(0) }
-                else { result(k.spaces[task.image.mm].mm.copy_out(a[1], &0i32.to_le_bytes())) }
+                else { result(k.spaces[task.image.mm].mm.lock().copy_out(a[1], &0i32.to_le_bytes())) }
             }
             SCHED_GETAFFINITY | SCHED_SETAFFINITY => match self.affinity(k, pid, task.image.mm, nr, a) {
                 Ok((n, change)) => Call::Io(Outcome::Return(n, change)), Err(e) => ret(neg(e)),
@@ -76,7 +76,7 @@ impl Instance {
             GETPRIORITY | SETPRIORITY => ret(Self::priority(k, pid, nr, a).unwrap_or_else(neg)),
             MEMBARRIER => ret(Self::membarrier(k, task.image.mm, a)),
             GETITIMER | SETITIMER => {
-                let r = k.procs.get_mut(&tgid).unwrap().timers.call(&mut k.spaces[task.image.mm].mm, nr, a);
+                let r = k.procs.get_mut(&tgid).unwrap().timers.call(&mut k.spaces[task.image.mm].mm.lock(), nr, a);
                 if nr == SETITIMER && r.is_ok() { self.timer_wake.notify_one(); }
                 result(r)
             }
@@ -95,7 +95,7 @@ impl Instance {
                 Err(e) => ret(neg(e)),
             },
             FUTEX => {
-                let (outcome, woke) = k.futexes.call(pid, task.image.mm, &mut k.spaces[task.image.mm].mm, a);
+                let (outcome, woke) = k.futexes.call(pid, task.image.mm, &mut k.spaces[task.image.mm].mm.lock(), a);
                 if woke { self.wake.notify_tids(&k.futexes.take_notify()); }
                 Call::Io(outcome)
             }
@@ -110,7 +110,7 @@ impl Instance {
                 Err(e) => ret(neg(e)),
             },
             RT_SIGACTION => {
-                let r = k.procs.get_mut(&tgid).unwrap().actions.action(&mut k.spaces[task.image.mm].mm, a);
+                let r = k.procs.get_mut(&tgid).unwrap().actions.action(&mut k.spaces[task.image.mm].mm.lock(), a);
                 if r.is_ok() {
                     if a[1] != 0 { k.discard_ignored(tgid, a[0] as u8); k.update_proc(tgid); }
                     if k.procs[&tgid].actions.auto_reap() {
@@ -132,12 +132,12 @@ impl Instance {
             }
             SIGALTSTACK => {
                 let sp = unsafe { (*task.state.cpu.as_ptr()).sp };
-                result(k.threads.get_mut(&pid).unwrap().signals.sigaltstack(&mut k.spaces[task.image.mm].mm, sp, a[0], a[1]))
+                result(k.threads.get_mut(&pid).unwrap().signals.sigaltstack(&mut k.spaces[task.image.mm].mm.lock(), sp, a[0], a[1]))
             }
-            RT_SIGPROCMASK => result(k.threads.get_mut(&pid).unwrap().signals.procmask(&mut k.spaces[task.image.mm].mm, a)),
+            RT_SIGPROCMASK => result(k.threads.get_mut(&pid).unwrap().signals.procmask(&mut k.spaces[task.image.mm].mm.lock(), a)),
             RT_SIGRETURN => {
                 let cpu = task.state.cpu.as_ptr();
-                match k.threads.get_mut(&pid).unwrap().signals.sigreturn(&mut k.spaces[task.image.mm].mm, unsafe { &mut *cpu }) {
+                match k.threads.get_mut(&pid).unwrap().signals.sigreturn(&mut k.spaces[task.image.mm].mm.lock(), unsafe { &mut *cpu }) {
                     Ok(()) => { unsafe { xl::xl_clear_exclusive(cpu); } Call::Gone }
                     Err(_) => Call::Killed(signal::SIGSEGV),
                 }
@@ -147,7 +147,7 @@ impl Instance {
                 k.fs.set_pid(tgid);
                 let io = &mut k.procs.get_mut(&tgid).unwrap().syscalls;
                 io.deadline = task.deadline.take();
-                let r = io.call(&mut k.files, &mut k.spaces[task.image.mm].mm, &mut k.fs, nr, a);
+                let r = io.call(&mut k.files, &mut k.spaces[task.image.mm].mm.lock(), &mut k.fs, nr, a);
                 task.deadline = io.deadline.take();
                 if matches!(r, Outcome::Return(v, _) if v >= 0) {
                     if nr == TIMERFD_SETTIME { self.timer_wake.notify_one(); }
@@ -178,10 +178,10 @@ impl Instance {
             let space = &mut k.spaces[parent_space];
             let share = !self.regprof;
             let arena = if share { space.arena.clone() } else { cache::fresh(self.config.dual, self.regprof, self.memory.as_ref(), self.xlat_trace.is_some())? };
-            let mut mm = space.mm.fork()?;
+            let mut mm = space.mm.lock().fork()?;
             // The parent lost W even if the host-thread allocation below fails.
             space.flush(Change::TLB, self.config.dual, self.regprof, profile::stops::Cause::Syscall(abi::CLONE))?;
-            if share { space.mm.share_code(true); mm.share_code(true); }
+            if share { space.mm.lock().share_code(true); mm.share_code(true); }
             Some((mm, arena))
         };
         let mut regs = unsafe { *task.state.cpu.as_ptr() };
@@ -216,7 +216,8 @@ impl Instance {
         use profile::Step;
         let prior = task.image.mm;
         let load = self.step(Step::ExecLoad);
-        let mm = &mut k.spaces[prior].mm;
+        let mut guard = k.spaces[prior].mm.lock();
+        let mm = &mut *guard;
         let path = syscall::user_path(mm, a[0])?;
         let comm = procview::command_name(&path);
         let mut left = (2 << 20) - (path.len() + 1);
@@ -229,6 +230,7 @@ impl Instance {
         let source = io.exec_source(&k.files, &k.fs, &path)?;
         let path = if io.proc_exe(&path) { &io.exe } else { &path };
         let mm = mm.empty_peer()?;
+        drop(guard);
         let [uid, euid, _] = io.creds.uid;
         let [gid, egid, _] = io.creds.gid;
         let mut image = loader::load_in(mm, &k.fs, io.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source, [uid, euid, gid, egid], k.vdso.as_ref().map(|v| &v.mapping))?;
@@ -433,7 +435,7 @@ impl Kernel {
         };
         let status_bytes = code.to_le_bytes();
         let outputs = [(status, status_bytes.as_slice()), (usage, &[0u8; 144])];
-        let mm = &mut self.spaces[space].mm;
+        let mut mm = self.spaces[space].mm.lock();
         for (addr, data) in outputs.into_iter().filter(|(addr, _)| *addr != 0) {
             if let Err(e) = mm.check_copy_out(addr, data.len()) { return ret(neg(e)); }
         }
@@ -445,6 +447,7 @@ impl Kernel {
                 Err(e) => return Call::Io(Outcome::Return(neg(e), change)),
             }
         }
+        drop(mm);
         self.procs.remove(&child);
         self.update_proc(child);
         Call::Io(Outcome::Return(i64::from(child), change))
@@ -504,14 +507,16 @@ impl Instance {
                     Event::fault(signal::SIGBUS, 1, regs.fault_addr)
                 } else {
                     let space = &mut k.spaces[task.image.mm];
+                    let mut mm = space.mm.lock();
                     // A store into the page that holds the storing instruction.
                     // Translating that page again would take the write away
                     // and the store would fault for ever; once the write is
                     // enabled, the task runs that one instruction unpublished.
                     let own_page = event == xl::FAULT && crate::mm::page_down(regs.pc) == crate::mm::page_down(regs.fault_addr)
-                        && space.mm.code_write_fault(regs.fault_addr, regs.fault_access as u8);
-                    let fix = if event == xl::FAULT { space.mm.fault(regs.fault_addr, regs.fault_access as u8) }
-                        else { space.mm.protect_code(regs.fault_addr) };
+                        && mm.code_write_fault(regs.fault_addr, regs.fault_access as u8);
+                    let fix = if event == xl::FAULT { mm.fault(regs.fault_addr, regs.fault_access as u8) }
+                        else { mm.protect_code(regs.fault_addr) };
+                    drop(mm);
                     match fix {
                         Ok(change) => {
                             let cause = if event == xl::FAULT { profile::stops::Cause::WriteFault }

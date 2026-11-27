@@ -14,6 +14,7 @@ mod cache;
 mod instance;
 mod held;
 mod space;
+mod mmlock;
 mod futex;
 mod clone;
 mod control;
@@ -209,10 +210,11 @@ impl Instance {
                 let mut direct = k.spaces[space_id].cpus.len() > 1;
                 let delivery = loop {
                     let Kernel { procs, threads, spaces, .. } = &mut *k;
-                    let mm = &mut spaces[space_id].mm;
+                    let mut mm = spaces[space_id].mm.lock();
                     mm.set_try_copy_out(direct);
-                    let delivery = threads.get_mut(&pid).unwrap().signals.deliver(&mut procs.get_mut(&tgid).unwrap().actions, mm, unsafe { &mut *cpu }, blocked);
+                    let delivery = threads.get_mut(&pid).unwrap().signals.deliver(&mut procs.get_mut(&tgid).unwrap().actions, &mut mm, unsafe { &mut *cpu }, blocked);
                     mm.set_try_copy_out(false);
+                    drop(mm);
                     if !matches!(delivery, Delivery::RetryStopped) { break delivery; }
                     debug_assert!(direct);
                     direct = false;
@@ -257,7 +259,7 @@ impl Instance {
                 xl::POLL => Caller::Poll,
                 _ => Caller::OtherExit,
             });
-            if let Some(trace) = &mut counted { trace.attribute(&k.spaces[space_id].mm); }
+            if let Some(trace) = &mut counted { trace.attribute(&k.spaces[space_id].mm.lock()); }
             k.threads.get_mut(&pid).unwrap().running = None;
             if let Some(ns) = elapsed_cpu { k.charge_timers(tgid, ns); }
             if k.spaces[space_id].leases.leave(pid) { self.wake.notify_shared(); } // the stopper drains there
@@ -268,7 +270,8 @@ impl Instance {
                 let args: [u64; 6] = unsafe { (&(*cpu).x)[..6].try_into().unwrap() };
                 let poll = matches!(nr, abi::PPOLL | abi::PSELECT6);
                 if poll {
-                    match crate::syscall::poll_mask(&mut k.spaces[space_id].mm, nr, args) {
+                    let mask = crate::syscall::poll_mask(&mut k.spaces[space_id].mm.lock(), nr, args);
+                    match mask {
                         Ok(Some(mask)) => k.threads.get_mut(&pid).unwrap().signals.begin_wait_mask(mask),
                         Ok(None) => {},
                         Err(e) => { unsafe { (*cpu).x[0] = neg(e) as u64; } continue 'run; }
@@ -284,7 +287,7 @@ impl Instance {
                     k = self.await_resume(k, space_id);
                     if let Some(status) = k.exit_status(tgid, pid) { break 'run status; }
                     let direct = retryable && !stopped_for_copy && k.spaces[space_id].cpus.len() > 1;
-                    (k, revoked) = if !direct && (retryable || process::may_change_mm(&k.spaces[space_id].mm, nr, args)) {
+                    (k, revoked) = if !direct && (retryable || process::may_change_mm(&k.spaces[space_id].mm.lock(), nr, args)) {
                         self.revoke(k, space_id, pid, profile::stops::Cause::Syscall(nr))
                     } else { (k, None) };
                     if let Some(status) = k.exit_status(tgid, pid) {
@@ -293,10 +296,10 @@ impl Instance {
                     }
                     let outcome = {
                         let _phase = profile::scope(profile::SYSCALL + nr.min(512) as usize);
-                        if direct { k.spaces[space_id].mm.set_try_copy_out(true); }
+                        if direct { k.spaces[space_id].mm.lock().set_try_copy_out(true); }
                         let _ = k.files.blocked_pipe(); // only this attempt may name the pipe it blocks on
                         let outcome = self.syscall(&mut k, pid, &mut task, nr, args);
-                        if direct { k.spaces[space_id].mm.set_try_copy_out(false); }
+                        if direct { k.spaces[space_id].mm.lock().set_try_copy_out(false); }
                         outcome
                     };
                     if matches!(outcome, Call::Io(Outcome::Return(v, _)) if v == -i64::from(crate::mm::RETRY_COPY_OUT)) {
@@ -416,7 +419,7 @@ impl Instance {
                     xl::CODE_WRITABLE | xl::CACHE_FULL => true,
                     xl::FAULT => {
                         let regs = unsafe { &*cpu };
-                        k.spaces[space_id].mm.fault_needs_stop(regs.fault_addr, regs.fault_access as u8)
+                        k.spaces[space_id].mm.lock().fault_needs_stop(regs.fault_addr, regs.fault_access as u8)
                     }
                     _ => false,
                 };
@@ -430,7 +433,7 @@ impl Instance {
                 let code_bit = self.profiler.as_ref().and_then(|profiler| {
                     let write = event == xl::FAULT && {
                         let regs = unsafe { &*cpu };
-                        k.spaces[space_id].mm.code_write_fault(regs.fault_addr, regs.fault_access as u8)
+                        k.spaces[space_id].mm.lock().code_write_fault(regs.fault_addr, regs.fault_access as u8)
                     };
                     (write || event == xl::CODE_WRITABLE).then_some((profiler, write))
                 });
