@@ -51,6 +51,26 @@ numbers (AGENTS.md); the S24 rows come later.
 
 `pwritev`/`pwritev2` (70/287: SQLite, npm), `sched_yield` (124: ripgrep, yq), `times` (153: ImageMagick prints garbage CPU), `getrusage` (165), `mincore` (232), `mbind`/`get_mempolicy` (235/236), `fadvise64` (223), `capget` (90), `io_uring_setup` (425, libuv), `pidfd_open` (434), `timer_create` (107), `prctl` beyond PR_GET/SET_NAME (`timeout` warns "disabling core dumps failed").
 
+## 4. Concurrency and duration (Mac part run; S24 part to come)
+
+| Probe | Mac guest | VM | Reading |
+| --- | ---: | ---: | --- |
+| C, CPU-bound threads with a contended mutex: 1 / 4 / 8 / 64 / 256 threads | 0.279 / 0.077 / 0.047 / 0.057 / 0.085 s | 0.279 / 0.077 / 0.077 / 0.082 / 0.087 s | identical checksums; translated compute runs at native speed here and scales with host cores (the Mac has 10, the VM 4); 256 threads fine |
+| Go, 64 goroutines hashing, GOMAXPROCS 1 / 4 / 8 | 0.86 / 0.36 / 0.46 s | 0.56 / 0.24 / 0.30 s | 1.5× native, same scaling; 8,652 `sched_yield` ENOSYS ignored by the runtime |
+| ripgrep over 86 k files, `-j1 / -j2 / -j4 / -j8` | 17.0 / 11.9 / 16.6 / 16.0 s | 8.1 (cold) / 1.5 / 0.37 / 0.29 s | **parallel file reads do not scale** past two threads; one-thread reads of 20 k files 2.1 vs 0.23 s (9×); `find` 0.21 vs 0.08 s |
+| `make -j1 / -j4 / -j8`, 64 C files, default (FIFO) jobserver | 57.2 s / **fails** / **fails** | 5.7 / 1.5 / 1.7 s | GNU make 4.4 opens its jobserver FIFO for writing after a nonblocking read open; pi-linux has no named-FIFO rendezvous and returns `ENXIO` ("init jobserver pipe: Bad file descriptor") |
+| same with `--jobserver-style=pipe` | 55.8 / 20.1 / 16.4 s | 5.8 / 1.5 / 1.6 s | works; 3.4× from parallelism (native 3.8×) |
+
+Where a compile goes (10 × `gcc -O2 -c`, `PL_WALL_PROFILE`, 9.1 s): translated
+code 7.76 s (85%), translation 0.90 s, dispatcher 0.26 s, store I/O 0.07 s,
+`execve` under the kernel lock 46 ms for 20 execs. So `cc1` is about 8× native
+in translated code itself; process creation and the loader are not the cost on
+the Mac.
+
+**Boundary:** CPU-bound threads and goroutines scale like native; file-heavy
+parallel work (search, indexing) is capped near one thread's throughput, and
+make's default parallel mode fails outright.
+
 ## 7. Instruction coverage (run)
 
 `scripts/boundary-census.py` ran `pilinux census --unknown-words` over every
