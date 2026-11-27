@@ -1,6 +1,6 @@
 # The kernel lock on the S24: who holds it, who waits, and how to cut the wait
 
-**Design for approval, 2026-11-27. Nothing here is built.** After narrow waiters ([kernel-wakeups.md](kernel-wakeups.md#on-the-s24)), a cold `go build` on the phone still spends 11–16% of its sampled wall waiting for the kernel lock, `go test` 15–17%, and the `bc` pipeline 26–30% (the higher figures are the runs below, with every hold timed). The hold-time profile (`7dd8e3a`) shows that in Go the waiting is not done by syscalls: **two thirds of it is page faults** of translated code, which take the one kernel lock for a few microseconds of work and queue behind everything else every process is doing. The `bc` pipeline is the other shape: three processes handing bytes across two pipes, all of it pipe I/O under the one lock.
+**Design of 2026-11-27; B approved and built the same day, measured on the Mac ([Step 2](#step-2-b-built-measured-on-the-mac)); the S24 run is pending.** After narrow waiters ([kernel-wakeups.md](kernel-wakeups.md#on-the-s24)), a cold `go build` on the phone still spends 11–16% of its sampled wall waiting for the kernel lock, `go test` 15–17%, and the `bc` pipeline 26–30% (the higher figures are the runs below, with every hold timed). The hold-time profile (`7dd8e3a`) shows that in Go the waiting is not done by syscalls: **two thirds of it is page faults** of translated code, which take the one kernel lock for a few microseconds of work and queue behind everything else every process is doing. The `bc` pipeline is the other shape: three processes handing bytes across two pipes, all of it pipe I/O under the one lock.
 
 The recommendation (§4) is a per-address-space lock with a fault fast path that never takes the kernel lock, measured first by one cheap counter. Expected: 9–17 s of the 29 s of lock wait in a 179 s `go build`, 5–9% of its wall time.
 
@@ -167,11 +167,45 @@ The user approved B on this condition. Profile of `HEAD` with the step-1 counter
 - **More than half of the fault waits are behind other processes, so B is built** (step 2). If B removed all of them, about 85% of the faults' lock wait would go; the estimate of §2 B used 50–90%.
 - `execve` is almost all loading the new image (the ELF read through the store and the page tables); the old address space is not dropped there in Go, because Go starts children with `vfork`-style clones whose parent keeps it. Task exit splits between the arena snapshot for the idle cache (A2) and dropping the address space (A1). These are the numbers A1 and A2 would start from.
 
+### Step 2: B built, measured on the Mac
+
+Four commits: the address space's own lock (`a5147c4`, `task/mmlock.rs`), faults without the kernel lock (`d6433e6`, `task/fastfault.rs`, `Mm::fault_alone`), the race test (`8a01969`, `tests/fault-race.c`), and the wake lock in the test app (`628242f`). Built as §2 B says, with two details settled while building:
+
+- **Lock order is enforced, not only documented.** Taking the kernel lock, or a second address space's lock, while holding one panics (and fails the instance) instead of deadlocking. A kernel-path guard borrows the kernel guard, so the compiler refuses one that would live across a condition-variable wait.
+- **A kick during a fast fault needs no new check.** `xl_run` tests the kick flag before anything else, so a task kicked while it handled a fault leaves at once for the locked path.
+
+Mac, Apple M4, cold builds at 889 MiB, the same frozen runner with `PL_FAULT_FAST=0` (off) and without (on), alternating off-on, on-off, off-on (`build/kernel-lock/b-ab/`):
+
+| Mac | Off | On | Change |
+| --- | ---: | ---: | ---: |
+| `go build`, quiet, three runs | 29.25, 29.15, 29.07 s | 28.12, 28.24, 27.82 s | **−3.5%** (medians) |
+| `go test`, quiet, three runs | 34.45, 33.83, 33.69 s | 31.76, 32.17, 32.52 s | **−4.9%** |
+| `go build`, profiled: sampled lock wait | 2.2 s of 29.5 (7.5%) | 0.8 s of 28.0 (3.0%) | −64% |
+| `go test`, profiled: sampled lock wait | 3.5 s of 34.8 (10.0%) | 1.3 s of 32.1 (4.2%) | −63% |
+| Contended waits summed, `go build` / `go test` | 15.4 / 22.7 task-s | 5.2 / 8.2 task-s | −66% / −64% |
+| Faults taken without the kernel lock, `go build` / `go test` | — | 1,552,490 of 1,683,416 / 2,319,105 of 2,533,395 | 92% / 92% |
+| Sampled wait of faults for the kernel lock, `go build` | 1.6 s | 0.1 s | |
+
+Regression gates on this build (`build/kernel-lock/b-gates.log`):
+
+| Gate | Result |
+| --- | --- |
+| `make check` | pass, 73 Rust tests; includes `fault-race` for 4 s with the pool audit and for 2 s with every fast fault holding the address space's lock 0.5 ms (a stop then waited up to 4.7 ms for one) |
+| `cargo build`, `go build`, `go test` at 889 MiB against the VM | exit 0 on both sides, same output |
+| BusyBox test suite against the VM | the same 13 unique failures; guest 102.14 s, native 32.87 s, 3.11× (3.07× at the narrow-waiter gates) |
+| Scoped libc-test | 266 cases, 12 failures natively and 12 on pi-linux |
+| Step 7 with the seven-module Python suite | guest tree equal to native (`cmp`); 1,183 tests, 117 skips, `SUCCESS` on both sides; offline `apk add` 1.12 s against 0.36 s natively (3.11×) |
+| Ten-minute eight-thread stress with the pool audit | exit 0: 4,729,086,464 checked increments, 18,472,994 map/unmap rounds, 577,286 fork/wait pairs (4,757,485,568 at the narrow-waiter gates); pool references consistent |
+| Fault race, 300 s, with the pool audit | exit 0: 200,743,147 checked writes, 2,164,113 remaps, 336,191 forks and vfork-execs; pool references consistent |
+| Fault race, 60 s, every fast fault holding the address space's lock 0.5 ms | exit 0: 27,766,726 writes, 9,223 remaps, 3,891 forks and execs |
+
+On the Mac the whole lock wait was 2–3.5 s, so B can take at most that; it took about two thirds, as step 1 predicted. **On the S24 the same share of 29–34 s is the expected 9–17 s of §4.** What the phone run needs is in the hand-off report; nothing there has run yet.
+
 ## 5. Open questions
 
 | | Question | Default |
 | --- | --- | --- |
-| U1 | Approve B, preceded by the measurement of §4 step 1? | Waiting for approval; nothing is built. |
-| U2 | The test app holds no wake lock, and on battery with the screen off the phone slept 112 s inside a 450 s `bc` run. The hosting decision gives `:linux` a partial wake lock. Add it to the test app before the next S24 session? | Recommended; not done (outside this brief). |
-| U3 | Holds are 4–10× the Mac's on the phone; part may be a holder losing its core. Measure the same run in the visible app process (the `sched` phase of the driver) to separate core speed from scheduling? | Not run. |
-| U4 | Is the `bc` pipeline a goal workload that justifies C? | No; A4 only. |
+| U1 | Approve B, preceded by the measurement of §4 step 1? | Approved 2026-11-27; step 1 found 84–87% of fault waits behind other processes; B built and gated on the Mac. S24 run pending. |
+| U2 | The test app holds no wake lock, and on battery with the screen off the phone slept 112 s inside a 450 s `bc` run. The hosting decision gives `:linux` a partial wake lock. Add it to the test app before the next S24 session? | Approved; built (`628242f`), not yet run on the phone. |
+| U3 | Holds are 4–10× the Mac's on the phone; part may be a holder losing its core. Measure the same run in the visible app process (the `sched` phase of the driver) to separate core speed from scheduling? | Later, after B is measured on the S24 (user, 2026-11-27). |
+| U4 | Is the `bc` pipeline a goal workload that justifies C? | No C (user, 2026-11-27); A4 later. |
