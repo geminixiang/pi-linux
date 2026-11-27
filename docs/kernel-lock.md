@@ -229,6 +229,24 @@ Every run profiled. Four runs that the user overlapped were marked and repeated 
 
 Evidence: `build/s24/step8.*` named in `build/s24/b.log`, summaries in `build/kernel-lock/s24-b/`.
 
+### Step 4: A1 and A2 on the Mac
+
+Approved after step 3, Mac only. Each its own commit, each against the frozen runner of the step before (alternating, profiled; `build/kernel-lock/a1-ab2.log`, `a2-gates.log`, `a2-ab2.log`). The Mac was loaded during parts of these runs (Spotlight, load average up to 19); the hold times moved consistently even then, the wall times did not move beyond noise.
+
+- **A1 (`2687790`): an exiting task's address space is dropped after the unlock.** The last task of a space takes it out of `Spaces` under the lock, drops it (frames back to the pool, which has its own lock) with the lock released, and publishes the exit in a second short hold, so `wait4` and `close` never see an exit whose memory is still held (Linux too releases the mm before notifying the parent). The old space of an `execve` is still dropped under the lock: in a Go build that is under 1 ms in all (step 1).
+- **A2 (`1fe86a5`): its code arena is counted and snapshotted for the idle cache in the same unlocked window.** Nobody else can reach an arena its last task has left. The second hold adds the counts and puts the arena into the idle cache unless the instance is closing; an arena not kept is dropped after the final unlock.
+
+| Mac, cold builds at 889 MiB | B | A1 | A2 |
+| --- | ---: | ---: | ---: |
+| Task-exit hold, `go build` | 0.43–0.45 s | 0.24–0.26 s | 0.07–0.09 s |
+| Task-exit hold, `go test` | 0.74–0.82 s | 0.55–0.56 s | 0.18–0.19 s |
+| Sampled lock wait, `go build` | 0.9–1.0 s | 0.7–0.8 s | 0.7–0.9 s |
+| Wall, quiet medians, `go build` / `go test` | 28.2 / 32.5 s | 28.0 / 32.1 s | 28.2 / 32.6 s |
+
+The task-exit hold of a Go build is down by about four fifths; the wall time on the Mac does not show it (the lock wait there is under a second). On the phone the exit holds were 2.7 ms each, ten times the Mac's (§1), so the share there should be larger; not measured on the S24.
+
+Gates for each, on the Mac: `make check`; `cargo build`, `go build`, `go test` against the VM with the same output; the ten-minute stress with the pool audit; a 60 s fault race; **100 install/uninstall cycles flat** (702 retained frames, 122 objects, 36,601,080 payload bytes; `scripts/check-cycles-mac.sh`, new); for A2 also Step 7 with the Python suite (the idle-cache snapshot and the reuse attempt as before).
+
 ## 5. Open questions
 
 | | Question | Default |
