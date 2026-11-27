@@ -483,10 +483,15 @@ impl Instance {
             }
         }
         drop(counted);
-        if let Some(space) = self.finish_space(&mut k, pid, &task) {
+        // A1 and A2 of docs/kernel-lock.md: the address space of the last task
+        // in it is dropped, and its arena counted and snapshotted, with the
+        // lock released; the exit is published after that.
+        let mut unused_arena = None;
+        if let Some(exited) = self.finish_space(&mut k, pid, &task) {
             drop(k);
-            { let _drop = self.step(profile::Step::ExitDrop); drop(space); }
+            let released = exited.release(self, &task);
             k = self.lock_at(|| Caller::TaskExit);
+            unused_arena = released.publish(&mut k, &task);
         }
         drop(task);
         self.finish(&mut k, pid, status);
@@ -495,6 +500,7 @@ impl Instance {
             if self.trace { Vec::new() } else { std::mem::take(&mut k.log) }
         } else { Vec::new() };
         drop(k);
+        drop(unused_arena);
         self.write_log(&log);
     }
 }

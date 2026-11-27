@@ -290,17 +290,14 @@ impl Instance {
     /// address space, the space is returned for the caller to drop after the
     /// unlock (A1 of docs/kernel-lock.md), before `finish` publishes the exit:
     /// Linux too releases the mm before it notifies the parent.
-    pub(super) fn finish_space(&self, k: &mut Kernel, tid: u32, task: &Task) -> Option<space::Space> {
-        use profile::Step;
+    /// A task alone in its arena also has the arena's statistics and its
+    /// snapshot for the idle cache taken after the unlock (A2): `Exited::release`.
+    pub(super) fn finish_space(&self, k: &mut Kernel, tid: u32, task: &Task) -> Option<Exited> {
         k.futexes.remove(tid);
-        let space = &k.spaces[task.image.mm];
-        if k.failure.is_none() && space.exclusive_arena() {
-            let _snapshot = self.step(Step::ExitSnapshot);
-            account(&mut k.stats, &mut k.regprof, &space.arena, self.regprof);
-            if !k.stopping { k.caches.save(task, space); }
-        }
+        let alone = k.failure.is_none() && k.spaces[task.image.mm].exclusive_arena();
         // After a failure the instance is going away: drop it here, as before.
-        k.spaces.remove_task(task.image.mm, tid).filter(|_| k.failure.is_none())
+        let space = k.spaces.remove_task(task.image.mm, tid).filter(|_| k.failure.is_none())?;
+        Some(Exited { space, alone, snapshot: alone && !k.stopping })
     }
 
     pub(super) fn finish(&self, k: &mut Kernel, tid: u32, status: i32) {
@@ -338,6 +335,40 @@ impl Instance {
         k.update_proc(pid);
         k.reap_proc_view();
         self.wake.notify_all();
+    }
+}
+
+/// An exited task's address space, out of `Spaces`, handled without the lock.
+pub(super) struct Exited { space: space::Space, alone: bool, snapshot: bool }
+
+/// What `Exited::release` leaves for the second hold of the exit.
+pub(super) struct Released { stats: [u64; 2], regprof: [u64; 32], saved: Option<cache::Arena> }
+
+impl Exited {
+    pub(super) fn release(self, inst: &Instance, task: &Task) -> Released {
+        use profile::Step;
+        let mut done = Released { stats: [0; 2], regprof: [0; 32], saved: None };
+        let space::Space { mm, arena, .. } = self.space;
+        if self.alone {
+            let _snapshot = inst.step(Step::ExitSnapshot);
+            account(&mut done.stats, &mut done.regprof, &arena, inst.regprof);
+            if self.snapshot && cache::snapshot(task, &arena) { done.saved = Some(arena); }
+        }
+        { let _drop = inst.step(Step::ExitDrop); drop(mm); }
+        done
+    }
+}
+
+impl Released {
+    /// Under the lock again. An arena that is not kept is returned, to be
+    /// dropped after the unlock.
+    pub(super) fn publish(self, k: &mut Kernel, task: &Task) -> Option<cache::Arena> {
+        for (total, n) in k.stats.iter_mut().zip(self.stats) { *total += n; }
+        for (total, n) in k.regprof.iter_mut().zip(self.regprof) { *total += n; }
+        let arena = self.saved?;
+        if k.stopping || k.failure.is_some() { return Some(arena); }
+        k.caches.insert(task, arena);
+        None
     }
 }
 

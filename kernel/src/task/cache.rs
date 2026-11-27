@@ -19,18 +19,14 @@ impl Caches {
     }
 
     pub fn save(&mut self, task: &Task, space: &space::Space) {
-        if !space.exclusive_arena() { return; }
-        let saved = unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) };
-        if let Some(trace) = space.arena.memory_trace() {
-            let cache = space.arena.as_ptr();
-            let pages = unsafe { xl::xl_cache_saved_pages(cache, std::ptr::null_mut(), 0) };
-            trace.record(format_args!("snapshot\t{cache:p}\t{saved}\t{pages}"));
-        }
-        if saved == 0 { return; }
+        if space.exclusive_arena() && snapshot(task, &space.arena) { self.insert(task, space.arena.clone()); }
+    }
+
+    pub fn insert(&mut self, task: &Task, arena: Arena) {
         let id = key(&task.image);
         self.idle.retain(|(other, _)| *other != id);
         if self.idle.len() == 8 { self.idle.pop_front(); }
-        self.idle.push_back((id, space.arena.clone()));
+        self.idle.push_back((id, arena));
     }
 
     pub fn clear_idle(&mut self) { self.idle.clear(); }
@@ -64,6 +60,19 @@ impl space::Space {
             trace.record(format_args!("reuse\t{cache:p}\t{hit}"));
         }
     }
+}
+
+/// Snapshot the arena of a task that alone owns it, for reuse by the next
+/// image with the same key. Needs no lock: nobody else can reach the arena
+/// (A2 of docs/kernel-lock.md takes it outside the kernel lock at exit).
+pub(super) fn snapshot(task: &Task, arena: &Arena) -> bool {
+    let saved = unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) };
+    if let Some(trace) = arena.memory_trace() {
+        let cache = arena.as_ptr();
+        let pages = unsafe { xl::xl_cache_saved_pages(cache, std::ptr::null_mut(), 0) };
+        trace.record(format_args!("snapshot\t{cache:p}\t{saved}\t{pages}"));
+    }
+    saved != 0
 }
 
 pub(super) fn fresh(dual: bool, profile: bool, trace: Option<&Arc<profile::memory::MemoryTrace>>, counted: bool) -> Result<Arena, i32> {
