@@ -141,7 +141,7 @@ FPP(0x7e30c800), FPP(0x7e30d800), FPP(0x7e30f800), FPP(0x7eb0c800), FPP(0x7eb0f8
 ACR(0x0e303800), ACR(0x2e303800), ACR(0x0e30a800), ACR(0x2e30a800), ACR(0x0e31a800), ACR(0x2e31a800), ACR(0x0e31b800),
 S(0xfffffc00,0x6e30c800,0,ANY), S(0xfffffc00,0x6eb0c800,0,ANY), S(0xfffffc00,0x6e30f800,0,ANY), S(0xfffffc00,0x6eb0f800,0,ANY),
 #undef ACR
-S(0xbf208c00,0x0e000000,0,ANY), // TBL/TBX, 1–4 registers
+S(0xbfe08c00,0x0e000000,0,ANY), // TBL/TBX, 1–4 registers (op2 is 00)
 S(0xbf3ffc00,0x0e200800,0,SIMD_SMALL), // REV64
 S(0xbfbffc00,0x0e217800,0,ANY), // FCVTL/FCVTL2, half to single and single to double
 S(0xbf3ffc00,0x2e204800,0,SIMD_SMALL), // CLZ

@@ -33,6 +33,7 @@ int main(void) {
         {0x7ee08c20, XL_SIMD}, {0x7ea08c20, XL_CLASS_UNKNOWN}, // scalar CMEQ d; s is unallocated
         {0x6e7fffba, XL_SIMD}, {0x2e7fffba, XL_CLASS_UNKNOWN}, // FDIV .2d; .1d is unallocated
         {0x0e20ec00, XL_CLASS_UNKNOWN}, {0x2ea0fc00, XL_CLASS_UNKNOWN}, // FMLAL (FHM), FSCALE: not advertised
+        {0x4e047281, XL_SIMD}, {0x4e447281, XL_CLASS_UNKNOWN}, // TBX; op2=01 is unallocated
         {0x4e201bff, XL_SIMD}, {0x4e601bff, XL_CLASS_UNKNOWN}, // REV16 .16b; size 01 is unallocated
         {0x4e617bbe, XL_SIMD}, {0x2e617bbe, XL_CLASS_UNKNOWN}, // FCVTL2; U=1 is F2CVTL (FEAT_FP8), not advertised
         {0x0e62e020, XL_CLASS_UNKNOWN}, {0x9ac24020, XL_CLASS_UNKNOWN}, {0x1ac24c20, XL_CLASS_UNKNOWN},
