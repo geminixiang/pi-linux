@@ -132,6 +132,8 @@ impl Syscalls {
             | RECVFROM | SETSOCKOPT | GETSOCKOPT | SHUTDOWN | RECVMSG => return self.socket_call(files, mm, nr, args).into(),
             PSELECT6 => return self.pselect(files, mm, args).into(),
             PPOLL => return self.ppoll(files, mm, args).into(),
+            // The wait mask is in place (task loop); only a signal ends it, with EINTR.
+            RT_SIGSUSPEND => return Outcome::Block,
             NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
             CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),
             FCNTL if matches!(args[1] as u32, F_GETLK | F_SETLK | F_SETLKW) => return self.record_lock(files, mm, fs, args).into(),

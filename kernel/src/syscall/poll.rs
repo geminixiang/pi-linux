@@ -101,7 +101,9 @@ fn finish_poll<'a>(mm: &mut Mm, ready: u64, limit: u64, deadline: Option<Instant
 #[cfg(feature = "xlat")]
 pub(crate) fn poll_mask(mm: &mut Mm, nr: u64, args: [u64; 6]) -> Result<Option<u64>, i32> {
     let mut wire = [0; 16];
+    if nr == RT_SIGSUSPEND && args[0] == 0 { return Err(crate::abi::EFAULT); }
     let (ptr, size) = if nr == PPOLL { (args[3], args[4]) }
+    else if nr == RT_SIGSUSPEND { (args[0], args[1]) }
     else if args[5] == 0 { return Ok(None); }
     else {
         mm.copy_in(args[5], &mut wire)?;

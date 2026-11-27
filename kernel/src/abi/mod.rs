@@ -138,6 +138,7 @@ pub(crate) const KILL: u64 = 129;
 pub(crate) const TKILL: u64 = 130;
 pub(crate) const TGKILL: u64 = 131;
 pub(crate) const SIGALTSTACK: u64 = 132;
+pub(crate) const RT_SIGSUSPEND: u64 = 133;
 pub(crate) const RT_SIGACTION: u64 = 134;
 pub(crate) const RT_SIGPROCMASK: u64 = 135;
 pub(crate) const RT_SIGRETURN: u64 = 139;
