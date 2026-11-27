@@ -310,6 +310,30 @@ Read from `/proc/PID/cpuset` and `oom_score_adj` while commands ran; the phone's
 - **`:linux` gets about a quarter of what the visible app process gets, in either state.** T1 shows the same direction (75.5 s in `:linux` against 32.8 s). The library and the fixtures are the same; Android schedules the two processes differently. I did not measure the app process as a foreground service without an activity, so this does not say whether the cause is the process or the missing top-app state: the `sched` phase was written for that and has not run.
 - Every time in sections 5 to 7 was taken in `:linux` as a foreground service, which is what the hosting decision prescribes for a Bot command. They are the slower of the two states.
 
+### The same cold `go build` in both hosts (U3, 2026-11-27)
+
+Question U3 of [kernel-lock.md](kernel-lock.md#5-open-questions): are the phone's long kernel-lock holds the slower cores, or how Android schedules `:linux`? One build (`b-after.apk`, `ab90712`: narrow waiters, faults without the kernel lock, the wake lock), two stores staged the same way, the same profiled cold `go build`:
+
+- **visible:** the app process with its activity in front (`am start`, no key sent; the user left the phone unlocked on the launcher);
+- **service:** `:linux` as a foreground service, nothing shown, as in every S24 number before.
+
+Alternating service-visible, visible-service, service-visible, 16:57–18:12 (`build/s24/u3.log`, `u3.part1.log`). Every 10 s the driver sampled each process's cpuset and `oom_score_adj` and the core each guest thread last ran on.
+
+| S24 cold `go build` | Visible app process | `:linux` service |
+| --- | ---: | ---: |
+| Wall, all clean runs | 86.8, 102.4, 107.8, 90.2, 128.4, 117.0 s (median 105.1) | 160.9, 169.3, 150.2, 180.1 s (median 165.1) |
+| Translated code, median | 70.4 s | 113.2 s |
+| Translation | 9.5–14.3 s | 12.7–15.1 s |
+| Kernel-lock wait (share of the sampled wall) | 3.6–5.2 s (3.9–4.8%) | 10.5–13.5 s (6.4–7.9%) |
+| cpuset of the process during the run | `top-app` (cores 0–7) | `foreground` (0–6) about two thirds of the samples, `moderate` (0–1, 5–6) about a third |
+| Cores the guest threads were seen on | 2–6 for 89% of thread samples, the prime core 7 for 6%, the small cores 0–1 for 5% | the small cores 0–1 for 59% (2.27 GHz), 5–6 for 27%, 2–4 for 14% |
+
+- **`:linux` builds Go 1.6 times slower than the same code in the visible app process (median 165 against 105 s), and the reason is where Android runs it:** the guest threads of `:linux` spent most of the samples on the two small cores, and for a third of the samples the process was in Samsung's `moderate` cpuset, which has no core above 2.96 GHz. In the visible app process they ran on the 3.15 GHz cores and sometimes the 3.39 GHz prime core.
+- It is in every part of the work, not in the lock: translated code 1.6 times slower; the lock wait is 2.7 times longer (medians 11.7 against 4.3 s) but small in both (lock holds are longer on a slower core and when a holder loses its core).
+- The phone was on the charger for the first two service runs and off it for the rest (99 → 90%, 28–40 °C); the third round, the warmest, was the slowest in both arms, and the gap held in every round.
+- The visible runs were marked by the driver as touched 4–5 s in: starting the activity and pressing Home at the end reset Android's activity clock, nobody touched the phone (the idle time rose without a break between the two). Each was repeated once, which is why there are six.
+- **For the hosting decision:** a Bot command in `:linux` as a foreground service gets the phone's small cores; the same work shown in front gets the big ones. Whether a foreground service can ask for better cores (a performance hint, a `top-app`-class state) is not measured.
+
 ## Android killed both idle processes for memory within seconds
 
 With the user's own apps open (`MemAvailable` about 1.5 GiB of 6.95), the phone killed the test app's cached processes between two commands: exit records `LOW_MEMORY` for main at 12:32:48 and for `:linux` at 12:32:56, in the gap between two commands of one phase, and three more in the hour after a phase had ended (`build/s24/lmk-step7.avosQi/exit-info.txt`). The next command then found a new, empty `:linux`.
