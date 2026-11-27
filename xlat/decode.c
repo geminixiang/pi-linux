@@ -3,7 +3,7 @@
 // These checks reject the unallocated subencodings of otherwise shared masks.
 enum Check { ANY, LOGIMM, WIDE, BITFIELD, EXTRACT, EXTEND, SHIFT, LOGSHIFT,
              ONE, FP_TYPE, FP_ONE, FP_ZERO, FIXED, SIMD_COPY, SIMD_IMM, SIMD_DUP_SCALAR, SIMD_NARROW,
-             BARRIER, EXCL, MEMFORM, STRUCT, CRC, RMW, CASP, INDEX, SIMD_2D, SIMD_SMALL, SIMD_WIDE, FP_VEC };
+             BARRIER, EXCL, MEMFORM, STRUCT, CRC, RMW, CASP, INDEX, SIMD_2D, SIMD_SMALL, SIMD_WIDE, FP_VEC, FP_ELEM, ACROSS };
 typedef struct { uint32_t mask, value; uint8_t cls, fields, check; } Leaf;
 #define I(mask, val, regs, check) {mask, val, XL_INTEGER, regs, check}
 #define F(mask, val, regs, check) {mask, val, XL_FP, regs, check}
@@ -205,7 +205,9 @@ static int valid(const Leaf *l, uint32_t w) {
     case SIMD_2D: return type < 3 || bits(w,30,1);
     case SIMD_SMALL: return type < 3;
     case SIMD_WIDE: return type == 1 || type == 2;
+    case ACROSS: return type < 2 || (type == 2 && bits(w,30,1)); // no .2s, no d lanes
     case FP_VEC: return !bits(w,22,1) || bits(w,30,1); // no .1d
+    case FP_ELEM: return !bits(w,22,1) || (!bits(w,21,1) && bits(w,30,1)); // d: index 0 or 1 in H only, never .1d
     }
     return 0;
 }

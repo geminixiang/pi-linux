@@ -184,6 +184,84 @@ V(SIMD, 0x5ee34441, D|N|M, 0), V(SIMD, 0x5ee35441, D|N|M, 0), // SSHL/SRSHL d
 V(SIMD, 0x5ee38c41, D|N|M, 0), V(SIMD, 0x7ee33c41, D|N|M, 0), // CMTST/CMHS d
 V(SIMD, 0x7ee34441, D|N|M, 0), V(SIMD, 0x7ee35441, D|N|M, 0), // USHL/URSHL d
 V(SIMD, 0x7ee38441, D|N|M, 0), V(SIMD, 0x7ee08c20, D|N|M, 0), // SUB d, CMEQ d0, d1, d0 (V8 JIT, Astro build)
+// AdvSIMD two-register miscellaneous, floating point (single and double)
+V(SIMD, 0x4e218841, D|N, 0), // FRINTN .4s
+V(SIMD, 0x4e619841, D|N, 0), // FRINTM .2d
+V(SIMD, 0x4e21a841, D|N, 0), // FCVTNS .4s
+V(SIMD, 0x4e61b841, D|N, 0), // FCVTMS .2d
+V(SIMD, 0x4e21c841, D|N, 0), // FCVTAS .4s
+V(SIMD, 0x4e61d841, D|N, 0), // SCVTF .2d
+V(SIMD, 0x4ea0c841, D|N, 0), // FCMGT #0 .4s
+V(SIMD, 0x4ee0d841, D|N, 0), // FCMEQ #0 .2d
+V(SIMD, 0x4ea0e841, D|N, 0), // FCMLT #0 .4s
+V(SIMD, 0x4ee0f841, D|N, 0), // FABS .2d
+V(SIMD, 0x4ea18841, D|N, 0), // FRINTP .4s
+V(SIMD, 0x4ee19841, D|N, 0), // FRINTZ .2d
+V(SIMD, 0x4ea1a841, D|N, 0), // FCVTPS .4s
+V(SIMD, 0x4ee1b841, D|N, 0), // FCVTZS .2d
+V(SIMD, 0x4ea1d841, D|N, 0), // FRECPE .4s
+V(SIMD, 0x6e618841, D|N, 0), // FRINTA .2d
+V(SIMD, 0x6e219841, D|N, 0), // FRINTX .4s
+V(SIMD, 0x6e61a841, D|N, 0), // FCVTNU .2d
+V(SIMD, 0x6e21b841, D|N, 0), // FCVTMU .4s
+V(SIMD, 0x6e61c841, D|N, 0), // FCVTAU .2d
+V(SIMD, 0x6e21d841, D|N, 0), // UCVTF .4s
+V(SIMD, 0x6ee0c841, D|N, 0), // FCMGE #0 .2d
+V(SIMD, 0x6ea0d841, D|N, 0), // FCMLE #0 .4s
+V(SIMD, 0x6ee0f841, D|N, 0), // FNEG .2d
+V(SIMD, 0x6ea19841, D|N, 0), // FRINTI .4s
+V(SIMD, 0x6ee1a841, D|N, 0), // FCVTPU .2d
+V(SIMD, 0x6ea1b841, D|N, 0), // FCVTZU .4s
+V(SIMD, 0x6ee1d841, D|N, 0), // FRSQRTE .2d
+V(SIMD, 0x6ea1f841, D|N, 0), // FSQRT .4s
+V(SIMD, 0x6e21d800, D|N, 0), // UCVTF v0.4s (V8 JIT, Astro build)
+// AdvSIMD floating point by element, vector and scalar
+V(SIMD, 0x4f831041, D|N|M, 0), V(SIMD, 0x4fc31041, D|N|M, 0), // FMLA .4s/FMLA .2d by element
+V(SIMD, 0x4f835041, D|N|M, 0), V(SIMD, 0x4fc35041, D|N|M, 0), // FMLS .4s/FMLS .2d by element
+V(SIMD, 0x4f839041, D|N|M, 0), V(SIMD, 0x4fc39041, D|N|M, 0), // FMUL .4s/FMUL .2d by element
+V(SIMD, 0x6f839041, D|N|M, 0), V(SIMD, 0x6fc39041, D|N|M, 0), // FMULX .4s/FMULX .2d by element
+V(SIMD, 0x5f831041, D|N|M, 0), V(SIMD, 0x5fc31041, D|N|M, 0), // FMLA s/FMLA d by element
+V(SIMD, 0x5f835041, D|N|M, 0), V(SIMD, 0x5fc35041, D|N|M, 0), // FMLS s/FMLS d by element
+V(SIMD, 0x5f839041, D|N|M, 0), V(SIMD, 0x5fc39041, D|N|M, 0), // FMUL s/FMUL d by element
+V(SIMD, 0x7f839041, D|N|M, 0), V(SIMD, 0x7fc39041, D|N|M, 0), // FMULX s/FMULX d by element
+V(SIMD, 0x0f8090a5, D|N|M, 0), // FMUL v5.2s, v5.2s, v0.s[0] (V8 JIT, Astro build)
+// AdvSIMD scalar pairwise, floating point, single and double
+V(SIMD, 0x7e30c841, D|N, 0), V(SIMD, 0x7e70d841, D|N, 0), // FMAXNMP s, FADDP d
+V(SIMD, 0x7e30f841, D|N, 0), V(SIMD, 0x7ef0c841, D|N, 0), // FMAXP s, FMINNMP d
+V(SIMD, 0x7eb0f841, D|N, 0), V(SIMD, 0x7e30d842, D|N, 0), // FMINP s, FADDP s2, v2.2s (V8 JIT, Astro build)
+// AdvSIMD three same, integer: every operation in one arrangement
+V(SIMD, 0x4e230441, D|N|M, 0), V(SIMD, 0x6e640462, D|N|M, 0), // SHADD/UHADD
+V(SIMD, 0x4ea50c83, D|N|M, 0), V(SIMD, 0x6ee60ca4, D|N|M, 0), // SQADD/UQADD
+V(SIMD, 0x4e6714c5, D|N|M, 0), V(SIMD, 0x6ea314e6, D|N|M, 0), // SRHADD/URHADD
+V(SIMD, 0x4e242507, D|N|M, 0), V(SIMD, 0x6e652448, D|N|M, 0), // SHSUB/UHSUB
+V(SIMD, 0x4e262c69, D|N|M, 0), V(SIMD, 0x6e672c8a, D|N|M, 0), // SQSUB/UQSUB
+V(SIMD, 0x4ea334ab, D|N|M, 0), V(SIMD, 0x6ee434c1, D|N|M, 0), // CMGT/CMHI
+V(SIMD, 0x4e253ce2, D|N|M, 0), V(SIMD, 0x6e663d03, D|N|M, 0), // CMGE/CMHS
+V(SIMD, 0x4ea74444, D|N|M, 0), V(SIMD, 0x6ee34465, D|N|M, 0), // SSHL/USHL
+V(SIMD, 0x4e244c86, D|N|M, 0), V(SIMD, 0x6e654ca7, D|N|M, 0), // SQSHL/UQSHL
+V(SIMD, 0x4ea654c8, D|N|M, 0), V(SIMD, 0x6ee754e9, D|N|M, 0), // SRSHL/URSHL
+V(SIMD, 0x4e235d0a, D|N|M, 0), V(SIMD, 0x6e645c4b, D|N|M, 0), // SQRSHL/UQRSHL
+V(SIMD, 0x4e656461, D|N|M, 0), V(SIMD, 0x6ea66482, D|N|M, 0), // SMAX/UMAX
+V(SIMD, 0x4e276ca3, D|N|M, 0), V(SIMD, 0x6e636cc4, D|N|M, 0), // SMIN/UMIN
+V(SIMD, 0x4ea474e5, D|N|M, 0), V(SIMD, 0x6e257506, D|N|M, 0), // SABD/UABD
+V(SIMD, 0x4e667c47, D|N|M, 0), V(SIMD, 0x6ea77c68, D|N|M, 0), // SABA/UABA
+V(SIMD, 0x4ea38489, D|N|M, 0), V(SIMD, 0x6ee484aa, D|N|M, 0), // ADD/SUB
+V(SIMD, 0x4e258ccb, D|N|M, 0), V(SIMD, 0x6e668ce1, D|N|M, 0), // CMTST/CMEQ
+V(SIMD, 0x4e679502, D|N|M, 0), V(SIMD, 0x6ea39443, D|N|M, 0), // MLA/MLS
+V(SIMD, 0x4e249c64, D|N|M, 0), V(SIMD, 0x6e259c85, D|N|M, 0), // MUL/PMUL
+V(SIMD, 0x4ea6a4a6, D|N|M, 0), V(SIMD, 0x6e27a4c7, D|N|M, 0), // SMAXP/UMAXP
+V(SIMD, 0x4e63ace8, D|N|M, 0), V(SIMD, 0x6ea4ad09, D|N|M, 0), // SMINP/UMINP
+V(SIMD, 0x4e65b44a, D|N|M, 0), V(SIMD, 0x6ea6b46b, D|N|M, 0), // SQDMULH/SQRDMULH
+V(SIMD, 0x4e27bc81, D|N|M, 0), // ADDP
+V(SIMD, 0x4ebe67ff, D|N|M, 0), // SMAX v31.4s (node, Astro build)
+// AdvSIMD across lanes, integer and single-precision floating point
+V(SIMD, 0x0e303841, D|N, 0), V(SIMD, 0x6eb03841, D|N, 0), // SADDLV h/.8b, UADDLV d/.4s
+V(SIMD, 0x4e70a841, D|N, 0), V(SIMD, 0x2e30a841, D|N, 0), // SMAXV h/.8h, UMAXV b/.8b
+V(SIMD, 0x0e71a841, D|N, 0), V(SIMD, 0x6eb1a841, D|N, 0), // SMINV h/.4h, UMINV s/.4s
+V(SIMD, 0x4eb1b841, D|N, 0), V(SIMD, 0x0e31b841, D|N, 0), // ADDV s/.4s, b/.8b
+V(SIMD, 0x6e30c841, D|N, 0), V(SIMD, 0x6eb0c841, D|N, 0), // FMAXNMV, FMINNMV
+V(SIMD, 0x6e30f841, D|N, 0), V(SIMD, 0x6eb0f841, D|N, 0), // FMAXV, FMINV
+V(SIMD, 0x4eb0abff, D|N, 0), // SMAXV s31, v31.4s (node, Astro build)
 V(SIMD, 0x0e201841, D|N, 0), V(SIMD, 0x4e201bff, D|N, 0), // REV16 .8b/.16b (Django's SQLite)
 V(SIMD, 0x0e617bff, D|N, 0), V(SIMD, 0x4e617bbe, D|N, 0), // FCVTL/FCVTL2 .2d from .2s/.4s
 V(SIMD, 0x0e217841, D|N, 0), V(SIMD, 0x4e217841, D|N, 0), // FCVTL/FCVTL2 .4s from .4h/.8h

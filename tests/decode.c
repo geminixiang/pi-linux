@@ -23,6 +23,13 @@ int main(void) {
         {0x4c1f7020, XL_CLASS_UNKNOWN}, {0x0c000c00, XL_CLASS_UNKNOWN},
         {0x0d004400, XL_CLASS_UNKNOWN}, {0x0d00c000, XL_CLASS_UNKNOWN},
         {0x4e284820, XL_AES}, {0x4e288820, XL_CLASS_UNKNOWN},
+        {0x0f8090a5, XL_SIMD}, {0x4fe09000, XL_CLASS_UNKNOWN}, {0x0fc09000, XL_CLASS_UNKNOWN}, // FMUL by element; d with L=1 or Q=0 is unallocated
+        {0x7f831041, XL_CLASS_UNKNOWN}, // scalar FMLA by element has no U=1 form
+        {0x7e30d842, XL_SIMD}, {0x5e30d841, XL_CLASS_UNKNOWN}, {0x7e30e841, XL_CLASS_UNKNOWN}, // FADDP s; the FP16 form and opcode 01110 are not decoded
+        {0x4ebe67ff, XL_SIMD}, {0x4efe67ff, XL_CLASS_UNKNOWN}, {0x6e7e9fff, XL_CLASS_UNKNOWN}, // SMAX .4s; SMAX .2d and PMUL .8h are unallocated
+        {0x4eb0abff, XL_SIMD}, {0x0eb0abff, XL_CLASS_UNKNOWN}, {0x2e30f841, XL_CLASS_UNKNOWN}, // SMAXV .4s; .2s and FMAXV .2s are unallocated
+        {0x6e21d800, XL_SIMD}, {0x2e61d800, XL_CLASS_UNKNOWN}, // UCVTF .4s; .1d is unallocated
+        {0x6ea1e800, XL_CLASS_UNKNOWN}, // FRINT32Z: not advertised
         {0x7ee08c20, XL_SIMD}, {0x7ea08c20, XL_CLASS_UNKNOWN}, // scalar CMEQ d; s is unallocated
         {0x6e7fffba, XL_SIMD}, {0x2e7fffba, XL_CLASS_UNKNOWN}, // FDIV .2d; .1d is unallocated
         {0x0e20ec00, XL_CLASS_UNKNOWN}, {0x2ea0fc00, XL_CLASS_UNKNOWN}, // FMLAL (FHM), FSCALE: not advertised
