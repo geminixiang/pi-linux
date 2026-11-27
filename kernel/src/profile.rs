@@ -1,5 +1,7 @@
 //! Opt-in wall sampler. Each live worker publishes its innermost activity.
 mod holds;
+mod steps;
+pub(crate) use steps::{set_space, Step, StepTimer};
 pub(crate) mod lock;
 pub(crate) mod memory;
 pub(crate) mod stops;
@@ -86,6 +88,7 @@ struct Metrics {
     lock_wait_ns: AtomicU64,
     lock_callers: lock::Waits,
     holds: holds::Holds,
+    steps: steps::Steps,
     attempts: waits::Attempts,
     revocation_ns: AtomicU64,
     drain_ns: AtomicU64,
@@ -117,15 +120,18 @@ impl Profiler {
 
     pub(crate) fn attempt(&self, nr: u64, parks: bool, woken: bool) { self.metrics.attempts.record(nr, parks, woken); }
 
-    /// `holder`: what the holder came in for when this wait began (`holder()`).
-    pub(crate) fn lock_wait(&self, caller: lock::Caller, holder: usize, elapsed: Duration) {
+    /// `holder`: what the holder came in for when this wait began, and its
+    /// address space (`holder()`).
+    pub(crate) fn lock_wait(&self, caller: lock::Caller, holder: (usize, u64), elapsed: Duration) {
         let ns = elapsed.as_nanos() as u64;
         self.metrics.lock_wait_ns.fetch_add(ns, Relaxed);
         self.metrics.lock_callers.record(caller, ns);
-        self.metrics.holds.blocked(holder, ns);
+        self.metrics.holds.blocked(holder.0, ns);
+        if matches!(caller, lock::Caller::Fault(_)) { self.metrics.steps.fault_wait(holder.1, ns); }
     }
 
-    pub(crate) fn holder(&self) -> usize { self.metrics.holds.holder() }
+    pub(crate) fn holder(&self) -> (usize, u64) { self.metrics.holds.holder() }
+    pub(crate) fn step(&self, step: Step) -> StepTimer<'_> { StepTimer::new(&self.metrics.steps, step) }
     pub(crate) fn hold_begin(&self, caller: lock::Caller) { self.metrics.holds.begin(caller); }
     pub(crate) fn hold_end(&self, caller: lock::Caller, held: Duration) { self.metrics.holds.end(caller, held.as_nanos() as u64); }
 
@@ -200,6 +206,7 @@ impl Profiler {
                 let _ = totals.causes.write(&mut f);
                 let _ = totals.lock_callers.write(&mut f, &lock_callers);
                 let _ = totals.holds.write(&mut f);
+                let _ = totals.steps.write(&mut f);
                 let _ = totals.attempts.write(&mut f);
                 for (i, name) in ["anon", "file", "cow"].into_iter().enumerate() {
                     let count: u64 = registry.iter().map(|slot| slot.faults[i].load(Relaxed)).sum();

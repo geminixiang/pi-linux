@@ -19,13 +19,19 @@ impl Default for Row {
     }
 }
 
-pub(super) struct Holds { rows: Box<[Row]>, holder: AtomicUsize }
+/// `space`: the address space of the holder (`steps::space`), for fault waits.
+pub(super) struct Holds { rows: Box<[Row]>, holder: AtomicUsize, space: AtomicU64 }
 impl Default for Holds {
-    fn default() -> Self { Self { rows: (0..lock::COUNT).map(|_| Row::default()).collect(), holder: AtomicUsize::new(0) } }
+    fn default() -> Self {
+        Self { rows: (0..lock::COUNT).map(|_| Row::default()).collect(), holder: AtomicUsize::new(0), space: AtomicU64::new(0) }
+    }
 }
 
 impl Holds {
-    pub(super) fn begin(&self, caller: Caller) { self.holder.store(caller.id(), Relaxed); }
+    pub(super) fn begin(&self, caller: Caller) {
+        self.holder.store(caller.id(), Relaxed);
+        self.space.store(super::steps::space(), Relaxed);
+    }
 
     pub(super) fn end(&self, caller: Caller, ns: u64) {
         let row = &self.rows[caller.id()];
@@ -39,7 +45,7 @@ impl Holds {
     /// (the holder may change during the wait; this names the first one).
     pub(super) fn blocked(&self, holder: usize, ns: u64) { self.rows[holder].blocked_ns.fetch_add(ns, Relaxed); }
 
-    pub(super) fn holder(&self) -> usize { self.holder.load(Relaxed) }
+    pub(super) fn holder(&self) -> (usize, u64) { (self.holder.load(Relaxed), self.space.load(Relaxed)) }
 
     pub(super) fn write(&self, out: &mut impl Write) -> io::Result<()> {
         for (i, row) in self.rows.iter().enumerate() {
@@ -74,7 +80,7 @@ mod tests {
         let holds = Holds::default();
         holds.begin(Caller::Syscall(63));
         holds.end(Caller::Syscall(63), 1500);
-        holds.blocked(holds.holder(), 7);
+        holds.blocked(holds.holder().0, 7);
         let mut out = Vec::new();
         holds.write(&mut out).unwrap();
         let text = String::from_utf8(out).unwrap();

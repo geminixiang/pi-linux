@@ -152,6 +152,21 @@ What it cannot do: the faults keep queueing behind every other process. Shorter 
 
 Translated code remains the largest cost in all three workloads (60–62% of Go's sampled wall, 41% of `bc`'s); B is worth doing because it is the largest kernel-side cost left and the one a contained change reaches.
 
+### Step 1, measured on the Mac (2026-11-27)
+
+The user approved B on this condition. Profile of `HEAD` with the step-1 counters (`fault_wait_*`, `lock_step_*`), cold `go build` and `go test` at 889 MiB, two runs each (`build/kernel-lock/step1-mac/`). The phone was not lent; the S24 runs it with B.
+
+| Mac | `go build` (29.6, 30.4 s) | `go test` (34.5, 34.6 s) |
+| --- | ---: | ---: |
+| Contended fault waits behind a holder in **another** address space | **87%, 84%** (9.98, 11.19 task-s) | **85%, 85%** (13.56, 14.34 task-s) |
+| … in the same address space | 13%, 15% | 14%, 14% |
+| … behind a holder outside any task (API, timer) | 1% | 1% |
+| `execve` steps: load / arena cache / switch / reuse / old-space drop | 0.47 / 0.00 / 0.00 / 0.02 / 0.00 s of 264 calls | 0.69 / 0.01 / 0.00 / 0.07 / 0.00 s of 480 |
+| task-exit steps: arena snapshot / space drop / descriptors | 0.15 / 0.16 / 0.00 s | 0.35 / 0.19 / 0.00 s |
+
+- **More than half of the fault waits are behind other processes, so B is built** (step 2). If B removed all of them, about 85% of the faults' lock wait would go; the estimate of §2 B used 50–90%.
+- `execve` is almost all loading the new image (the ELF read through the store and the page tables); the old address space is not dropped there in Go, because Go starts children with `vfork`-style clones whose parent keeps it. Task exit splits between the arena snapshot for the idle cache (A2) and dropping the address space (A1). These are the numbers A1 and A2 would start from.
+
 ## 5. Open questions
 
 | | Question | Default |

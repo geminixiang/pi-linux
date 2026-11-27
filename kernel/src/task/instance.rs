@@ -203,6 +203,10 @@ impl Instance {
             }
         }
     }
+    /// Profile only: time a step inside a long hold (`profile::steps`).
+    pub(super) fn step(&self, step: profile::Step) -> Option<profile::StepTimer<'_>> {
+        self.profiler.as_deref().map(|p| p.step(step))
+    }
     pub(super) fn lock(&self) -> Held<'_> {
         self.lock_at(|| profile::lock::Caller::Other)
     }

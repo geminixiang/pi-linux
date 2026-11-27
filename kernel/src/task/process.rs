@@ -213,7 +213,9 @@ impl Instance {
     }
 
     fn exec(&self, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<(), i32> {
+        use profile::Step;
         let prior = task.image.mm;
+        let load = self.step(Step::ExecLoad);
         let mm = &mut k.spaces[prior].mm;
         let path = syscall::user_path(mm, a[0])?;
         let comm = procview::command_name(&path);
@@ -231,6 +233,8 @@ impl Instance {
         let [gid, egid, _] = io.creds.gid;
         let mut image = loader::load_in(mm, &k.fs, io.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source, [uid, euid, gid, egid], k.vdso.as_ref().map(|v| &v.mapping))?;
         signal::map_trampoline(&mut image.mm)?;
+        drop(load);
+        let cache = self.step(Step::ExecCache);
         let saved = k.caches.take(&image);
         let space = &k.spaces[prior];
         let alone = space.exclusive_arena();
@@ -244,6 +248,8 @@ impl Instance {
         };
         if alone { account(&mut k.stats, &mut k.regprof, &k.spaces[prior].arena, self.regprof); }
         if !same { k.caches.save(task, &k.spaces[prior]); }
+        drop(cache);
+        let switch = self.step(Step::ExecSwitch);
         // No guest-visible changes until the complete new image is viable.
         // The old mm is stopped. Retire the other tasks before publishing the
         // replacement image; their workers may still need to discard state.
@@ -270,22 +276,25 @@ impl Instance {
         let space = &mut k.spaces[task.image.mm];
         if let Some(trace) = &self.memory { trace.record(format_args!("image\t{tgid}\t{:?}", String::from_utf8_lossy(&task.image.path))); }
         space.attach(pid, tgid, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });
-        if reuse { space.reuse(task); }
-        k.spaces.remove_task(prior, pid);
+        drop(switch);
+        if reuse { let _reuse = self.step(Step::ExecReuse); space.reuse(task); }
+        { let _drop = self.step(Step::ExecDrop); k.spaces.remove_task(prior, pid); }
         k.procs.get_mut(&tgid).unwrap().vfork_parent = None;
         self.wake.notify_all();
         Ok(())
     }
 
     pub(super) fn finish(&self, k: &mut Kernel, tid: u32, task: Task, status: i32) {
+        use profile::Step;
         k.futexes.remove(tid);
         let pid = k.threads[&tid].pid;
         let space = &k.spaces[task.image.mm];
         if k.failure.is_none() && space.exclusive_arena() {
+            let _snapshot = self.step(Step::ExitSnapshot);
             account(&mut k.stats, &mut k.regprof, &space.arena, self.regprof);
             if !k.stopping { k.caches.save(&task, space); }
         }
-        k.spaces.remove_task(task.image.mm, tid);
+        { let _drop = self.step(Step::ExitDrop); k.spaces.remove_task(task.image.mm, tid); }
         if k.failure.is_some() {
             k.remove_failed_thread(tid);
             self.wake.notify_all();
@@ -301,7 +310,7 @@ impl Instance {
             return;
         }
         process.vfork_parent = None;
-        process.syscalls.close_all(&mut k.files);
+        { let _files = self.step(Step::ExitFiles); process.syscalls.close_all(&mut k.files); }
         k.procs.retain(|_, p| {
             if p.ppid != pid { return true; }
             p.ppid = REAPER_PID;

@@ -70,6 +70,16 @@ def holds(path):
     waiters = sorted(labels, key=lambda l: -labels[l].get('lock_caller_wall', 0.0))[:8]
     print(f'# sampled lock wait {sampled:.1f} s by caller: '
           + ', '.join(f"{l} {labels[l].get('lock_caller_wall', 0.0):.1f}" for l in waiters))
+    # Step 1 of docs/kernel-lock.md §4: whose holds the faults waited behind, and
+    # the timed steps inside the execve and task-exit holds.
+    behind = {k.split(':', 1)[1]: v for k, v in rows.items() if k.startswith('fault_wait_sum:')}
+    if behind:
+        whole = sum(behind.values())
+        print('# fault waits behind: ' + ', '.join(f'{k} {v:.2f} s ({v / whole:.0%})' for k, v in sorted(behind.items())))
+    steps = [(k.split(':', 1)[1], v, rows.get('lock_step_count:' + k.split(':', 1)[1], 0))
+             for k, v in rows.items() if k.startswith('lock_step_sum:')]
+    if steps:
+        print('# steps inside holds: ' + ', '.join(f'{k} {v:.2f} s / {int(n)}' for k, v, n in steps))
     every = defaultdict(int)
     for h in hist.values():
         for upper, n in h.items():

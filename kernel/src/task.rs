@@ -200,6 +200,7 @@ impl Instance {
         let parker = Arc::new(Condvar::new());
         let status = 'run: loop {
             let space_id = task.image.mm;
+            if self.profiler.is_some() { profile::set_space(space_id.0); }
             k = self.await_resume(k, space_id);
             if let Some(status) = k.exit_status(tgid, pid) { break status; }
             k.take_process_signals(tgid, pid);
