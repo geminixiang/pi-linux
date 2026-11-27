@@ -50,3 +50,40 @@ numbers (AGENTS.md); the S24 rows come later.
 ### Unimplemented calls these workloads made (fallbacks worked)
 
 `pwritev`/`pwritev2` (70/287: SQLite, npm), `sched_yield` (124: ripgrep, yq), `times` (153: ImageMagick prints garbage CPU), `getrusage` (165), `mincore` (232), `mbind`/`get_mempolicy` (235/236), `fadvise64` (223), `capget` (90), `io_uring_setup` (425, libuv), `pidfd_open` (434), `timer_create` (107), `prctl` beyond PR_GET/SET_NAME (`timeout` warns "disabling core dumps failed").
+
+## 7. Instruction coverage (run)
+
+`scripts/boundary-census.py` ran `pilinux census --unknown-words` over every
+ELF file in the VM container after all the probes' packages were installed
+(1,410 files, 1.14 GB: the 20 common packages, Python data stack, poppler,
+ImageMagick, ffmpeg and its codecs, Node, build-base, Chromium) and classed each
+undecoded word with llvm-objdump (the NDK's LLVM, as a yes/no oracle): first as
+Armv8.0-A + LSE for cortex-a53 (the advertised baseline), then with every
+optional extension enabled. Evidence: `/tmp/bnd/log/census.json`.
+
+1,366 of 1,410 files decode completely. The other 44:
+
+| Class | Words | Files | Where | At run time on the S24 |
+| --- | ---: | ---: | --- | --- |
+| `HLT #0` (Chromium's crash trap) | 233,405 | 1 | chromium | only on a crash; Linux also delivers SIGILL for HLT at EL0 |
+| Other baseline rejected by design (MRS/MSR of system registers, constrained-unpredictable exclusives, SMSTART/SMSTOP aliases) | 887 + 165 | 28 | chrome_crashpad_handler, libatomic, libgcc_s, gcc | not reached in any probe |
+| SVE / SVE2 (incl. `movprfx`, `incb`, predicated `ldr`/`str`) | 31,757 + 4,315 | 83 | libaom, chromium, SVT-AV1, libyuv, dav1d, x265 | not advertised (HWCAP), so dispatchers do not select them |
+| Dot product | 26,294 | 11 | x265, chromium, libaom, SVT-AV1, libvpx | not advertised |
+| I8MM | 12,006 | 9 | x265, libaom, chromium, SVT-AV1, libavcodec | not advertised |
+| Data or unallocated in `.text` (`cccccccc` padding, jump tables) | 25,294 | 12 | chromium, node, rav1e | never executed |
+| SM3/SM4, SHA3 | 606 + 531 | 5 | libcrypto, libdeflate, yq | not advertised; OpenSSL probes them |
+| SME | 327 | 21 | libgcc_s (`__arm_sme_state`), gcc | not advertised |
+| RDM, RCPC, FCMA, MTE, PAuth | 49 | 5 | glycin, gnutls, chromium | not advertised |
+
+**Run-time hits in every probe of dimension 2:** six `SIGILL`s, all in the pip
+probe (the `cryptography` wheel's feature probe: SM4, SHA3, SVE, `MRS RNDR`),
+each once and caught by the program's handler. No probe died on an instruction.
+The codecs with the most SVE/dot-product/I8MM code (x265, libaom, SVT-AV1) select
+their kernels from HWCAP; ffmpeg's x264 encode ran clean. A program built with
+`-march=armv8.2-a+dotprod` or `+sve` *without* a runtime check would die; none
+was found among Alpine's packages here (assumed for the rest of Alpine: Alpine
+builds for `armv8-a`).
+
+**Boundary:** the advertised baseline is fully decoded for everything installed
+here; the edge is the unadvertised extensions, which cost codec speed (x265,
+AV1 encoders fall back to NEON), not correctness.
