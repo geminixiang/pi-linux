@@ -106,7 +106,6 @@ was fixed here.
 | ripgrep over 86 k files, `-j1 / -j2 / -j4 / -j8` | 17.0 / 11.9 / 16.6 / 16.0 s | 8.1 (cold) / 1.5 / 0.37 / 0.29 s | **parallel file reads do not scale** past two threads; one-thread reads of 20 k files 2.1 vs 0.23 s (9×); `find` 0.21 vs 0.08 s |
 | `make -j1 / -j4 / -j8`, 64 C files, default (FIFO) jobserver | 57.2 s / **fails** / **fails** | 5.7 / 1.5 / 1.7 s | GNU make 4.4 opens its jobserver FIFO for writing after a nonblocking read open; pi-linux has no named-FIFO rendezvous and returns `ENXIO` ("init jobserver pipe: Bad file descriptor") |
 | same with `--jobserver-style=pipe` | 55.8 / 20.1 / 16.4 s | 5.8 / 1.5 / 1.6 s | works; 3.4× from parallelism (native 3.8×) |
-
 | Long-lived server: `python3 -m http.server` in the guest for 15 min, `curl` from the Mac every 2 s for a 100 kB file | 438 requests, 0 failed, mean 6.0 ms, max 10.7 ms; `pilinux` host RSS 87 MB at the start, 33 MB at the end | — | no growth and no slowdown over 15 min |
 
 Where a compile goes (10 × `gcc -O2 -c`, `PL_WALL_PROFILE`, 9.1 s): translated
