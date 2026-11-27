@@ -1,6 +1,6 @@
 /* pe_open from the command line, for the real Alpine install and its timing:
  *   embed-open STORE ROOTFS BUSYBOX LOADER PI_ENV [CMD ARGS...]
- * Installs on first use, prints the open report, then runs CMD with this
+ * PI_ENV "-" installs no pi-env. Installs on first use, prints the open report, then runs CMD with this
  * process's stdin, stdout and stderr and exits with its status. */
 #include "embed.h"
 #include <errno.h>
@@ -27,7 +27,7 @@ int main(int argc, char **argv) {
     const char *dns[] = {"1.1.1.1"};
     struct pe_open_config cfg = {
         .store = argv[1], .rootfs = source(argv[2]), .busybox = source(argv[3]), .loader = source(argv[4]),
-        .pi_env = source(argv[5]), .log_fd = 2, .dns = getenv("EMBED_DNS") ? dns : NULL,
+        .pi_env = strcmp(argv[5], "-") ? source(argv[5]) : (struct pe_source){0}, .log_fd = 2, .dns = getenv("EMBED_DNS") ? dns : NULL,
         .ndns = getenv("EMBED_DNS") ? 1 : 0,
     };
     if (getenv("EMBED_DNS")) dns[0] = getenv("EMBED_DNS");
