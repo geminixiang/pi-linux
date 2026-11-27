@@ -33,17 +33,19 @@ impl Spaces {
         id
     }
 
-    pub fn remove_task(&mut self, id: SpaceId, tid: u32) {
+    /// The space is returned once its last task leaves; dropping it gives its
+    /// frames back to the pool, which callers may do after the unlock.
+    pub fn remove_task(&mut self, id: SpaceId, tid: u32) -> Option<Space> {
         let space = &mut self[id];
         space.leases.leave(tid);
         space.cpus.remove(&tid).unwrap();
         if let Some(trace) = space.arena.memory_trace() { trace.record(format_args!("unbind\t{}\t{tid}", id.0)); }
-        if space.cpus.is_empty() { self.by_id.remove(&id); }
+        if space.cpus.is_empty() { self.by_id.remove(&id) } else { None }
     }
 
     pub fn remove_failed_task(&mut self, tid: u32) {
         if let Some((&id, _)) = self.by_id.iter().find(|(_, space)| space.cpus.contains_key(&tid)) {
-            self.remove_task(id, tid);
+            drop(self.remove_task(id, tid));
         }
     }
 }

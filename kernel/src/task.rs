@@ -483,7 +483,13 @@ impl Instance {
             }
         }
         drop(counted);
-        self.finish(&mut k, pid, task, status);
+        if let Some(space) = self.finish_space(&mut k, pid, &task) {
+            drop(k);
+            { let _drop = self.step(profile::Step::ExitDrop); drop(space); }
+            k = self.lock_at(|| Caller::TaskExit);
+        }
+        drop(task);
+        self.finish(&mut k, pid, status);
         self.discard_failed_files(&mut k);
         let log = if self.trace || self.log_fd.lock().unwrap().is_some() {
             if self.trace { Vec::new() } else { std::mem::take(&mut k.log) }

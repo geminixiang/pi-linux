@@ -286,17 +286,26 @@ impl Instance {
         Ok(())
     }
 
-    pub(super) fn finish(&self, k: &mut Kernel, tid: u32, task: Task, status: i32) {
+    /// The first part of a task's exit. If the task was the last one in its
+    /// address space, the space is returned for the caller to drop after the
+    /// unlock (A1 of docs/kernel-lock.md), before `finish` publishes the exit:
+    /// Linux too releases the mm before it notifies the parent.
+    pub(super) fn finish_space(&self, k: &mut Kernel, tid: u32, task: &Task) -> Option<space::Space> {
         use profile::Step;
         k.futexes.remove(tid);
-        let pid = k.threads[&tid].pid;
         let space = &k.spaces[task.image.mm];
         if k.failure.is_none() && space.exclusive_arena() {
             let _snapshot = self.step(Step::ExitSnapshot);
             account(&mut k.stats, &mut k.regprof, &space.arena, self.regprof);
-            if !k.stopping { k.caches.save(&task, space); }
+            if !k.stopping { k.caches.save(task, space); }
         }
-        { let _drop = self.step(Step::ExitDrop); k.spaces.remove_task(task.image.mm, tid); }
+        // After a failure the instance is going away: drop it here, as before.
+        k.spaces.remove_task(task.image.mm, tid).filter(|_| k.failure.is_none())
+    }
+
+    pub(super) fn finish(&self, k: &mut Kernel, tid: u32, status: i32) {
+        use profile::Step;
+        let pid = k.threads[&tid].pid;
         if k.failure.is_some() {
             k.remove_failed_thread(tid);
             self.wake.notify_all();
