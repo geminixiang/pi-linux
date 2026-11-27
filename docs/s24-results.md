@@ -9,6 +9,7 @@
 - **Step 7.** Install tree, Python smoke, Git ids, clone, curl index, kill during install, 100 install/uninstall cycles with the store flat. **`python3 -c pass` takes 212–250 ms cold and 193–228 ms on the second start, against the 1 s budget.** The seven-module suite: 1,182 of 1,183 outcomes equal; `test_timerfd_ns_TFD_TIMER_ABSTIME` fails about one run in ten ([why](#the-one-python-difference)).
 - **Step 8.** All of the user's tools work. **`go build` fits the 889 MiB pool (peak 349 MiB) and takes 200–246 s;** `go test` 211–218 s, `cargo test` 8.8 s, `cargo build` 6.9 s, `npm install` 15.8 s, `node -e` 0.8 s, `gh` 0.8 s, `uv` 0.18 s, `rg` and `jq` 0.07 s.
 - **`bc` pipeline.** 5.1× native at the reduced bound and 10.1× at the full one: the emulator's 84× is not what the phone does.
+- **The user's Astro blog (2026-11-27, [7b](#7b-the-users-astro-blog-2026-11-27)).** `pnpm install` 160 s and `pnpm build` 325 s on the phone, with a 1.5 GiB guest pool for that run; all 91 images and every script and stylesheet byte-identical to the native build.
 
 **Three things about hosting that were not on the list:**
 
@@ -278,6 +279,26 @@ Profiled runs (one each). The memory profile of a build keeps totals only, so th
 
 - **Open compatibility gaps, the same on both hosts as far as visible:** `manage.py migrate` applies `contenttypes.0001_initial` and then dies of a guest `SIGILL` in `auth.0001_initial`. On the Mac that is word `0x4e201bff` (`rev16 v31.16b, v31.16b` per llvm-objdump, an AdvSIMD two-register-miscellaneous instruction) and, before it, `ENOSYS` for syscall 287 (`pwritev2`). The phone shows the same `SIGILL` at the same step; whether it also hits the `ENOSYS` is not visible, since the app does not surface the kernel's ENOSYS log. The start page does not need `migrate`.
 - **The first attempt lost its `apk add` result:** the request went through the headless broadcast, and Android killed the main process for a broadcast ANR at 18:12:57 while `:linux` finished the install. The driver now sends every request through main as a foreground service and stops if adb is gone for 60 s.
+
+## 7b. The user's Astro blog (2026-11-27)
+
+**`geminixiang/blog` (Astro 7, Svelte 5, Tailwind 4, sharp, pagefind) installs and builds on the phone, and its output matches the native build; the user checked the site through `astro preview` forwarded to the Mac.** `:linux` as a foreground service with its wake lock, the test app built from `1468486` (the complete baseline SIMD decoder, [simd-census.md](simd-census.md)) over the kept store, **a 1.5 GiB guest pool for this run only** (the default stays `MemTotal / 8`, 889 MiB here). The repository is private, so the source came from a git bundle of commit `e966274`. Driver `build/s24/blog.sh`, evidence `build/s24/blog.1YLvQ0/`.
+
+| Step | S24 | Mac guest | Alpine VM, native |
+| --- | ---: | ---: | ---: |
+| `apk update && apk add nodejs npm git` | 18.7 s | 122.2 s | 5.6 s |
+| `npm i -g pnpm@10.26.2` | 28.6 s | 5.0 s | 1.2 s |
+| `git clone` from the bundle | 2.7 s | 1.8 s | 0.35 s |
+| `pnpm install --frozen-lockfile`, downloading | 160.1 s | 49.1 s | 27.3 s |
+| `pnpm build`: 42 pages, 40 optimized images, pagefind | **324.7 s** | 71.1 s | 6.5 s |
+| `astro preview`, launch to the first HTTP 200 | 57.3 s | — | — |
+
+- **Conditions.** On the charger, 35 to 39 °C during the build; the user touched the phone 230 s into the build, so its time is marked. Every step waited for two quiet minutes with the launcher in front (930 s before the first, while Settings was open); no key was sent.
+- **Memory.** On the Mac the build's guest pool peaked at 1,095 MiB, and builds with 889 MiB and 1 GiB were killed by the pool's out-of-memory rule in the image step; natively the largest process alone reaches 1.37 GB resident. The phone's peak was not recorded: the app reports it only for a separate request, which the running preview blocked. The default pool is the user's decision of 2026-11-20 and was not changed.
+- **Parity with the VM build:** the same 272 files; all 91 images (the 40 sharp outputs, Open Graph PNGs, SVGs) and every script and stylesheet byte-identical; 38 of the 42 HTML pages equal after masking the per-build random ids (Astro island `uid`s, a GitHub card's element ids), as the Mac guest's were. In four posts and `rss.xml` the code blocks of the first theme are not highlighted on the phone (default foreground colour, the second theme correct); the Mac guest's build matched the VM there. The likeliest cause is the highlighter giving up under the phone's slower, hotter run; not confirmed.
+- **The site.** One image in the preview did not load in the browser: the blog's own `Cross-Origin-Embedder-Policy: require-corp` header in `vite preview` blocks the cross-origin `tokens.ci` image, not pi-linux (the user's reading).
+- **Still `ENOSYS`, covered by fallbacks as on the Mac:** `sched_yield`, `pwritev`/`pwritev2`, `capget`, `io_uring_setup`, `statx`.
+- **Afterwards:** the app was force-stopped (preview ended, wake lock released), the `adb forward` removed, the staging directory removed; the app data (1.1 GiB store with Python, Django, Node and the blog) was kept.
 
 ## 8. Not run
 
