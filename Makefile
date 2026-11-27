@@ -31,7 +31,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 
 .PHONY: check check-local
 check: build/step8-shared-map build/vdso-counter build/vdso-clock build/hwcap-absent build/counter-android
-check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages
+check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
 	./build/t1-mac
@@ -60,6 +60,12 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 		awk '$$1 == "block" && length($$4) < 8 { n++; if (seen[$$2 FS $$3 FS $$4]++) again++ } \
 			END { print "code pages: " n " image blocks, " again + 0 " published again"; exit !n || again }' "$$profile"
 	./build/pilinux-mac run --root . /build/step5-futex-keys
+	@profile=$$(mktemp); trap 'rm -f "$$profile"' EXIT; \
+		PL_CHECK_POOL=1 PL_WALL_PROFILE="$$profile" ./build/pilinux-mac run --root . /build/fault-race 4 && \
+		awk '$$1 == "fault_fast:done" && $$2 > 1000 {ok=1} END {exit !ok}' "$$profile" && \
+		PL_TEST_FAULT_HOLD_US=500 PL_WALL_PROFILE="$$profile" ./build/pilinux-mac run --root . /build/fault-race 2 && \
+		awk '$$1 == "fault_fast:done" && $$2 > 0 {f=1} $$1 == "mm_drain_max" && $$2 >= 0.0005 {d=1} \
+			END {print "fault race under a held fast fault: longest drain " (d ? ">= 0.5 ms" : "short"); exit !(f && d)}' "$$profile"
 	./build/pilinux-mac run --root . /build/step6-network
 	@profile=$$(mktemp); trap 'rm -f "$$profile"' EXIT; \
 		PL_WALL_PROFILE="$$profile" ./build/pilinux-mac run --root . /build/step8-copyout && \
@@ -120,6 +126,9 @@ build/step5-thread-exec: tests/step5-thread-exec.S | build
 
 build/step5-threads: tests/step5-threads.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
+
+build/fault-race: tests/fault-race.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin -mno-outline-atomics $< -o $@
 
 build/step5-futex-keys: tests/step5-futex-keys.S | build
 	$(CLANG) $(GUEST_FLAGS) $< -o $@
