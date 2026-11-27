@@ -264,6 +264,21 @@ Profiled runs (one each). The memory profile of a build keeps totals only, so th
 - The emulator figures were taken before the indirect-target cache fix of [bc-translator-results.md](bc-translator-results.md) and have not been repeated since, so this does not say how much of the 84× was the emulator and how much was that fix.
 - It explains the morning: the BusyBox suite had been in its first large `bc` test for six minutes when it was stopped on battery (`build/s24/busybox.rWAxqy/service-suite.partial.*`). That test is this pipeline, which takes minutes here: the suite was running, not stuck.
 
+## 7a. Django, for the user to see (2026-11-27)
+
+**Django 5.2.19 installs from the network, starts a project and serves its start page on the phone; the user opened it in the phone's own browser, and asked to keep it running.** `:linux` as a foreground service holding its wake lock, the B build (`b-after.apk`, `ab90712`), a fresh store. Driver `build/s24/django.sh`, evidence `build/s24/django.77cfIh/`, `django.oklZYs/` and, for the server left running from 18:30, `django.NMyuXh/` (the store was cleared once by mistake and everything was run again from a fresh store).
+
+| Step | S24 | Mac |
+| --- | ---: | ---: |
+| `apk update` and `apk add python3 py3-django` (Alpine v3.24 main and community, 41 packages, 81.2 MiB) | 12.0 s (first attempt about 12 s by file times) | about 2 min |
+| The same on the installed store, plus `import django` | 4.17 s | — |
+| `django-admin startproject hello` in `/srv` | 2.1, 2.5 s | — |
+| `manage.py runserver 127.0.0.1:8765 --noreload`, launch to the first HTTP 200 | 3.5, 4.1 s (that request 0.26 s) | — |
+| Later requests (from the Mac through `adb forward`) | 0.12–0.17 s | — |
+
+- **Open compatibility gaps, the same on both hosts as far as visible:** `manage.py migrate` applies `contenttypes.0001_initial` and then dies of a guest `SIGILL` in `auth.0001_initial`. On the Mac that is word `0x4e201bff` (`rev16 v31.16b, v31.16b` per llvm-objdump, an AdvSIMD two-register-miscellaneous instruction) and, before it, `ENOSYS` for syscall 287 (`pwritev2`). The phone shows the same `SIGILL` at the same step; whether it also hits the `ENOSYS` is not visible, since the app does not surface the kernel's ENOSYS log. The start page does not need `migrate`.
+- **The first attempt lost its `apk add` result:** the request went through the headless broadcast, and Android killed the main process for a broadcast ANR at 18:12:57 while `:linux` finished the install. The driver now sends every request through main as a foreground service and stops if adb is gone for 60 s.
+
 ## 8. Not run
 
 | Case | Why |
