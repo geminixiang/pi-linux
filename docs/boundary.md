@@ -71,6 +71,25 @@ the Mac.
 parallel work (search, indexing) is capped near one thread's throughput, and
 make's default parallel mode fails outright.
 
+## 5. Network (Mac part run; adb forward and the S24 backlog to come)
+
+| Probe | Mac guest | VM | Reading |
+| --- | --- | --- | --- |
+| 1 GB HTTPS download (OVH) | 7.2 MB/s, 148 s | 7.7 MB/s, 139 s | network-bound; same as native |
+| 100 MB HTTPS + wget + `https://www.google.com` status | ok, same checksum | ok | (dimension 2) |
+| DNS over UDP and TCP (`dig`) | ok after c8aed06 and 86457b9; before: `invalid protocol` (UDP) | ok | BIND sets `IP_MTU_DISCOVER`/`IP_RECVERR` and sends with `sendmsg`; both were refused |
+| UDP and TCP on 127.0.0.1 and ::1 | ok | ok | |
+| UDP `sendmsg` (Python), Node `dgram` | ok after 86457b9; before: ENOSYS, Node's send never completed | ok | libuv sends every datagram with `sendmsg` |
+| Listen in the guest, reach from the Mac (`python3 -m http.server` on 127.0.0.1:8766, `curl` on the host) | ok, 5 ms | — | guest sockets are host sockets; on the phone this is the adb-forward row (to come) |
+| 200 / 1,000 concurrent connections to an asyncio server in the guest | 128 ok, rest `ECONNRESET` | all ok, 0.55 / 0.67 s | the listen backlog reaches macOS, whose `kern.ipc.somaxconn` is 128 and which resets the excess; Linux queues SYNs instead. Mac host limit; the S24 row will say if Android differs |
+| IPv6 to the internet | not testable | not testable | this network has no IPv6 route (the VM fails the same way) |
+| QUIC / HTTP/3 | not testable | not testable | Alpine's curl is built without HTTP/3 |
+
+**Boundary:** after the two fixes, everything a Bot does on the network that
+was tested works at native throughput; the open edges are named Unix sockets
+(dimension 2), fd passing (`SCM_RIGHTS`, both directions), and on the Mac host
+the 128-connection backlog.
+
 ## 7. Instruction coverage (run)
 
 `scripts/boundary-census.py` ran `pilinux census --unknown-words` over every
