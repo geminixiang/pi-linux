@@ -67,7 +67,7 @@ optional extension enabled. Evidence: `/tmp/bnd/log/census.json`.
 | --- | ---: | ---: | --- | --- |
 | `HLT #0` (Chromium's crash trap) | 233,405 | 1 | chromium | only on a crash; Linux also delivers SIGILL for HLT at EL0 |
 | Other baseline rejected by design (MRS/MSR of system registers, constrained-unpredictable exclusives, SMSTART/SMSTOP aliases) | 887 + 165 | 28 | chrome_crashpad_handler, libatomic, libgcc_s, gcc | not reached in any probe |
-| SVE / SVE2 (incl. `movprfx`, `incb`, predicated `ldr`/`str`) | 31,757 + 4,315 | 83 | libaom, chromium, SVT-AV1, libyuv, dav1d, x265 | not advertised (HWCAP), so dispatchers do not select them |
+| SVE / SVE2 (incl. `movprfx`, `incb`, predicated `ldr`/`str`) | 31,757 | 83 | libaom, chromium, SVT-AV1, libyuv, dav1d, x265 | not advertised (HWCAP), so dispatchers do not select them |
 | Dot product | 26,294 | 11 | x265, chromium, libaom, SVT-AV1, libvpx | not advertised |
 | I8MM | 12,006 | 9 | x265, libaom, chromium, SVT-AV1, libavcodec | not advertised |
 | Data or unallocated in `.text` (`cccccccc` padding, jump tables) | 25,294 | 12 | chromium, node, rav1e | never executed |
