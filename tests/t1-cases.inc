@@ -178,6 +178,12 @@ V(SIMD, 0x2ea3e441, D|N|M, 0), V(SIMD, 0x6ee3e441, D|N|M, 0), // FCMGT .2s/.2d
 V(SIMD, 0x6ea3ec41, D|N|M, 0), V(SIMD, 0x6ee3ec41, D|N|M, 0), // FACGT .4s/.2d
 V(SIMD, 0x6ea3f441, D|N|M, 0), V(SIMD, 0x6ee3f441, D|N|M, 0), // FMINP .4s/.2d
 V(SIMD, 0x6e7fffba, D|N|M, 0), // FDIV v26.2d, v29.2d, v31.2d (node, Astro build)
+// AdvSIMD scalar three same, 64-bit integer (V8 emits these in JIT code)
+V(SIMD, 0x5ee33441, D|N|M, 0), V(SIMD, 0x5ee33c41, D|N|M, 0), // CMGT/CMGE d
+V(SIMD, 0x5ee34441, D|N|M, 0), V(SIMD, 0x5ee35441, D|N|M, 0), // SSHL/SRSHL d
+V(SIMD, 0x5ee38c41, D|N|M, 0), V(SIMD, 0x7ee33c41, D|N|M, 0), // CMTST/CMHS d
+V(SIMD, 0x7ee34441, D|N|M, 0), V(SIMD, 0x7ee35441, D|N|M, 0), // USHL/URSHL d
+V(SIMD, 0x7ee38441, D|N|M, 0), V(SIMD, 0x7ee08c20, D|N|M, 0), // SUB d, CMEQ d0, d1, d0 (V8 JIT, Astro build)
 V(SIMD, 0x0e201841, D|N, 0), V(SIMD, 0x4e201bff, D|N, 0), // REV16 .8b/.16b (Django's SQLite)
 V(SIMD, 0x0e617bff, D|N, 0), V(SIMD, 0x4e617bbe, D|N, 0), // FCVTL/FCVTL2 .2d from .2s/.4s
 V(SIMD, 0x0e217841, D|N, 0), V(SIMD, 0x4e217841, D|N, 0), // FCVTL/FCVTL2 .4s from .4h/.8h

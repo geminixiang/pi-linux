@@ -94,6 +94,12 @@ FP3(0x2e20c400), FP3(0x2e20d400), FP3(0x2e20dc00), FP3(0x2e20e400), // FMAXNMP, 
 FP3(0x2e20ec00), FP3(0x2e20f400), FP3(0x2e20fc00),                  // FACGE, FMAXP, FDIV
 FP3(0x2ea0c400), FP3(0x2ea0d400), FP3(0x2ea0e400), FP3(0x2ea0ec00), FP3(0x2ea0f400), // FMINNMP, FABD, FCMGT, FACGT, FMINP
 #undef FP3
+// AdvSIMD scalar three same, 64-bit integer: CMGT, CMGE, SSHL, SRSHL, ADD,
+// CMTST and their U=1 forms CMHI, CMHS, USHL, URSHL, SUB, CMEQ. These exist
+// only for D (size 11). V8 emits them in JIT code.
+#define SC3(value) S(0xdfe0fc00,value,0,ANY)
+SC3(0x5ee03400), SC3(0x5ee03c00), SC3(0x5ee04400), SC3(0x5ee05400), SC3(0x5ee08400), SC3(0x5ee08c00),
+#undef SC3
 S(0xbf208c00,0x0e000000,0,ANY), // TBL/TBX, 1–4 registers
 S(0xbf3ffc00,0x0e200800,0,SIMD_SMALL), // REV64
 S(0xbfbffc00,0x0e217800,0,ANY), // FCVTL/FCVTL2, half to single and single to double

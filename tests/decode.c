@@ -23,6 +23,7 @@ int main(void) {
         {0x4c1f7020, XL_CLASS_UNKNOWN}, {0x0c000c00, XL_CLASS_UNKNOWN},
         {0x0d004400, XL_CLASS_UNKNOWN}, {0x0d00c000, XL_CLASS_UNKNOWN},
         {0x4e284820, XL_AES}, {0x4e288820, XL_CLASS_UNKNOWN},
+        {0x7ee08c20, XL_SIMD}, {0x7ea08c20, XL_CLASS_UNKNOWN}, // scalar CMEQ d; s is unallocated
         {0x6e7fffba, XL_SIMD}, {0x2e7fffba, XL_CLASS_UNKNOWN}, // FDIV .2d; .1d is unallocated
         {0x0e20ec00, XL_CLASS_UNKNOWN}, {0x2ea0fc00, XL_CLASS_UNKNOWN}, // FMLAL (FHM), FSCALE: not advertised
         {0x4e201bff, XL_SIMD}, {0x4e601bff, XL_CLASS_UNKNOWN}, // REV16 .16b; size 01 is unallocated
