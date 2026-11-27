@@ -63,3 +63,24 @@ object Native {
 - `build/embed-open STORE ROOTFS BUSYBOX LOADER PI_ENV|- [CMD…]` runs the real install and a command on the Mac.
 - `scripts/build-embed-harness.sh ARTIFACT PI_ENV` packages the harness APK from the artifact plus pi-env at pi-mobile's asset path. The harness has a bound `:linux` service and an instrumentation client. It uses only the JNI above.
 - `scripts/check-embed-s24.sh SERIAL` runs the harness on the S24: one first-install run, then cold and warm runs of open → hello → `exec apk --version` → close. It uninstalls the harness at the end.
+
+## S24 results (2026-11-28, run)
+
+SM-S9210, Android 17 (`CP2A.260605.016`), on AC, screen dozing, 38–40 °C. Three harness sessions with the harness as committed here. All times were measured in the main process with `elapsedRealtimeNanos`.
+
+| | median | range | n |
+| --- | --- | --- | --- |
+| First open with install (rootfs + pi-env), `Native.open` | 0.90–1.32 s | | 3 |
+| First bind + open + hello, install included | 1.03–1.52 s | | 3 |
+| **Cold**: `bindService` → hello, fresh `:linux` | **262 ms** | 206–324, one 1,177 | 14 |
+| ... of which bind (process start) | 158 ms | 122–186, one 1,100 | 14 |
+| ... `Native.open` | 21 ms | 10–40 | 14 |
+| ... spawn | 3 ms | 2–14 | 14 |
+| ... hello after the open reply | 44 ms | 23–58 | 14 |
+| **Warm**: open request → hello, `:linux` bound, no instance | **75 ms** | 45–122; 5 of 182 at 341–1,522 | 182 |
+| stdin EOF → `:linux` reports closed (instance closed) | 32 ms | 19–96 | 14 |
+| Control `close` during a pending `waitFor` → closed | 7 ms | 3–15 | 14 |
+
+- Every run passed hello (pi-env 1.5.2, `os linux`, `arch aarch64`, pid 2), `exec apk --version` (`apk-tools 3.0.9-r0`), a forced close (wait status 9, stdout at EOF) and a reopen (`cat /etc/alpine-release` gave 3.24.4). Two DNS servers came from the active network.
+- The installed store is 11.4 MB on disk (`du -sk`).
+- The five warm outliers (341–1,522 ms) all fell in cold runs 7–10 of the first session. The 80 per-phase samples of the second session had none, so their cause is not known. In that session, a warm open split as `Native.open` 6–44 ms, spawn 1–4 ms, and hello 19–63 ms after the open reply. The rest, about 3–5 ms, is the Messenger round trip.

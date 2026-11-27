@@ -69,7 +69,9 @@ public final class LinuxHost extends Service {
              ParcelFileDescriptor out = request.getParcelable("stdout", ParcelFileDescriptor.class)) {
             if (instance != 0) throw new IOException("a session is already open");
             String[] dns = dns();
-            long[] opened = Native.open(new File(getFilesDir(), "linux/store").getPath(), getAssets(),
+            File store = new File(getFilesDir(), "linux/store");
+            if (!store.getParentFile().isDirectory() && !store.getParentFile().mkdirs()) throw new IOException("mkdir linux");
+            long[] opened = Native.open(store.getPath(), getAssets(),
                     "pi-linux", "public/pi-env/linux-arm64.bin.gzip", 0, dns, -1);
             instance = opened[0];
             reply.putLong("installed", opened[1]);

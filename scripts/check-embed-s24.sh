@@ -39,15 +39,15 @@ finish() {
     "${adb[@]}" shell -T "dumpsys activity exit-info $pkg" > "$out/exit-info.txt" 2>&1 || true
     "${adb[@]}" shell -T "am force-stop $pkg" || true
     "${adb[@]}" uninstall "$pkg" > "$out/uninstall.txt" 2>&1 || true
-    "${adb[@]}" shell -T "pm path $pkg" > "$out/left.txt" 2>&1 || true
+    "${adb[@]}" shell -T "pm path --user 0 $pkg" > "$out/left.txt" 2>&1 || true
     echo "exit=$status; left installed: $(cat "$out/left.txt" | tr -d '\r' || true)" | tee "$out/finish.txt"
 }
 trap finish EXIT
 
 [[ $("${adb[@]}" get-state 2>/dev/null) == device ]] || { echo "adb: $serial offline" >&2; exit 3; }
 "${adb[@]}" shell -T 'getprop ro.product.model; getprop ro.build.fingerprint; cat /proc/meminfo | head -1' > "$out/device.txt"
-"${adb[@]}" install -r build/embed-harness.apk > "$out/install.txt"
-"${adb[@]}" shell -T "pm clear $pkg" >> "$out/install.txt"
+"${adb[@]}" install --user 0 -r build/embed-harness.apk > "$out/install.txt"
+"${adb[@]}" shell -T "pm clear --user 0 $pkg" >> "$out/install.txt"
 
 run() { # NAME: one instrumentation, the :linux process started fresh
     wait_idle

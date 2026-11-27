@@ -90,14 +90,19 @@ public final class Measure extends Instrumentation {
 
             int warm = Integer.parseInt(arguments.getString("warm", "10"));
             List<Double> totals = new ArrayList<>();
+            List<String> phases = new ArrayList<>();
             for (int i = 0; i < warm; i++) {
                 long t = SystemClock.elapsedRealtimeNanos();
                 Session s = open(t);
                 totals.add(ms(s.helloAt - t));
+                // service open / native open / spawn / hello after the open reply
+                phases.add(ms(s.opened.getLong("open_ns")) + "/" + ms(s.opened.getLong("native_open_ns")) + "/"
+                        + ms(s.opened.getLong("spawn_ns")) + "/" + ms(s.helloAt - s.openedAt));
                 if (i == 0) s.report("warm0_");
                 s.endByEof("warm" + i + "_");
             }
             results.putString("warm_ms", totals.toString());
+            results.putString("warm_phases", phases.toString());
             totals.sort(null);
             if (!totals.isEmpty()) results.putDouble("warm_median_ms", totals.get(totals.size() / 2));
 
