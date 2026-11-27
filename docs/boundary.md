@@ -51,6 +51,52 @@ numbers (AGENTS.md); the S24 rows come later.
 
 `pwritev`/`pwritev2` (70/287: SQLite, npm), `sched_yield` (124: ripgrep, yq), `times` (153: ImageMagick prints garbage CPU), `getrusage` (165), `mincore` (232), `mbind`/`get_mempolicy` (235/236), `fadvise64` (223), `capget` (90), `io_uring_setup` (425, libuv), `pidfd_open` (434), `timer_create` (107), `prctl` beyond PR_GET/SET_NAME (`timeout` warns "disabling core dumps failed").
 
+## 3. Syscall and kernel coverage (run)
+
+Two standard-library test suites, the same commands on both sides
+(`/tmp/bnd/suites*`): CPython 3.14.10's `python3 -m test -j4` over 93 test
+files chosen for the kernel surface (os, posix, shutil, tempfile, fcntl,
+select, selectors, poll, epoll, socket, socketserver, subprocess, signal,
+threading, time, mmap, pty, termios, resource, pathlib, io, asyncio,
+concurrent.futures, sqlite3, zipfile, tarfile, logging, multiprocessing_fork,
+eintr, faulthandler, sys, …), and Go 1.26.11's `go test -short` over 19
+packages (os, os/exec, os/signal, os/user, syscall, net, time, io, io/fs,
+path/filepath, internal/poll, internal/syscall/unix, sync, runtime/debug,
+context, bufio, archive/tar, compress/gzip, crypto/tls; Alpine's go has no
+`_test.go`, so they come from the matching source release).
+
+| Suite | VM | Mac guest at 7dc1a5e | Mac guest at b41165a |
+| --- | --- | --- | --- |
+| CPython, 93 files, 10,992 tests | 90 OK, 3 skipped (2 Windows, 1 needs the network resource), 1 min 46 s | 34 files fail, 28 min | 31 of the 34 still fail; 541 failing test cases (4,616 run in those files) |
+| Go std, 19 packages | all ok, 30 s | — | 15 ok; os, os/signal, syscall, net fail (2 min 53 s) |
+
+Fixed along the way, each its own commit with a VM-checked test: `sendmsg`
+(86457b9), `SO_DOMAIN`/`SO_PROTOCOL`/`SO_REUSEPORT` (4ebf2fd), `ENOTTY` for
+unknown ioctls and `EOPNOTSUPP` for `FICLONE` (Python's `Path.copy`, eb2cd69),
+`msync` (Python's `mmap.flush`, b41165a); also `statx` (7dc1a5e).
+
+What still fails, by cause (CPython cases / Go tests):
+
+| Cause | CPython | Go | Fix size |
+| --- | ---: | --- | --- |
+| Named and abstract Unix sockets (`socket(AF_UNIX)` + bind/connect): multiprocessing queues, managers and the forkserver, logging's syslog/socket handlers, asyncio Unix servers | 154 | net (unix, unixpacket), os `sendfile` to unix | large |
+| Process pools whose workers die on the above (EOFError), leaving semaphores behind until musl's 256 per process are used up (EMFILE) and cleanup finds them gone (ENOENT) | 136 + 74 + 28 | — | follows the row above |
+| Ancillary data and fd passing (`SCM_RIGHTS`, `SCM_CREDENTIALS`, `SO_PASSCRED`, RFC 3542 IPv6 cmsgs) | 36 | syscall PassFD, SCMCredentials | medium (on top of Unix sockets) |
+| Named FIFOs: no open rendezvous or data (`ENXIO`) | 2 | os FifoEOF | medium |
+| `/dev/ptmx` and ptys (`posix_openpt`, `pty.fork`, termios on a pty) | 3 + termios/tty files | os/signal TerminalSignal | medium (excluded by the 2026-11-20 decision) |
+| `pidfd` (`clone` with `CLONE_PIDFD` is `EINVAL`, `pidfd_open` ENOSYS) | in subprocess/os | syscall PidFD | small to medium |
+| `ptrace` | remote exec (8) | syscall ExecPtrace | large; not planned |
+| `rt_sigtimedwait` ENOSYS | 4 | — | small |
+| `if_nameindex` (netlink route socket, `ENOBUFS`) | 4 | — | medium |
+| `readv` returns after the first non-empty iovec (documented subset) | 1 | — | small |
+| `shutil.disk_usage` reports 0 free | 1 | — | small (statfs) |
+| `sethostname`, `pthread_getcpuclockid`, interrupted unbuffered write (`EINTR` partial write) | 4 | — | small each |
+
+**Boundary:** the Python and Go standard libraries work except where they
+reach for local IPC (Unix sockets, fd passing, FIFOs, ptys) and process
+introspection (pidfd, ptrace); everything else in these 112 modules passed or
+was fixed here.
+
 ## 4. Concurrency and duration (Mac part run; S24 part to come)
 
 | Probe | Mac guest | VM | Reading |
