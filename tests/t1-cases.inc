@@ -262,6 +262,25 @@ V(SIMD, 0x4eb1b841, D|N, 0), V(SIMD, 0x0e31b841, D|N, 0), // ADDV s/.4s, b/.8b
 V(SIMD, 0x6e30c841, D|N, 0), V(SIMD, 0x6eb0c841, D|N, 0), // FMAXNMV, FMINNMV
 V(SIMD, 0x6e30f841, D|N, 0), V(SIMD, 0x6eb0f841, D|N, 0), // FMAXV, FMINV
 V(SIMD, 0x4eb0abff, D|N, 0), // SMAXV s31, v31.4s (node, Astro build)
+// AdvSIMD vector and scalar x indexed element, integer
+V(SIMD, 0x0f40c041, D|N|M, 0), V(SIMD, 0x4f80c041, D|N|M, 0), V(SIMD, 0x5fbfc818, D|N|M, 0), // SQDMULH
+V(SIMD, 0x0f40d041, D|N|M, 0), V(SIMD, 0x4f80d041, D|N|M, 0), V(SIMD, 0x5fbfd818, D|N|M, 0), // SQRDMULH
+V(SIMD, 0x0f403041, D|N|M, 0), V(SIMD, 0x5f403041, D|N|M, 0), V(SIMD, 0x5fbf3818, D|N|M, 0), // SQDMLAL
+V(SIMD, 0x0f407041, D|N|M, 0), V(SIMD, 0x5f407041, D|N|M, 0), V(SIMD, 0x5fbf7818, D|N|M, 0), // SQDMLSL
+V(SIMD, 0x0f40b041, D|N|M, 0), V(SIMD, 0x5f40b041, D|N|M, 0), V(SIMD, 0x5fbfb818, D|N|M, 0), // SQDMULL
+V(SIMD, 0x0f408041, D|N|M, 0), V(SIMD, 0x4f408041, D|N|M, 0), V(SIMD, 0x4fbf8818, D|N|M, 0), // MUL
+V(SIMD, 0x2f400041, D|N|M, 0), V(SIMD, 0x6f400041, D|N|M, 0), V(SIMD, 0x6fbf0818, D|N|M, 0), // MLA
+V(SIMD, 0x2f404041, D|N|M, 0), V(SIMD, 0x6f404041, D|N|M, 0), V(SIMD, 0x6fbf4818, D|N|M, 0), // MLS
+V(SIMD, 0x0f402041, D|N|M, 0), V(SIMD, 0x0f802041, D|N|M, 0), V(SIMD, 0x0fbf2818, D|N|M, 0), // SMLAL
+V(SIMD, 0x0f406041, D|N|M, 0), V(SIMD, 0x0f806041, D|N|M, 0), V(SIMD, 0x0fbf6818, D|N|M, 0), // SMLSL
+V(SIMD, 0x0f40a041, D|N|M, 0), V(SIMD, 0x0f80a041, D|N|M, 0), V(SIMD, 0x0fbfa818, D|N|M, 0), // SMULL
+V(SIMD, 0x4f402041, D|N|M, 0), V(SIMD, 0x4f802041, D|N|M, 0), V(SIMD, 0x4fbf2818, D|N|M, 0), // SMLAL2
+V(SIMD, 0x4f406041, D|N|M, 0), V(SIMD, 0x4f806041, D|N|M, 0), V(SIMD, 0x4fbf6818, D|N|M, 0), // SMLSL2
+V(SIMD, 0x4f40a041, D|N|M, 0), V(SIMD, 0x4f80a041, D|N|M, 0), V(SIMD, 0x4fbfa818, D|N|M, 0), // SMULL2
+V(SIMD, 0x4f403041, D|N|M, 0), V(SIMD, 0x4f803041, D|N|M, 0), V(SIMD, 0x4fbf3818, D|N|M, 0), // SQDMLAL2
+V(SIMD, 0x4f407041, D|N|M, 0), V(SIMD, 0x4f807041, D|N|M, 0), V(SIMD, 0x4fbf7818, D|N|M, 0), // SQDMLSL2
+V(SIMD, 0x4f40b041, D|N|M, 0), V(SIMD, 0x4f80b041, D|N|M, 0), V(SIMD, 0x4fbfb818, D|N|M, 0), // SQDMULL2
+// End of the SIMD class blocks.
 V(SIMD, 0x0e201841, D|N, 0), V(SIMD, 0x4e201bff, D|N, 0), // REV16 .8b/.16b (Django's SQLite)
 V(SIMD, 0x0e617bff, D|N, 0), V(SIMD, 0x4e617bbe, D|N, 0), // FCVTL/FCVTL2 .2d from .2s/.4s
 V(SIMD, 0x0e217841, D|N, 0), V(SIMD, 0x4e217841, D|N, 0), // FCVTL/FCVTL2 .4s from .4h/.8h

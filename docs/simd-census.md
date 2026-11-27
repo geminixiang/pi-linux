@@ -35,6 +35,9 @@ The sweep at the start: 83,469 missing words in 127 forms, and 8,165 extra: `TBL
 
 ## Classes
 
-| Commit | Class | Missing before | Notes |
-| --- | --- | ---: | --- |
-| (first) | `TBL`/`TBX` with `op2` ≠ 00 rejected | 8,165 extra | |
+One commit each, in order. *Sweep missing* is what the whole-space sweep still lists after the commit (83,469 at the start); *libvips* is its undecoded SIMD/FP baseline words after the commit (21,621 at the start).
+
+| Class | Sweep missing after | libvips after |
+| --- | ---: | ---: |
+| `TBL`/`TBX` with `op2` ≠ 00 rejected (8,165 extra words) | 83,469 | 21,621 |
+| Vector and scalar x indexed element, integer: MUL, MLA, MLS, SMLAL, SMLSL, SMULL, SQDMLAL, SQDMLSL, SQDMULL, SQDMULH, SQRDMULH | 48909 | 10060 |
