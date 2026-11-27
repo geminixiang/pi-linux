@@ -85,9 +85,10 @@ impl Syscalls {
                 file.setattr(fs, attrs)?;
                 0
             }
-            FCHMODAT | FCHOWNAT | UTIMENSAT => {
+            FCHMODAT | FCHMODAT2 | FCHOWNAT | UTIMENSAT => {
                 let (flags, attrs) = match nr {
                     FCHMODAT => (0, SetAttr { mode: Some(c as u32), ..SetAttr::default() }),
+                    FCHMODAT2 => (d as u32, SetAttr { mode: Some(c as u32), ..SetAttr::default() }),
                     FCHOWNAT => (e as u32, owners(c, d)),
                     _ => (d as u32, times(mm, c)?),
                 };
@@ -99,7 +100,12 @@ impl Syscalls {
                         fs.setattr(self.cwd.as_ref(), b".", true, attrs)?;
                     } else { self.file(files, a)?.setattr(fs, attrs)?; }
                 } else {
-                    fs.setattr(self.dir(files, a, &path)?, &path, flags & AT_SYMLINK_NOFOLLOW == 0, attrs)?;
+                    let follow = flags & AT_SYMLINK_NOFOLLOW == 0;
+                    // Linux has no mode on a symbolic link: fchmodat2 with NOFOLLOW refuses one.
+                    if nr == FCHMODAT2 && !follow && fs.stat(self.dir(files, a, &path)?, &path, false)?.mode & S_IFMT == S_IFLNK {
+                        return Err(ENOTSUP);
+                    }
+                    fs.setattr(self.dir(files, a, &path)?, &path, follow, attrs)?;
                 }
                 0
             }

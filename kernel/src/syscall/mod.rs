@@ -143,7 +143,7 @@ impl Syscalls {
             FCNTL if matches!(args[1] as u32, F_GETLK | F_SETLK | F_SETLKW) => return self.record_lock(files, mm, fs, args).into(),
             IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | STATX | FSTAT | GETDENTS64 | DUP | DUP3 | LSEEK => self.file_call(files, mm, fs, nr, args),
             GETCWD | CHDIR | FCHDIR | MKNODAT | MKDIRAT | UNLINKAT | SYMLINKAT | LINKAT | RENAMEAT | RENAMEAT2
-            | FACCESSAT | FACCESSAT2 | READLINKAT | FCHMOD | FCHMODAT | FCHOWNAT | FCHOWN | UTIMENSAT
+            | FACCESSAT | FACCESSAT2 | READLINKAT | FCHMOD | FCHMODAT | FCHMODAT2 | FCHOWNAT | FCHOWN | UTIMENSAT
             | SYNC | FSYNC | FDATASYNC | TRUNCATE | FTRUNCATE | FALLOCATE | UMASK | STATFS | FSTATFS => self.path_call(files, mm, fs, nr, args),
             // Live execve and the process and signal calls are dispatched by the task loop.
             _ => return Outcome::Unsupported,

@@ -80,6 +80,7 @@ pub(crate) const CHDIR: u64 = 49;
 pub(crate) const FCHDIR: u64 = 50;
 pub(crate) const FCHMOD: u64 = 52;
 pub(crate) const FCHMODAT: u64 = 53;
+pub(crate) const FCHMODAT2: u64 = 452;
 pub(crate) const FCHOWNAT: u64 = 54;
 pub(crate) const FCHOWN: u64 = 55;
 pub(crate) const OPENAT: u64 = 56;
