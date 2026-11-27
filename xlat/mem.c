@@ -21,6 +21,7 @@ static void transfer(Gen *g, Mem m) {
 
 static void writeback(Gen *g, Mem m) {
     if (!m.wb && !m.post_reg) return;
+    set_tag(g, TAG_MEM_WB);
     unsigned r = read_gpr(g, m.rn, T, true);
     if (m.post_reg) addr(g, r, r, read_gpr(g, m.wb_reg, S, false), 0);
     else addi(g, r, r, m.wb);
@@ -41,6 +42,7 @@ void memory_insn(Gen *g) {
     uint32_t w = g->w;
     unsigned op = bits(w, 22, 2), scale = w >> 30;
     Mem m = {.rt = w & 31, .rn = bits(w, 5, 5), .vec = bits(w, 26, 1)};
+    set_tag(g, TAG_MEM_ADDR);
     if ((w & 0xbe000000) == 0x0c000000) {
         m.structure = true;
         m.bytes = xl_struct_bytes(w);
@@ -97,11 +99,13 @@ void memory_insn(Gen *g) {
     Cold *c = &g->cold[g->ncold++];
     *c = (Cold){.m = m, .pc = g->pc};
     if (m.bytes > 1) {
+        set_tag(g, TAG_MEM_SPLIT);
         addi(g, T, A, (int)m.bytes - 1);
         eor_lsr(g, T, T, A, 0);
         emit(g, 0xd3400000 | 12 << 16 | 63 << 10 | T << 5 | T); // LSR #12
         c->split = emit(g, 0xb5000000 | T);
     }
+    set_tag(g, TAG_MEM_TLB);
     eor_lsr(g, T, A, A, TLB_BITS);
     ubfx(g, T, T, GUEST_PAGE_BITS, TLB_BITS);
     addi(g, H, C, G_TLB);
@@ -111,6 +115,7 @@ void memory_insn(Gen *g) {
     eor_lsr(g, T, T, A, 0);
     emit(g, 0xd3400000 | 12 << 16 | 63 << 10 | T << 5 | T);
     c->bad_tag = emit(g, 0xb5000000 | T);
+    set_tag(g, TAG_MEM_ACCESS);
     addr(g, H, A, H, 0);
     transfer(g, m);
     c->done = g->jit->end;
@@ -120,6 +125,7 @@ void memory_insn(Gen *g) {
 void cold_paths(Gen *g) {
     for (unsigned i = 0; i < g->ncold; i++) {
         Cold c = g->cold[i];
+        g->tag = TAG_COLD;
         Pos start = g->jit->end;
         if (c.split) patch(g->jit, c.split, start, 5, 19);
         patch(g->jit, c.no_perm, start, 5, 14);

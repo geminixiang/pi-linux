@@ -3,6 +3,7 @@
 Pos emit(Gen *g, uint32_t w) {
     Pos p = g->jit->end++;
     g->jit->code[p] = w;
+    if (g->jit->tags) g->jit->tags[p] = g->tag;
     if (p == g->start) xl_test_hook(g->jit, XL_FIRST_WORD);
     return p;
 }
@@ -57,11 +58,21 @@ unsigned gpr_dest(Gen *g, unsigned r, unsigned scratch, bool sp) {
     return dest(r, scratch, sp);
 }
 unsigned read_gpr(Gen *g, unsigned r, unsigned scratch, bool sp) {
-    if (spilled(r)) ldr(g, scratch, C, 8 * r);
+    if (spilled(r)) {
+        unsigned old = set_tag(g, TAG_SPILL);
+        xl_prof_spill(g, r);
+        ldr(g, scratch, C, 8 * r);
+        g->tag = old;
+    }
     return gpr_dest(g, r, scratch, sp);
 }
 void save_gpr(Gen *g, unsigned r, unsigned from) {
-    if (spilled(r)) str(g, from, C, 8 * r);
+    if (spilled(r)) {
+        unsigned old = set_tag(g, TAG_SPILL);
+        xl_prof_spill(g, r);
+        str(g, from, C, 8 * r);
+        g->tag = old;
+    }
 }
 
 static void remap(Gen *g, unsigned fields) {
@@ -94,16 +105,21 @@ static Pos target_pos(const Gen *g, const Block *b) {
 }
 void direct(Gen *g, uint64_t target) {
     XlCache *j = g->jit;
+    unsigned old = set_tag(g, TAG_STUB);
     if (g->step) { // a plain stub: nothing may ever link or patch this code
         imm(g, A, target);
         leave(g, XL_DISPATCH);
+        g->tag = old;
         return;
     }
     Block *b = block_slot(j, target);
     Pos pos = target_pos(g, b);
+    set_tag(g, TAG_BRANCH);
     Pos site = emit(g, 0x14000000);
+    set_tag(g, TAG_STUB);
     if (pos) {
         patch(j, site, pos - 1, 0, 26);
+        g->tag = old;
         return;
     }
     patch(j, site, site + 1, 0, 26);
@@ -113,14 +129,18 @@ void direct(Gen *g, uint64_t target) {
     g->block->out[g->nout++] = j->nlinks;
     imm(g, A, target);
     leave(g, XL_DISPATCH);
+    g->tag = old;
 }
 static void poll(Gen *g) {
     if (!g->jit->poll) return;
+    unsigned old = set_tag(g, TAG_POLL);
     emit(g, 0x39400000 | G_POLL << 10 | C << 5 | T); // LDRB w13, [x10, #poll]
     g->poll_site = 1 + emit(g, 0x35000000 | T);      // CBNZ w13, cold exit
+    g->tag = old;
 }
 void poll_exit(Gen *g, uint64_t pc) {
     if (!g->poll_site) return;
+    set_tag(g, TAG_STUB);
     patch(g->jit, g->poll_site - 1, g->jit->end, 5, 19);
     imm(g, A, pc);
     leave(g, XL_POLL);
@@ -128,13 +148,19 @@ void poll_exit(Gen *g, uint64_t pc) {
 
 static void indirect(Gen *g, unsigned rn, bool link) {
     poll(g);
+    set_tag(g, TAG_INDIRECT);
     addi(g, A, read_gpr(g, rn, A, false), 0);
-    if (link) imm(g, gpr_dest(g, 30, T, false), g->pc + 4);
+    if (link) {
+        set_tag(g, TAG_LINK);
+        imm(g, gpr_dest(g, 30, T, false), g->pc + 4);
+    }
     if (g->jit->counts) {
+        set_tag(g, TAG_PROFILE);
         ldr(g, T, C, G_IC_PROBES);
         addi(g, T, T, 1);
         str(g, T, C, G_IC_PROBES);
     }
+    set_tag(g, TAG_INDIRECT);
     eor_lsr(g, T, A, A, IC_BITS); // xl_ic_index
     ubfx(g, T, T, 2, IC_BITS);
     addi(g, H, C, 4096);
@@ -148,10 +174,12 @@ static void indirect(Gen *g, unsigned rn, bool link) {
     patch(g->jit, miss, g->jit->end, 5, 19);
     patch(g->jit, empty, g->jit->end, 5, 19);
     if (g->jit->counts) {
+        set_tag(g, TAG_PROFILE);
         ldr(g, T, C, G_IC_MISSES);
         addi(g, T, T, 1);
         str(g, T, C, G_IC_MISSES);
     }
+    set_tag(g, TAG_STUB);
     ldr(g, H, C, G_INDIRECT);
     br(g, H);
 }
@@ -161,6 +189,7 @@ static void branch(Gen *g) {
     if ((w & 0x7c000000) == 0x14000000) {
         int32_t delta = sext(bits(w, 0, 26), 26);
         if (delta <= 0) poll(g);
+        set_tag(g, TAG_LINK);
         if (w >> 31) imm(g, gpr_dest(g, 30, A, false), pc + 4);
         direct(g, pc + (int64_t)delta * 4);
         return;
@@ -172,6 +201,7 @@ static void branch(Gen *g) {
     unsigned width = (w & 0x7e000000) == 0x36000000 ? 14 : 19;
     int32_t delta = sext(bits(w, 5, width), width);
     if (delta <= 0) poll(g);
+    set_tag(g, TAG_BRANCH);
     uint32_t bw = w;
     if (w >> 24 != 0x54) bw = (w & ~31u) | read_gpr(g, w & 31, T, false);
     uint64_t target = pc + (int64_t)delta * 4;
@@ -195,6 +225,7 @@ static void system_reg(Gen *g) {
     uint32_t w = g->w, op = w & ~31u;
     unsigned r = w & 31;
     bool read = (w & (1u << 21)) != 0;
+    set_tag(g, TAG_CONST);
     unsigned host = read ? gpr_dest(g, r, A, false) : read_gpr(g, r, A, false);
     switch (op) {
     case 0xd53bd040: ldr(g, host, C, G_TPIDR); break;
@@ -212,16 +243,18 @@ bool instruction(Gen *g, Decode d) {
     uint32_t w = g->w;
     uint64_t pc = g->pc;
     if (d.cls >= XL_AES && !(xl_host_hwcap() & xl_class_hwcap(d.cls))) d.cls = XL_ILLEGAL;
+    g->tag = TAG_GUEST;
     switch (d.cls) {
     case XL_AES: case XL_PMULL: case XL_SHA1: case XL_SHA2: case XL_SHA512:
         emit(g, w); break;
     case XL_CRC32: case XL_INTEGER: case XL_FP: case XL_SIMD: remap(g, d.fields); break;
     case XL_MEM: case XL_VECMEM: case XL_STRUCT: memory_insn(g); break;
-    case XL_LSE: lse_insn(g); break;
-    case XL_EXCLUSIVE: case XL_ORDERED: atomic_insn(g, d.cls); break;
+    case XL_LSE: g->tag = TAG_ATOMIC; lse_insn(g); break;
+    case XL_EXCLUSIVE: case XL_ORDERED: g->tag = TAG_ATOMIC; atomic_insn(g, d.cls); break;
     case XL_BRANCH: branch(g); return true;
     case XL_PC_REL: {
         int delta = sext((bits(w, 5, 19) << 2) | bits(w, 29, 2), 21);
+        g->tag = TAG_CONST;
         unsigned r = w & 31, out = gpr_dest(g, r, A, false);
         uint64_t value = w >> 31 ? (pc & GUEST_PAGE_MASK) + (int64_t)delta * GUEST_PAGE_SIZE : pc + delta;
         imm(g, out, value);
@@ -231,9 +264,11 @@ bool instruction(Gen *g, Decode d) {
     case XL_SYSTEM: system_reg(g); break;
     case XL_BARRIER: emit(g, w); break;
     case XL_HINT:
+        g->tag = TAG_ATOMIC;
         if ((w & 0xfffff0ff) == 0xd503305f) str(g, Z, C, G_MON_SIZE); // CLREX
         break;
     case XL_SVC: case XL_BREAK: case XL_ILLEGAL: case XL_CLASS_UNKNOWN: case XL_NCLASSES:
+        g->tag = TAG_STUB;
         imm(g, T, w);
         emit(g, 0xb9000000 | ((G_FAULT + 12) / 4) << 10 | C << 5 | T);
         imm(g, A, d.cls == XL_SVC ? pc + 4 : pc);

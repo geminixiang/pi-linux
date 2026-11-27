@@ -278,7 +278,7 @@ build/decode-check: tests/decode.c xlat/decode.c xlat/decode.h xlat/fp-leaves.in
 check-local: build/probe-mac $(EDGES)
 	bash tests/check.sh ./build/probe-mac
 
-XLAT_SRC := cache table page decode emit mem mmu entry guard caps
+XLAT_SRC := cache table page decode emit mem mmu entry guard caps prof
 XLAT_DEPS := $(wildcard xlat/*.h xlat/include/*.h xlat/*.inc)
 XLAT_FLAGS := -O2 -std=c11 $(WARN) -Ixlat/include
 MAC_CC := $(CC) -arch arm64 -D_DARWIN_C_SOURCE

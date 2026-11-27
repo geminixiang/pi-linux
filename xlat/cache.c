@@ -174,6 +174,7 @@ void xl_cache_usage(const XlCache *cache) {
 }
 void xl_cache_flush(XlCache *cache) {
     collect(cache, cache->regs);
+    xl_prof_flush(cache);
     cache->generation++;
     cache->nsaved = 0;
     cache->end = 0;
@@ -184,6 +185,7 @@ void xl_cache_flush(XlCache *cache) {
 }
 void xl_cache_free(XlCache *cache) {
     if (!cache) return;
+    xl_prof_free(cache);
     munmap(cache->exec, cache->map_bytes);
     pthread_mutex_destroy(&cache->translator);
     free(cache->snapshot);
@@ -275,6 +277,7 @@ static enum XlExit translate(Cpu *cpu, Pos *pos, GuestBlock *sample) {
         addi(&g, T, T, 1);
         str(&g, T, A, 0);
     }
+    xl_prof_counter(&g);
     unsigned n = (GUEST_PAGE_SIZE - (pc & (GUEST_PAGE_SIZE - 1))) / 4;
     if (n > MAX_INSNS) n = MAX_INSNS;
     bool terminal = false;
@@ -294,6 +297,7 @@ static enum XlExit translate(Cpu *cpu, Pos *pos, GuestBlock *sample) {
     cold_paths(&g);
     poll_exit(&g, last_pc);
     block->words = cache->end - start;
+    xl_prof_block(&g, (const uint32_t *)code, (unsigned)((last_pc - pc) / 4 + 1));
     xl_test_hook(cache, XL_LAST_WORD);
     xl_sync_code(cache, start, cache->end);
     xl_test_hook(cache, XL_SYNCED);
@@ -314,6 +318,7 @@ static enum XlExit translate(Cpu *cpu, Pos *pos, GuestBlock *sample) {
     for (unsigned link = block->forward; link; link = cache->links[link - 1].next)
         xl_patch_branch(cache, cache->links[link - 1].site, start);
     xl_pages_add(cache, block);
+    xl_prof_publish(cache, block, start);
     cache->nblocks++;
     cache->nbytes += 4 * (cache->end - start);
     xl_cache_usage(cache);
@@ -442,9 +447,14 @@ void xl_cache_enable_counts(XlCache *cache) { if (!cache->end) cache->counts = t
 enum XlExit xl_run_counted(XlCpu *guest, XlCounts *counts, XlPublished published, void *ctx) {
     Cpu *cpu = (Cpu *)guest;
     cpu->ic_probes = cpu->ic_misses = 0;
+    memset(cpu->mmu_counts, 0, sizeof(cpu->mmu_counts));
+    cpu->counting = true;
     enum XlExit result = run(guest, NULL, counts, published, ctx);
+    cpu->counting = false;
     counts->indirect_probes += cpu->ic_probes;
     counts->indirect_misses += cpu->ic_misses;
+    uint64_t *mmu = &counts->mmu_refills;
+    for (unsigned i = 0; i < XL_MMU_COUNTS; i++) mmu[i] += cpu->mmu_counts[i];
     return result;
 }
 

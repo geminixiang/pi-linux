@@ -1,5 +1,6 @@
 //! Opt-in wall sampler. Each live worker publishes its innermost activity.
 mod holds;
+mod pcs;
 mod steps;
 pub(crate) use steps::{set_space, Step, StepTimer};
 pub(crate) mod lock;
@@ -9,7 +10,7 @@ mod waits;
 pub(crate) mod xlat;
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const WAIT: usize = 1;
@@ -32,7 +33,7 @@ pub(crate) const SYSCALL: usize = 16;
 const MAX: usize = SYSCALL + 513;
 
 #[derive(Default)]
-struct Slot { phase: AtomicUsize, faults: [AtomicU64; 3] }
+struct Slot { phase: AtomicUsize, faults: [AtomicU64; 3], thread: AtomicU32 }
 
 thread_local! { static SLOT: Cell<*const Slot> = const { Cell::new(std::ptr::null()) }; }
 
@@ -161,7 +162,8 @@ impl Profiler {
             let mut times = [0.0; MAX];
             let mut syscall_store = [0.0; MAX];
             let mut lock_callers = [0.0; lock::COUNT];
-            let mut phases = vec![0; registry.len()];
+            let mut phases = vec![(0, 0); registry.len()];
+            let mut pcs = pcs::Pcs::enabled().then(pcs::Pcs::default);
             let mut last = start;
             while done.load(Relaxed) == 0 {
                 std::thread::park_timeout(Duration::from_micros(997));
@@ -169,15 +171,16 @@ impl Profiler {
                 let seconds = now.duration_since(last).as_secs_f64();
                 last = now;
                 let mut active = 0;
-                for slot in registry.iter() {
+                for (i, slot) in registry.iter().enumerate() {
                     let raw = slot.phase.load(Relaxed);
-                    if raw > WAIT { phases[active] = raw; active += 1; }
+                    if raw > WAIT { phases[active] = (raw, i); active += 1; }
                 }
                 if active == 0 { times[WAIT] += seconds; }
                 else {
                     let share = seconds / active as f64;
-                    for &raw in &phases[..active] {
+                    for &(raw, i) in &phases[..active] {
                         let id = raw & PHASE_MASK;
+                        if let Some(pcs) = pcs.as_mut().filter(|_| id == CODE) { pcs.sample(&registry[i].thread, &registry[i].phase, share); }
                         let label = raw >> PHASE_BITS;
                         times[id] += share;
                         match id {
@@ -209,6 +212,7 @@ impl Profiler {
                 let _ = totals.holds.write(&mut f);
                 let _ = totals.steps.write(&mut f);
                 let _ = totals.attempts.write(&mut f);
+                if let Some(pcs) = &pcs { let _ = pcs.write(&mut f); }
                 for (i, name) in ["anon", "file", "cow"].into_iter().enumerate() {
                     let count: u64 = registry.iter().map(|slot| slot.faults[i].load(Relaxed)).sum();
                     let _ = writeln!(f, "fault_count:{name}\t{count}");
@@ -236,6 +240,7 @@ impl Profiler {
     pub(crate) fn worker(&self) -> Option<Worker<'_>> {
         let slot = self.slots.iter().find(|a| a.phase.compare_exchange(0, OTHER, Relaxed, Relaxed).is_ok())?;
         SLOT.with(|p| p.set(slot));
+        slot.thread.store(unsafe { crate::xl::xl_prof_thread_self() }, Relaxed);
         Some(Worker(slot))
     }
 }
