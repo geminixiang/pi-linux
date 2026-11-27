@@ -10,10 +10,10 @@ pub(crate) use address::Address;
 
 pub(crate) struct Socket {
     fd: OwnedFd,
-    /// Darwin's TCP_NOPUSH can hold a request back about 5 s after it is
-    /// cleared, so TCP_CORK is only remembered there, never sent to the host.
+    /// Options Darwin lacks or does differently, remembered and read back but
+    /// never sent to the host (options.rs `emulated`).
     #[cfg(target_os = "macos")]
-    cork: std::sync::atomic::AtomicBool,
+    emulated: [std::sync::atomic::AtomicI32; options::EMULATED],
 }
 
 impl AsRawFd for Socket {
@@ -29,7 +29,7 @@ impl Socket {
         let socket = Self {
             fd: unsafe { OwnedFd::from_raw_fd(fd) },
             #[cfg(target_os = "macos")]
-            cork: std::sync::atomic::AtomicBool::new(false),
+            emulated: Default::default(),
         };
         #[cfg(target_os = "macos")]
         {
