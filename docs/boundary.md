@@ -215,7 +215,7 @@ Measured (Mac, run):
 
 So on the Mac the copy costs little time; what it costs is the 128 MiB edge
 (Chromium, Electron-sized binaries, statically linked LLVM tools: Alpine's
-`libLLVM.so` is 168 MiB but a shared library, which `mmap` maps without the
+`libLLVM.so` is 168 MiB but a shared library, which ld-musl maps with `mmap`, assumed not to meet the
 cap) and a transient host allocation the size of the program per concurrent
 `execve` (four parallel `cc1` starts: about 150 MB outside the guest pool,
 which on the phone counts against the LMK, not against the pool).
