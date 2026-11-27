@@ -155,6 +155,10 @@ pub(super) fn call(s: &Local, mm: &mut Mm, nr: u64, [_, a, b, c, d, e]: [u64; 6]
         RECVMSG => message::recvmsg(message::Receiver::Local(s), mm, a, b as u32),
         RECVFROM => message::recvfrom(message::Receiver::Local(s), mm, [a, b, c, d, e]),
         SENDTO => s.send(mm, &[(a, b)], c as u32, d != 0),
+        SENDMSG => {
+            let (name, _, iov) = message::send_parts(mm, a)?;
+            s.send(mm, &iov, b as u32, name != 0)
+        }
         SHUTDOWN => Ok((0, { s.shutdown(a as i32)?; Change::default() })),
         GETSOCKNAME | GETPEERNAME => Ok((0, AddressOut::new(mm, a, b)?.write(mm, &[1, 0])?)),
         GETSOCKOPT => {

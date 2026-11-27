@@ -83,7 +83,7 @@ impl Syscalls {
         let desc = self.fd(a)?;
         if let Fd::Local(s) = files.kind(desc) {
             let r = local::call(s, mm, nr, args);
-            files.wake_pipe_peer |= r.is_ok() && matches!(nr, SENDTO | RECVFROM | RECVMSG | SHUTDOWN);
+            files.wake_pipe_peer |= r.is_ok() && matches!(nr, SENDTO | SENDMSG | RECVFROM | RECVMSG | SHUTDOWN);
             return r;
         }
         let Fd::Inet(s) = files.kind_mut(desc) else { return Err(ENOTSOCK.into()); };
@@ -137,6 +137,10 @@ impl Syscalls {
                 return Ok((0, out.write(mm, &v.to_le_bytes())?));
             }
             SENDTO => return send_inet(s, mm, &[(b, c)], d as u32, e, f),
+            SENDMSG => {
+                let (name, namelen, iov) = message::send_parts(mm, b)?;
+                return send_inet(s, mm, &iov, c as u32, name, namelen);
+            }
             RECVFROM => return message::recvfrom(Receiver::Inet(s), mm, [b, c, d, e, f]),
             RECVMSG => return message::recvmsg(Receiver::Inet(s), mm, b, c as u32),
             _ => unreachable!(),

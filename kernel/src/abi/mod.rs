@@ -179,6 +179,7 @@ pub(crate) const CONNECT: u64 = 203;
 pub(crate) const GETSOCKNAME: u64 = 204;
 pub(crate) const GETPEERNAME: u64 = 205;
 pub(crate) const SENDTO: u64 = 206;
+pub(crate) const SENDMSG: u64 = 211;
 pub(crate) const RECVFROM: u64 = 207;
 pub(crate) const SETSOCKOPT: u64 = 208;
 pub(crate) const GETSOCKOPT: u64 = 209;

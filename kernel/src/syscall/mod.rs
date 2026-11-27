@@ -107,7 +107,7 @@ impl Syscalls {
     }
 
     pub(crate) fn call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, args: [u64; 6]) -> Outcome {
-        if matches!(nr, SYS_READ | READV | PREAD64 | SYS_WRITE | WRITEV | PWRITE64 | RECVFROM | RECVMSG | SENDTO) && files.epoll_count != 0 {
+        if matches!(nr, SYS_READ | READV | PREAD64 | SYS_WRITE | WRITEV | PWRITE64 | RECVFROM | RECVMSG | SENDTO | SENDMSG) && files.epoll_count != 0 {
             if let Ok(d) = self.fd(args[0]) { files.touch(d.open); }
         }
         let r = match nr {
@@ -132,7 +132,7 @@ impl Syscalls {
             GETRANDOM => io::getrandom(mm, args),
             SOCKETPAIR => return self.socketpair(files, mm, args).into(),
             SOCKET | BIND | LISTEN | ACCEPT | ACCEPT4 | CONNECT | GETSOCKNAME | GETPEERNAME | SENDTO
-            | RECVFROM | SETSOCKOPT | GETSOCKOPT | SHUTDOWN | RECVMSG => return self.socket_call(files, mm, nr, args).into(),
+            | RECVFROM | SETSOCKOPT | GETSOCKOPT | SHUTDOWN | RECVMSG | SENDMSG => return self.socket_call(files, mm, nr, args).into(),
             PSELECT6 => return self.pselect(files, mm, args).into(),
             PPOLL => return self.ppoll(files, mm, args).into(),
             // The wait mask is in place (task loop); only a signal ends it, with EINTR.
@@ -288,7 +288,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         GETTIMEOFDAY => "gettimeofday", GETRANDOM => "getrandom",
         SOCKET => "socket", SOCKETPAIR => "socketpair", BIND => "bind", LISTEN => "listen", ACCEPT => "accept", ACCEPT4 => "accept4",
         CONNECT => "connect", GETSOCKNAME => "getsockname", GETPEERNAME => "getpeername",
-        SENDTO => "sendto", RECVFROM => "recvfrom", RECVMSG => "recvmsg", SETSOCKOPT => "setsockopt",
+        SENDTO => "sendto", RECVFROM => "recvfrom", RECVMSG => "recvmsg", SENDMSG => "sendmsg", SETSOCKOPT => "setsockopt",
         GETSOCKOPT => "getsockopt", SHUTDOWN => "shutdown",
         GETITIMER => "getitimer", SETITIMER => "setitimer",
         PRLIMIT64 => "prlimit64", GETRLIMIT => "getrlimit", SETRLIMIT => "setrlimit",

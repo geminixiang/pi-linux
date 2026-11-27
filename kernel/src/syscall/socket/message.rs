@@ -9,6 +9,18 @@ pub(super) struct Received {
     pub flags: u32,
 }
 
+/// The destination and data of a guest msghdr for sendmsg. Control data
+/// (SCM_RIGHTS, IP_PKTINFO, ...) is not supported, as recvmsg returns none.
+pub(super) fn send_parts(mm: &mut Mm, ptr: u64) -> Result<(u64, u64, Vec<(u64, u64)>), IoError> {
+    let mut header = [0; 56];
+    mm.copy_in(ptr, &mut header)?;
+    let word = |i| u64::from_le_bytes(header[i..i + 8].try_into().unwrap());
+    let (name, namelen, count, controllen) = (word(0), u64::from(word(8) as u32), word(24), word(40));
+    if count > 1024 { return Err(EMSGSIZE.into()); }
+    if controllen != 0 { return Err(ENOTSUP.into()); }
+    Ok((name, namelen, io::iovecs(mm, word(16), count as i32)?))
+}
+
 pub(super) fn recvfrom(s: Receiver<'_>, mm: &mut Mm, [addr, len, flags, name, namelen]: [u64; 5]) -> IoResult {
     let out = AddressOut::optional(mm, name, namelen)?;
     let name_cap = if matches!(s, Receiver::Inet(_)) { MAX_INET_ADDRESS } else { 0 };
