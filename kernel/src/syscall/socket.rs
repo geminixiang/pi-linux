@@ -5,6 +5,7 @@ use std::time::Duration;
 mod message;
 mod local;
 pub(super) use local::Local;
+use super::files::InFlight;
 pub(crate) use local::Names;
 pub(super) use message::{read_socket, Receiver};
 
@@ -88,6 +89,7 @@ impl Syscalls {
         if let Fd::Local(_) = files.kind(desc) {
             let r = self.unix_call(files, mm, fs, desc, nr, args);
             files.wake_pipe_peer |= r.is_ok() && matches!(nr, SENDTO | SENDMSG | RECVFROM | RECVMSG | SHUTDOWN);
+            files.reap_orphans(); // descriptors that a read or a failed send dropped
             return r;
         }
         let Fd::Inet(s) = files.kind_mut(desc) else { return Err(ENOTSOCK.into()); };

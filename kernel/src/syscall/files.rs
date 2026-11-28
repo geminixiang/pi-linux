@@ -1,5 +1,6 @@
 use super::*;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy)]
 pub(super) struct Descriptor {
@@ -45,6 +46,9 @@ pub(crate) struct Files {
     pub(super) timerfd_count: usize,
     /// AF_UNIX names in use (path sockets by inode, abstract names).
     pub(super) unix: socket::Names,
+    /// Descriptors that were in flight (SCM_RIGHTS) when their message was
+    /// dropped; their references are released by `reap_orphans`.
+    pub(super) orphans: Arc<Orphans>,
     eventfd_count: usize,
 }
 
@@ -123,6 +127,50 @@ impl Files {
             let p = self.pipes[id].as_mut().unwrap();
             if write { p.writer = false; } else { p.reader = false; }
             if !p.reader && !p.writer { self.pipes[id] = None; }
+        } else if let Fd::Local(_) = kind {
+            // A socket's queues may hold in-flight descriptors.
+            drop(kind);
+            self.reap_orphans();
+        }
+    }
+}
+
+/// Open descriptions whose in-flight reference was dropped undelivered. A
+/// socket's queue cannot reach `Files` when it is dropped, so it leaves them here.
+#[derive(Default)]
+pub(super) struct Orphans { list: Mutex<Vec<usize>>, any: AtomicBool }
+
+/// A reference to an open description inside an AF_UNIX message.
+pub(super) struct InFlight { open: Option<usize>, orphans: Arc<Orphans> }
+
+impl InFlight {
+    pub(super) fn open(&self) -> usize { self.open.unwrap() }
+    /// The reference becomes a descriptor of the receiver.
+    pub(super) fn deliver(mut self) -> usize { self.open.take().unwrap() }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Some(open) = self.open.take() {
+            self.orphans.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(open);
+            self.orphans.any.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl Files {
+    /// Takes a reference for a message: the description stays open until delivered or dropped.
+    pub(super) fn in_flight(&mut self, d: Descriptor) -> InFlight {
+        self.retain(d);
+        InFlight { open: Some(d.open), orphans: self.orphans.clone() }
+    }
+
+    /// Releases the references of dropped in-flight descriptors (which may drop more).
+    pub(super) fn reap_orphans(&mut self) {
+        // A plain load first: this runs after every AF_UNIX call and read.
+        while self.orphans.any.load(Ordering::Relaxed) && self.orphans.any.swap(false, Ordering::Acquire) {
+            let list = std::mem::take(&mut *self.orphans.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            for open in list { self.release(Descriptor { open, cloexec: false }, 0); }
         }
     }
 }

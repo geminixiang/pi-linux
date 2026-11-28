@@ -52,6 +52,7 @@ impl Syscalls {
                 let iov = iovecs(mm, addr, count as i32)?;
                 let r = socket::read_socket(s, mm, &iov);
                 files.wake_pipe_peer |= local && r.is_ok();
+                if local { files.reap_orphans(); }
                 return r;
             }
             // Give a short read at the first non-empty segment. This avoids
@@ -120,6 +121,7 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
         let local = matches!(s, socket::Receiver::Local(_));
         let r = socket::read_socket(s, mm, &[(addr, count)]);
         files.wake_pipe_peer |= local && r.is_ok();
+        if local { files.reap_orphans(); }
         return r;
     }
     match files.kind_mut(d) {

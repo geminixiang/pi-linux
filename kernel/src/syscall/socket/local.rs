@@ -11,6 +11,26 @@ pub(super) const MAX_ADDRESS: usize = 110;
 const MAX_BACKLOG: usize = 4096;
 const MAX_DATAGRAMS: usize = 512;
 const S_IFSOCK: u32 = 0o140000;
+/// SCM_MAX_FD: the most descriptors one message carries.
+pub(super) const MAX_RIGHTS: usize = 253;
+
+/// Descriptors that a read took from a message (or saw with MSG_PEEK).
+#[derive(Default)]
+pub(in crate::syscall) enum Rights {
+    #[default]
+    None,
+    Taken(Vec<InFlight>),
+    Peeked(Vec<usize>),
+    /// Some did not fit the control buffer and were closed (MSG_CTRUNC).
+    Truncated,
+}
+
+impl Rights {
+    pub(super) fn dropped(&self) -> bool { matches!(self, Rights::Truncated) }
+}
+
+/// Descriptors sent with the bytes [start, end) of a stream, in absolute offsets.
+struct Message { start: u64, end: u64, fds: Vec<InFlight> }
 
 struct Inbox {
     readable: bool,
@@ -18,11 +38,14 @@ struct Inbox {
     open: bool,
     bytes: VecDeque<u8>,
     packets: VecDeque<usize>,
+    /// Bytes consumed so far: the absolute offset of `bytes[0]`.
+    read: u64,
+    messages: VecDeque<Message>,
 }
 
 impl Default for Inbox {
     fn default() -> Self {
-        Self { readable: true, writable: true, open: true, bytes: VecDeque::new(), packets: VecDeque::new() }
+        Self { readable: true, writable: true, open: true, bytes: VecDeque::new(), packets: VecDeque::new(), read: 0, messages: VecDeque::new() }
     }
 }
 
@@ -72,7 +95,7 @@ struct Port {
 #[derive(Default)]
 struct PortState {
     listener: Option<Listener>,
-    datagrams: VecDeque<(Vec<u8>, Option<Name>)>,
+    datagrams: VecDeque<(Vec<u8>, Option<Name>, Vec<InFlight>)>,
     queued: usize,
 }
 
@@ -224,7 +247,18 @@ impl Local {
         if !this.ready() && !eof && (cap != 0 || self.packet()) {
             return Err(IoError::would_block(self.nonblock || flags & NONBLOCK != 0));
         }
-        let available = this.packets.front().copied().unwrap_or(this.bytes.len());
+        let mut available = this.packets.front().copied().unwrap_or(this.bytes.len());
+        // A read may run into a message that carries descriptors, takes them,
+        // and stops at that message's end (Linux, black-box).
+        let pos = this.read;
+        let mut rights = Rights::None;
+        if let Some(m) = this.messages.front_mut().filter(|m| m.start < pos + available.min(cap) as u64) {
+            available = available.min((m.end - pos) as usize);
+            if !m.fds.is_empty() {
+                rights = if flags & PEEK != 0 { Rights::Peeked(m.fds.iter().map(InFlight::open).collect()) }
+                         else { Rights::Taken(std::mem::take(&mut m.fds)) };
+            }
+        }
         let n = available.min(cap);
         let mut data = io::buffer(n)?;
         // Copy by slices: a byte at a time this was a twentieth of native throughput.
@@ -236,10 +270,13 @@ impl Local {
         if flags & PEEK == 0 {
             let consume = this.packets.pop_front().unwrap_or(n);
             this.bytes.drain(..consume);
+            this.read += consume as u64;
+            let read = this.read;
+            while this.messages.front().is_some_and(|m| m.end <= read) { this.messages.pop_front(); }
         }
         Ok(message::Received {
             reported: (if truncated && flags & TRUNC != 0 { available } else { n }) as u64,
-            data, name: Vec::new(), flags: if truncated { TRUNC } else { 0 },
+            data, name: Vec::new(), flags: if truncated { TRUNC } else { 0 }, rights,
         })
     }
 
@@ -247,7 +284,7 @@ impl Local {
         let block = || IoError::would_block(self.nonblock || flags & NONBLOCK != 0);
         let Some(port) = &self.port else { return Err(block()); };
         let mut state = port.state.lock().unwrap();
-        let Some((packet, from)) = state.datagrams.front() else { return Err(block()); };
+        let Some((packet, from, fds)) = state.datagrams.front() else { return Err(block()); };
         let n = packet.len().min(cap);
         let truncated = packet.len() > n;
         let reported = if truncated && flags & TRUNC != 0 { packet.len() } else { n };
@@ -255,34 +292,40 @@ impl Local {
         data.copy_from_slice(&packet[..n]);
         // An unnamed sender gives no address at all (msg_namelen 0).
         let name = from.as_ref().map(Name::address).unwrap_or_default();
+        let mut rights = if fds.is_empty() { Rights::None } else { Rights::Peeked(fds.iter().map(InFlight::open).collect()) };
         if flags & PEEK == 0 {
-            let (packet, _) = state.datagrams.pop_front().unwrap();
+            let (packet, _, fds) = state.datagrams.pop_front().unwrap();
             state.queued -= packet.len();
+            if !fds.is_empty() { rights = Rights::Taken(fds); }
         }
-        Ok(message::Received { reported: reported as u64, data, name, flags: if truncated { TRUNC } else { 0 } })
+        Ok(message::Received { reported: reported as u64, data, name, flags: if truncated { TRUNC } else { 0 }, rights })
     }
 
     pub(crate) fn send(&self, mm: &mut Mm, iov: &[(u64, u64)], flags: u32, has_address: bool) -> IoResult {
+        self.send_with(mm, iov, flags, has_address, Vec::new())
+    }
+
+    fn send_with(&self, mm: &mut Mm, iov: &[(u64, u64)], flags: u32, has_address: bool, fds: Vec<InFlight>) -> IoResult {
         if has_address && !self.by_name() { return Err(EISCONN.into()); }
         if flags & !(NONBLOCK | NOSIGNAL | 4) != 0 { return Err(ENOTSUP.into()); }
-        self.send_data(iov_len(iov), flags, |n| io::write_buffers(mm, iov, n))
+        self.send_data(iov_len(iov), flags, fds, |n| io::write_buffers(mm, iov, n))
     }
 
     pub(in crate::syscall) fn send_bytes(&self, bytes: Vec<u8>, flags: u32) -> IoResult {
-        self.send_data(bytes.len() as u64, flags, |n| {
+        self.send_data(bytes.len() as u64, flags, Vec::new(), |n| {
             let mut bytes = bytes;
             bytes.truncate(n);
             Ok(vec![bytes])
         })
     }
 
-    fn send_data(&self, total: u64, flags: u32, read: impl FnOnce(usize) -> Result<Vec<Vec<u8>>, i32>) -> IoResult {
+    fn send_data(&self, total: u64, flags: u32, fds: Vec<InFlight>, read: impl FnOnce(usize) -> Result<Vec<Vec<u8>>, i32>) -> IoResult {
         if self.by_name() {
             let port = match self.peer.as_ref().and_then(|p| p.port.as_ref()) {
                 Some(weak) => weak.upgrade().ok_or(ECONNREFUSED)?,
                 None => return Err(ENOTCONN.into()),
             };
-            return self.send_datagram(&port, total, flags, read);
+            return self.send_datagram(&port, total, flags, fds, read);
         }
         let Conn::Pair { pair, side } = &self.conn else {
             return Err(ENOTCONN.into());
@@ -308,17 +351,22 @@ impl Local {
             peer.packets.push_back(n);
         }
         for chunk in &data { peer.bytes.extend(chunk.iter()); }
+        // Descriptors go with the first part a stream accepts (or the packet).
+        if !fds.is_empty() && n != 0 {
+            let start = peer.read + (peer.bytes.len() - n) as u64;
+            peer.messages.push_back(Message { start, end: start + n as u64, fds });
+        }
         Ok((n as u64, Change::default()))
     }
 
-    fn send_datagram(&self, port: &Port, total: u64, flags: u32, read: impl FnOnce(usize) -> Result<Vec<Vec<u8>>, i32>) -> IoResult {
+    fn send_datagram(&self, port: &Port, total: u64, flags: u32, fds: Vec<InFlight>, read: impl FnOnce(usize) -> Result<Vec<Vec<u8>>, i32>) -> IoResult {
         if port.kind != Kind::Datagram { return Err(EPROTOTYPE.into()); }
         if total as usize > CAP { return Err(EMSGSIZE.into()); }
         let mut state = port.state.lock().unwrap();
         if !state.room(total as usize) { return Err(IoError::would_block(self.nonblock || flags & NONBLOCK != 0)); }
         let packet = read(total as usize)?.concat();
         state.queued += packet.len();
-        state.datagrams.push_back((packet, self.name.clone()));
+        state.datagrams.push_back((packet, self.name.clone(), fds));
         Ok((total, Change::default()))
     }
 }
@@ -440,17 +488,25 @@ impl Syscalls {
                 Ok((slot as u64, change))
             }
             SENDTO | SENDMSG => {
-                let (name, namelen, iov) = if nr == SENDTO { (d, e, vec![(a, b)]) } else { message::send_parts(mm, a)? };
+                let (name, namelen, iov, control) = if nr == SENDTO { (d, e, vec![(a, b)], Vec::new()) } else { message::send_control(mm, a)? };
                 let flags = if nr == SENDTO { c as u32 } else { b as u32 };
+                let fds = self.rights_to_send(files, &control)?;
                 let s = local(files, desc);
-                if name == 0 || !s.by_name() { return s.send(mm, &iov, flags, name != 0); }
+                if name == 0 || !s.by_name() { return s.send_with(mm, &iov, flags, name != 0, fds); }
                 if flags & !(NONBLOCK | NOSIGNAL | 4) != 0 { return Err(ENOTSUP.into()); }
                 let address = read_address(mm, name, namelen)?;
                 if matches!(address, Address::Unnamed) { return Err(EINVAL.into()); }
                 let target = self.find(files, fs, &address)?;
-                local(files, desc).send_datagram(&target, iov_len(&iov), flags, |n| io::write_buffers(mm, &iov, n))
+                local(files, desc).send_datagram(&target, iov_len(&iov), flags, fds, |n| io::write_buffers(mm, &iov, n))
             }
-            RECVMSG => message::recvmsg(message::Receiver::Local(local(files, desc)), mm, a, b as u32),
+            RECVMSG => {
+                let flags = b as u32;
+                let receiver = message::Receiver::Local(local(files, desc));
+                let h = message::recv_header(mm, a, &receiver)?;
+                let mut r = message::recv_data(receiver, &h, flags)?;
+                let (control, used) = self.install_rights(files, &mut r, h.controllen, flags & message::MSG_CMSG_CLOEXEC != 0);
+                message::recv_write(mm, &h, r, &control, used, flags)
+            }
             RECVFROM => message::recvfrom(message::Receiver::Local(local(files, desc)), mm, [a, b, c, d, e]),
             SHUTDOWN => Ok((0, { local(files, desc).shutdown(a as i32)?; Change::default() })),
             GETSOCKNAME | GETPEERNAME => {
@@ -492,6 +548,59 @@ impl Syscalls {
             }
             _ => Err(EINVAL.into()),
         }
+    }
+
+    /// The descriptors of SCM_RIGHTS control messages, as references for a message.
+    fn rights_to_send(&self, files: &mut Files, control: &[u8]) -> Result<Vec<InFlight>, IoError> {
+        let mut wanted = Vec::new();
+        let mut rest = control;
+        // cmsghdr on arm64: u64 cmsg_len (header included), i32 level, i32 type, data; 8-byte aligned.
+        while rest.len() >= 16 {
+            let len = u64::from_le_bytes(rest[..8].try_into().unwrap()) as usize;
+            if len < 16 || len > rest.len() { return Err(EINVAL.into()); }
+            let level = i32::from_le_bytes(rest[8..12].try_into().unwrap());
+            let kind = i32::from_le_bytes(rest[12..16].try_into().unwrap());
+            if (level, kind) != (1, 1) { return Err(EINVAL.into()); } // only SOL_SOCKET SCM_RIGHTS
+            wanted.extend(rest[16..len].chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())));
+            if wanted.len() > MAX_RIGHTS { return Err(EINVAL.into()); }
+            rest = &rest[((len + 7) & !7).min(rest.len())..];
+        }
+        let descriptors = wanted.into_iter().map(|fd| self.fd(fd as u32 as u64)).collect::<Result<Vec<_>, i32>>()?;
+        Ok(descriptors.into_iter().map(|d| files.in_flight(d)).collect())
+    }
+
+    /// Installs received descriptors as far as the control buffer (and the
+    /// descriptor limit) allows; the rest are closed and MSG_CTRUNC is set.
+    /// Returns the control bytes and the msg_controllen to report.
+    fn install_rights(&mut self, files: &mut Files, r: &mut message::Received, space: u64, cloexec: bool) -> (Vec<u8>, u64) {
+        let opens: Vec<(usize, Option<InFlight>)> = match std::mem::take(&mut r.rights) {
+            Rights::Taken(fds) => fds.into_iter().map(|f| (f.open(), Some(f))).collect(),
+            Rights::Peeked(opens) => opens.into_iter().map(|o| (o, None)).collect(),
+            Rights::None | Rights::Truncated => return (Vec::new(), 0),
+        };
+        let room = if space >= 16 { ((space - 16) / 4) as usize } else { 0 };
+        let mut installed = Vec::new();
+        let mut dropped = false;
+        for (open, flight) in opens {
+            let slot = if installed.len() < room { self.slots::<1>().ok() } else { None };
+            let Some([slot]) = slot else { dropped = true; continue; }; // `flight` drops: closed
+            let d = Descriptor { open, cloexec };
+            match flight {
+                Some(f) => { f.deliver(); }
+                None => files.retain(d), // MSG_PEEK: a new descriptor for the same description
+            }
+            self.set(slot, d);
+            installed.push(slot as i32);
+        }
+        if dropped { r.rights = Rights::Truncated; }
+        if installed.is_empty() { return (Vec::new(), 0); }
+        let len = 16 + 4 * installed.len();
+        let mut bytes = Vec::with_capacity(len);
+        bytes.extend((len as u64).to_le_bytes());
+        bytes.extend(1i32.to_le_bytes());
+        bytes.extend(1i32.to_le_bytes());
+        for fd in installed { bytes.extend(fd.to_le_bytes()); }
+        (bytes, (((len + 7) & !7) as u64).min(space))
     }
 
     /// Reserves a name for bind: creates a path's socket file or takes an

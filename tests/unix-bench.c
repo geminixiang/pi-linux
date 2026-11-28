@@ -1,6 +1,6 @@
 /* Freestanding Linux arm64 microbenchmark, the same ELF natively and under
  * pi-linux: AF_UNIX stream round trip and throughput, datagram rate,
- * connect+accept rate, and the socketpair and pipe round trips that the
+ * connect+accept rate, SCM_RIGHTS pass rate, and the socketpair and pipe round trips that the
  * existing paths give. Prints "name value unit" lines; times are in-guest
  * CLOCK_MONOTONIC. Arguments: a scale (default 1), and "pairs" to run only
  * the socketpair and pipe round trips (for builds without named sockets). */
@@ -188,6 +188,36 @@ int guest_main(int argc, char **argv) {
     reap(pid);
     print("unix_accept_per_s", (u64)conns * 1000000000ul / ns * 1000, "conn/s");
     SYS(57,l,0,0,0);
+
+    // SCM_RIGHTS: one byte and one descriptor per message; the child receives and closes it.
+    int rp[2];
+    CHECK(SYS(199,AF_UNIX,1,0,sv) == 0 && SYS(59,rp,0,0,0) == 0);
+    long passes = 20000 * scale;
+    pid = fork_();
+    if (!pid) {
+        struct { u64 len; int level, type; int fd; int pad; } c;
+        char byte;
+        struct { void *base; u64 len; } iov = {&byte, 1};
+        struct { void *name; unsigned namelen; void *iov; u64 iovlen; void *control; u64 controllen; int flags; } m;
+        for (long i = 0; i < passes; i++) {
+            m.name = 0; m.namelen = 0; m.iov = &iov; m.iovlen = 1; m.control = &c; m.controllen = sizeof c; m.flags = 0;
+            CHECK(SYS(212,sv[1],&m,0,0) == 1 && c.type == 1);
+            SYS(57,c.fd,0,0,0);
+        }
+        CHECK(SYS(64,sv[1],"d",1,0) == 1);
+        finish(0);
+    }
+    struct { u64 len; int level, type; int fd; int pad; } c = {20, 1, 1, rp[0], 0};
+    char byte = 'r';
+    struct { void *base; u64 len; } iov = {&byte, 1};
+    struct { void *name; unsigned namelen; void *iov; u64 iovlen; void *control; u64 controllen; int flags; } m = {0, 0, &iov, 1, &c, 24, 0};
+    start = now();
+    for (long i = 0; i < passes; i++) CHECK(SYS(211,sv[0],&m,0,0) == 1);
+    full_read(sv[0], &byte, 1); // the child took them all
+    ns = now() - start;
+    reap(pid);
+    print("scm_rights_per_s", (u64)passes * 1000000000ul / ns * 1000, "fd/s");
+    SYS(57,sv[0],0,0,0); SYS(57,sv[1],0,0,0); SYS(57,rp[0],0,0,0); SYS(57,rp[1],0,0,0);
     return 0;
 }
 __asm__(".text\n.global _start\n_start:\n ldr x0,[sp]\n add x1,sp,#8\n bl guest_main\n mov x8,#94\n svc #0\n");
