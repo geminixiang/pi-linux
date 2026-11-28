@@ -43,6 +43,8 @@ pub(crate) struct Files {
     blocked_pipe: Option<usize>,
     pub(super) epoll_count: usize,
     pub(super) timerfd_count: usize,
+    /// AF_UNIX names in use (path sockets by inode, abstract names).
+    pub(super) unix: socket::Names,
     eventfd_count: usize,
 }
 

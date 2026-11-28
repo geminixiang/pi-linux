@@ -23,7 +23,7 @@ pub(super) fn send_parts(mm: &mut Mm, ptr: u64) -> Result<(u64, u64, Vec<(u64, u
 
 pub(super) fn recvfrom(s: Receiver<'_>, mm: &mut Mm, [addr, len, flags, name, namelen]: [u64; 5]) -> IoResult {
     let out = AddressOut::optional(mm, name, namelen)?;
-    let name_cap = if matches!(s, Receiver::Inet(_)) { MAX_INET_ADDRESS } else { 0 };
+    let name_cap = if matches!(s, Receiver::Inet(_)) { MAX_INET_ADDRESS } else { local::MAX_ADDRESS };
     out.check_copy_out(mm, name_cap)?;
     check_receive_data(mm, &[(addr, len)])?;
     let r = receive(s, &[(addr, len)], flags as u32, out.len != 0)?;
@@ -43,8 +43,9 @@ pub(super) fn recvmsg(s: Receiver<'_>, mm: &mut Mm, ptr: u64, flags: u32) -> IoR
     if count > 1024 || name != 0 && cap > i32::MAX as u32 { return Err(EINVAL.into()); }
     let iov = io::iovecs(mm, word(16), count as i32)?;
     check_receive_data(mm, &iov)?;
-    if name != 0 && matches!(s, Receiver::Inet(_)) {
-        mm.check_copy_out(name, (cap as usize).min(MAX_INET_ADDRESS))?;
+    if name != 0 {
+        let most = if matches!(s, Receiver::Inet(_)) { MAX_INET_ADDRESS } else { local::MAX_ADDRESS };
+        mm.check_copy_out(name, (cap as usize).min(most))?;
     }
     for (offset, bytes) in [(8, 4), (40, 8), (48, 4)] { mm.check_copy_out(ptr + offset, bytes)?; }
     let r = receive(s, &iov, flags, name != 0)?;

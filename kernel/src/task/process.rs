@@ -162,7 +162,7 @@ impl Instance {
                 if matches!(r, Outcome::Return(v, _) if v >= 0) {
                     if nr == TIMERFD_SETTIME { self.timer_wake.notify_one(); }
                     if matches!(nr, SETUID | SETGID | SETREUID | SETREGID | SETRESUID | SETRESGID | SETGROUPS) { k.update_proc(tgid); }
-                    if matches!(nr, SYS_READ | SYS_WRITE | READV | WRITEV | SENDFILE | SPLICE | COPY_FILE_RANGE | SENDTO | SENDMSG | RECVFROM | RECVMSG | SHUTDOWN | CLOSE | DUP3 | EPOLL_CTL | TIMERFD_SETTIME | FCNTL) && k.files.has_pollers() {
+                    if matches!(nr, SYS_READ | SYS_WRITE | READV | WRITEV | SENDFILE | SPLICE | COPY_FILE_RANGE | SENDTO | SENDMSG | RECVFROM | RECVMSG | SHUTDOWN | CONNECT | ACCEPT | ACCEPT4 | CLOSE | DUP3 | EPOLL_CTL | TIMERFD_SETTIME | FCNTL) && k.files.has_pollers() {
                         let _ = k.files.refresh_epoll();
                         self.wake.notify_shared(); // epoll waiters park on the shared condition variable
                     }

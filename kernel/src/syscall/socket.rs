@@ -5,6 +5,7 @@ use std::time::Duration;
 mod message;
 mod local;
 pub(super) use local::Local;
+pub(crate) use local::Names;
 pub(super) use message::{read_socket, Receiver};
 
 pub(super) fn receiver(fd: &Fd) -> Option<Receiver<'_>> {
@@ -72,8 +73,9 @@ impl Inet {
 }
 
 impl Syscalls {
-    pub(super) fn socket_call(&mut self, files: &mut Files, mm: &mut Mm, nr: u64, args: [u64; 6]) -> IoResult {
+    pub(super) fn socket_call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, args: [u64; 6]) -> IoResult {
         let [a, b, c, d, e, f] = args;
+        if nr == SOCKET && a == 1 { return self.unix_socket(files, b, c); }
         if nr == SOCKET {
             let [slot] = self.slots()?;
             let flags = b as u32 & FLAGS;
@@ -83,8 +85,8 @@ impl Syscalls {
             return Ok((slot as u64, Change::default()));
         }
         let desc = self.fd(a)?;
-        if let Fd::Local(s) = files.kind(desc) {
-            let r = local::call(s, mm, nr, args);
+        if let Fd::Local(_) = files.kind(desc) {
+            let r = self.unix_call(files, mm, fs, desc, nr, args);
             files.wake_pipe_peer |= r.is_ok() && matches!(nr, SENDTO | SENDMSG | RECVFROM | RECVMSG | SHUTDOWN);
             return r;
         }

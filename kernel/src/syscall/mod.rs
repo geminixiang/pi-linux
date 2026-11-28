@@ -107,7 +107,7 @@ impl Syscalls {
     }
 
     pub(crate) fn call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, args: [u64; 6]) -> Outcome {
-        if matches!(nr, SYS_READ | READV | PREAD64 | SYS_WRITE | WRITEV | PWRITE64 | RECVFROM | RECVMSG | SENDTO | SENDMSG) && files.epoll_count != 0 {
+        if matches!(nr, SYS_READ | READV | PREAD64 | SYS_WRITE | WRITEV | PWRITE64 | RECVFROM | RECVMSG | SENDTO | SENDMSG | ACCEPT | ACCEPT4) && files.epoll_count != 0 {
             if let Ok(d) = self.fd(args[0]) { files.touch(d.open); }
         }
         let r = match nr {
@@ -135,7 +135,7 @@ impl Syscalls {
             SCHED_YIELD => Ok((0, Change::default())),
             SOCKETPAIR => return self.socketpair(files, mm, args).into(),
             SOCKET | BIND | LISTEN | ACCEPT | ACCEPT4 | CONNECT | GETSOCKNAME | GETPEERNAME | SENDTO
-            | RECVFROM | SETSOCKOPT | GETSOCKOPT | SHUTDOWN | RECVMSG | SENDMSG => return self.socket_call(files, mm, nr, args).into(),
+            | RECVFROM | SETSOCKOPT | GETSOCKOPT | SHUTDOWN | RECVMSG | SENDMSG => return self.socket_call(files, mm, fs, nr, args).into(),
             PSELECT6 => return self.pselect(files, mm, args).into(),
             PPOLL => return self.ppoll(files, mm, args).into(),
             // The wait mask is in place (task loop); only a signal ends it, with EINTR.
