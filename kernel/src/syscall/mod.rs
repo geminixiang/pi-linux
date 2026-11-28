@@ -131,6 +131,8 @@ impl Syscalls {
             FLOCK => return self.flock(files, args[0], args[1] as u32).into(),
             MEMFD_CREATE => self.memfd(files, mm, fs, args[0], args[1]),
             GETRANDOM => io::getrandom(mm, args),
+            // A hint: the host scheduler already runs every guest task on its own thread.
+            SCHED_YIELD => Ok((0, Change::default())),
             SOCKETPAIR => return self.socketpair(files, mm, args).into(),
             SOCKET | BIND | LISTEN | ACCEPT | ACCEPT4 | CONNECT | GETSOCKNAME | GETPEERNAME | SENDTO
             | RECVFROM | SETSOCKOPT | GETSOCKOPT | SHUTDOWN | RECVMSG | SENDMSG => return self.socket_call(files, mm, nr, args).into(),
@@ -289,7 +291,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         FALLOCATE => "fallocate", MREMAP => "mremap", MADVISE => "madvise", MSYNC => "msync", PPOLL => "ppoll", PSELECT6 => "pselect6", UNAME => "uname",
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
         CLOCK_GETRES => "clock_getres",
-        GETTIMEOFDAY => "gettimeofday", GETRANDOM => "getrandom",
+        GETTIMEOFDAY => "gettimeofday", GETRANDOM => "getrandom", SCHED_YIELD => "sched_yield",
         SOCKET => "socket", SOCKETPAIR => "socketpair", BIND => "bind", LISTEN => "listen", ACCEPT => "accept", ACCEPT4 => "accept4",
         CONNECT => "connect", GETSOCKNAME => "getsockname", GETPEERNAME => "getpeername",
         SENDTO => "sendto", RECVFROM => "recvfrom", RECVMSG => "recvmsg", SENDMSG => "sendmsg", SETSOCKOPT => "setsockopt",

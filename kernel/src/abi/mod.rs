@@ -200,6 +200,7 @@ pub(crate) const WAIT4: u64 = 260;
 pub(crate) const WAITID: u64 = 95;
 pub(crate) const RENAMEAT2: u64 = 276;
 pub(crate) const GETRANDOM: u64 = 278;
+pub(crate) const SCHED_YIELD: u64 = 124;
 pub(crate) const MEMFD_CREATE: u64 = 279;
 pub(crate) const FACCESSAT2: u64 = 439;
 
