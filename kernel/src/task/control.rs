@@ -6,6 +6,12 @@ const PRIVATE_EXPEDITED: u64 = 1 << 3;
 const REGISTER_PRIVATE_EXPEDITED: u64 = 1 << 4;
 pub(super) const PR_SET_NAME: u64 = 15;
 pub(super) const PR_GET_NAME: u64 = 16;
+const PR_GET_DUMPABLE: u64 = 3;
+const PR_GET_KEEPCAPS: u64 = 7;
+const PR_SET_KEEPCAPS: u64 = 8;
+const PR_SET_DUMPABLE: u64 = 4;
+const PR_SET_NO_NEW_PRIVS: u64 = 38;
+const PR_GET_NO_NEW_PRIVS: u64 = 39;
 
 pub(super) fn is_barrier(args: [u64; 6]) -> bool { args[0] == PRIVATE_EXPEDITED && args[1] == 0 }
 
@@ -91,10 +97,25 @@ impl Instance {
         k.spaces[mm].mm.lock().copy_out(ptr, &wire)
     }
 
-    pub(super) fn prctl(k: &mut Kernel, tid: u32, id: space::SpaceId, [op, addr, ..]: [u64; 6]) -> Result<Change, i32> {
+    pub(super) fn prctl(k: &mut Kernel, tid: u32, id: space::SpaceId, [op, addr, c, d, e, _]: [u64; 6]) -> Result<(i64, Change), i32> {
+        let t = k.threads.get_mut(&tid).unwrap();
+        let creds = &mut k.procs.get_mut(&t.pid).unwrap().syscalls.creds;
+        match op {
+            // Reported, not enforced: there is no core dump, set-uid exec or ptrace to restrict.
+            PR_GET_DUMPABLE => return Ok((i64::from(!creds.undumpable), Change::default())),
+            PR_SET_DUMPABLE if addr <= 1 => { creds.undumpable = addr == 0; return Ok((0, Change::default())); }
+            PR_SET_DUMPABLE => return Err(EINVAL),
+            PR_GET_NO_NEW_PRIVS if addr | c | d | e == 0 => return Ok((i64::from(creds.no_new_privs), Change::default())),
+            PR_SET_NO_NEW_PRIVS if addr == 1 && c | d | e == 0 => { creds.no_new_privs = true; return Ok((0, Change::default())); }
+            PR_GET_NO_NEW_PRIVS | PR_SET_NO_NEW_PRIVS => return Err(EINVAL),
+            PR_GET_KEEPCAPS => return Ok((i64::from(creds.keep_caps), Change::default())),
+            PR_SET_KEEPCAPS if addr <= 1 => { creds.keep_caps = addr == 1; return Ok((0, Change::default())); }
+            PR_SET_KEEPCAPS => return Err(EINVAL),
+            _ => {}
+        }
         let t = k.threads.get_mut(&tid).unwrap();
         let mut mm = k.spaces[id].mm.lock();
-        match op {
+        let change = match op {
             PR_GET_NAME => mm.copy_out(addr, &t.comm),
             PR_SET_NAME => {
                 let mut comm = [0; 16];
@@ -113,7 +134,8 @@ impl Instance {
                 Ok(Change::default())
             }
             _ => Err(ENOSYS),
-        }
+        }?;
+        Ok((0, change))
     }
 }
 

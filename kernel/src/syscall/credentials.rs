@@ -9,6 +9,12 @@ pub(crate) struct Credentials {
     pub(crate) uid: [u32; 3], // real, effective, saved
     pub(crate) gid: [u32; 3],
     pub(crate) groups: Arc<[u32]>,
+    /// prctl PR_SET_NO_NEW_PRIVS: one-way, kept by fork and execve.
+    pub(crate) no_new_privs: bool,
+    /// prctl PR_SET_DUMPABLE 0; execve makes the process dumpable again.
+    pub(crate) undumpable: bool,
+    /// prctl PR_SET_KEEPCAPS; execve clears it.
+    pub(crate) keep_caps: bool,
 }
 
 impl Credentials {

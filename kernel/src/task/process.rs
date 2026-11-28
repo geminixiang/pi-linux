@@ -61,7 +61,7 @@ impl Instance {
                 let Some(target) = k.procs.get_mut(&owner) else { return ret(neg(ESRCH)); };
                 result(target.syscalls.limits.update(&mut k.spaces[task.image.mm].mm.lock(), resource, new, old))
             }
-            PRCTL => result(Self::prctl(k, pid, task.image.mm, a)),
+            PRCTL => match Self::prctl(k, pid, task.image.mm, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => ret(neg(e)) },
             SCHED_GETSCHEDULER | SCHED_GETPARAM => {
                 if (a[0] as i32) < 0 { return ret(neg(EINVAL)); }
                 if a[0] as u32 != 0 && k.lookup_tid(a[0] as u32).is_none() { return ret(neg(ESRCH)); }
@@ -270,6 +270,7 @@ impl Instance {
         task.image = image.map_mm(|mm| k.spaces.insert(mm, arena));
         let proc = k.procs.get_mut(&tgid).unwrap();
         proc.syscalls.close_on_exec(&mut k.files);
+        (proc.syscalls.creds.undumpable, proc.syscalls.creds.keep_caps) = (false, false);
         task.clear_child_tid = 0;
         proc.syscalls.exe = absolute_exe(&k.fs, proc.syscalls.cwd.as_ref(), &task.image.path);
         proc.execed = true;
