@@ -58,7 +58,7 @@ case "$mode" in
         env_run /bin/sh /step7-workloads.sh "$work" > "native.$work.out" 2> "native.$work.err" || status=$?
         printf '%s\n' "$status" > "native.$work.status"
     done
-    pkg=python3-tests-3.14.10-r1.apk
+    pkg=python3-tests-3.14.10-r2.apk
     if [ -f "$pkg" ]; then
         cp "$pkg" /ref/
     else
@@ -66,7 +66,7 @@ case "$mode" in
         cp "/ref/$pkg" "$pkg.part"
         mv "$pkg.part" "$pkg"
     fi
-    printf '%s  %s\n' 3fd28532ea13ce603bc2253abb152e3c4e120261a31340b82e2da2c93639b41c "$pkg" | sha256sum -c -
+    printf '%s  %s\n' 628b89eef88ae6e760d52c5e33aeb4fb52da8194def83f4b2ae92dc552ababf0 "$pkg" | sha256sum -c -
     env_run /sbin/apk --repositories-file /dev/null --no-network add "/$pkg" > native.tests-install
     cp /src-tests/step7-python-ignore.txt /ref/step7-python-ignore.txt
     status=0

@@ -14,8 +14,8 @@ run=$(cd "$out" && mktemp -d "$PWD/run.XXXXXX")
 printf 'Step 7 evidence: %s\n' "$run"
 cp "$archive" "$run/alpine.tar.gz"
 if [[ -n ${STEP7_TEST_APK:-} ]]; then
-    printf '%s  %s\n' 3fd28532ea13ce603bc2253abb152e3c4e120261a31340b82e2da2c93639b41c "$STEP7_TEST_APK" | shasum -a 256 -c -
-    cp "$STEP7_TEST_APK" "$run/python3-tests-3.14.10-r1.apk"
+    printf '%s  %s\n' 628b89eef88ae6e760d52c5e33aeb4fb52da8194def83f4b2ae92dc552ababf0 "$STEP7_TEST_APK" | shasum -a 256 -c -
+    cp "$STEP7_TEST_APK" "$run/python3-tests-3.14.10-r2.apk"
 fi
 vm() {
     docker run --rm --pull=never --platform linux/arm64 --privileged --pid host \
@@ -78,7 +78,7 @@ for work in python git gc clone curl; do
     [[ $(<"$run/guest.$work.status") = 0 ]] || rc=1
     cmp "$run/native.$work.out" "$run/guest.$work.out" || rc=1
 done
-pkg=python3-tests-3.14.10-r1.apk
+pkg=python3-tests-3.14.10-r2.apk
 build/store-embed --copy "$store" "/$pkg" "$run/$pkg"
 guest /sbin/apk --repositories-file /dev/null --no-network add "/$pkg" > "$run/guest.tests-install"
 build/store-embed --copy "$store" /step7-python-ignore.txt tests/step7-python-ignore.txt
