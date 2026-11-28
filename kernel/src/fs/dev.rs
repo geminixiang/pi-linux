@@ -29,6 +29,7 @@ fn target(i: u64) -> Result<Vec<u8>, i32> {
 }
 
 impl Fs for DevFs {
+    fn fs_type(&self) -> &'static str { "devtmpfs" }
     fn root(&self) -> Node { Node::Inode(ROOT) }
     fn lookup(&self, n: &Node, name: &[u8]) -> Result<Node, i32> {
         let i = ino(n)?;

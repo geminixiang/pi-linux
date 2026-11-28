@@ -43,6 +43,7 @@ pub(super) fn project(mut stat: Stat, no_mode: bool) -> Stat {
 fn host(n: &Node) -> Result<&HostNode, i32> { if let Node::Host(n) = n { Ok(n) } else { Err(abi::EIO) } }
 
 impl Fs for HostFs {
+    fn fs_type(&self) -> &'static str { "hostfs" }
     fn root(&self) -> Node { Node::Host(self.root.clone()) }
 
     fn lookup(&self, dir: &Node, name: &[u8]) -> Result<Node, i32> {

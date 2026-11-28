@@ -3,7 +3,11 @@ use crate::abi::{EINVAL, ENOENT, ENOTDIR};
 
 // Boot is the instance's start, as for sysinfo: btime is its wall-clock time,
 // uptime and each process's start time (in clock ticks, AT_CLKTCK = 100) count from it.
-pub(super) struct ProcFs { pub frames: u64, pub processes: BTreeMap<u32, ProcInfo>, pub boot: std::time::Instant, pub btime: u64 }
+pub(super) struct ProcFs {
+    pub frames: u64, pub processes: BTreeMap<u32, ProcInfo>, pub boot: std::time::Instant, pub btime: u64,
+    /// /proc/mounts and /proc/PID/mounts, rebuilt by the Vfs when a mount is attached.
+    pub mounts: Vec<u8>,
+}
 
 #[derive(Clone)]
 pub(crate) struct ProcInfo {
@@ -36,6 +40,7 @@ const RELEASE: u64 = 8;
 const TYPE: u64 = 9;
 const STAT: u64 = 10;
 const UPTIME: u64 = 11;
+const MOUNTS: u64 = 12;
 const PROCESS: u64 = 1 << 32;
 pub(super) fn is_self(st: Stat) -> bool { st.dev == DEV && st.ino == SELF }
 pub(super) fn fd_owner((dev, ino): (u64, u64)) -> Option<u32> {
@@ -46,12 +51,12 @@ const BASE: &[(u64, &[u8], u32)] = &[
     (ROOT, b"", S_IFDIR), (SELF, b"self", S_IFLNK), (CPU, b"cpuinfo", S_IFREG),
     (MEM, b"meminfo", S_IFREG), (SYS, b"sys", S_IFDIR), (KERNEL, b"kernel", S_IFDIR),
     (PID_MAX, b"pid_max", S_IFREG), (RELEASE, b"osrelease", S_IFREG), (TYPE, b"ostype", S_IFREG),
-    (STAT, b"stat", S_IFREG), (UPTIME, b"uptime", S_IFREG),
+    (STAT, b"stat", S_IFREG), (UPTIME, b"uptime", S_IFREG), (MOUNTS, b"mounts", S_IFREG),
 ];
 const PID_NAMES: &[(&[u8], u32)] = &[
     (b"", S_IFDIR), (b"stat", S_IFREG), (b"maps", S_IFREG), (b"fd", S_IFDIR),
     (b"comm", S_IFREG), (b"cmdline", S_IFREG), (b"exe", S_IFLNK), (b"status", S_IFREG),
-    (b"auxv", S_IFREG),
+    (b"auxv", S_IFREG), (b"mounts", S_IFREG),
 ];
 
 fn ino(n: &Node) -> Result<u64, i32> { if let Node::Inode(i) = n { Ok(*i) } else { Err(EINVAL) } }
@@ -96,6 +101,7 @@ impl ProcFs {
                 format!("cpu  0 0 0 {up} 0 0 0 0 0 0\ncpu0 0 0 0 {up} 0 0 0 0 0 0\nintr 0\nctxt 0\nbtime {}\nprocesses {}\nprocs_running 1\nprocs_blocked 0\nsoftirq 0 0 0 0 0 0 0 0 0 0 0\n",
                     self.btime, self.processes.len()).into_bytes()
             }
+            MOUNTS => self.mounts.clone(),
             UPTIME => {
                 let up = self.boot.elapsed().as_millis() as u64 / 10;
                 format!("{}.{:02} {}.{:02}\n", up / 100, up % 100, up / 100, up % 100).into_bytes()
@@ -119,6 +125,7 @@ impl ProcFs {
                     5 => if p.zombie { vec![] } else { p.cmdline.to_vec() },
                     7 => p.status(pid),
                     8 => if p.zombie { vec![] } else { p.auxv.to_vec() },
+                    9 => self.mounts.clone(),
                     _ => return Err(ENOENT),
                 }
             }
@@ -131,6 +138,8 @@ impl Fs for ProcFs {
     fn root(&self) -> Node { Node::Inode(ROOT) }
     fn proc_table(&mut self) -> Option<&mut BTreeMap<u32, ProcInfo>> { Some(&mut self.processes) }
     fn statfs(&self) -> (u64, u64) { (0x9fa0, 0) }
+    fn fs_type(&self) -> &'static str { "proc" }
+    fn set_mounts(&mut self, text: Vec<u8>) { self.mounts = text; }
     fn lookup(&self, n: &Node, name: &[u8]) -> Result<Node, i32> {
         let i = ino(n)?;
         if self.entry(i) != Some(S_IFDIR) { return Err(ENOTDIR); }

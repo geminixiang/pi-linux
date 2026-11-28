@@ -43,6 +43,10 @@ trait Fs: Send {
     /// Blocks, free blocks, blocks free to users, files and free files, in
     /// 4 KiB blocks, where a backend has real space to report.
     fn space(&self) -> Option<[u64; 5]> { None }
+    /// The type /proc/mounts names, matching the statfs magic.
+    fn fs_type(&self) -> &'static str { "tmpfs" }
+    /// ProcFs keeps the mount table text; others ignore it.
+    fn set_mounts(&mut self, _: Vec<u8>) {}
     fn anonymous(&mut self) -> Result<Node, i32> { Err(abi::ENOSYS) }
     fn pin(&self, _: &Node) -> Option<Arc<crate::mm::TmpObject>> { None }
     fn create(&mut self, _: &Node, _: &[u8], _: u32, _: Vec<u8>, _: u64) -> Result<Node, i32> { Err(abi::EROFS) }

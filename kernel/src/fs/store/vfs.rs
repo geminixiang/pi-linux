@@ -42,6 +42,7 @@ impl Fs for StoreFs {
     fn statfs(&self) -> (u64, u64) { (0xef53, 1 << 20) }
     /// The host file system that holds the store: its space is the store's.
     fn space(&self) -> Option<[u64; 5]> { self.disk.host_space() }
+    fn fs_type(&self) -> &'static str { "ext4" }
     fn create(&mut self, dir: &Node, name: &[u8], mode: u32, target: Vec<u8>, rdev: u64) -> Result<Node, i32> {
         self.create(ino(dir)?, name, mode, target, rdev).map(|ino| self.pinned_node(ino))
     }

@@ -66,7 +66,7 @@ impl Vfs {
         self.attach(b"/dev", dev::DevFs)?;
         let proc = self.mounts.len();
         self.attach(b"/proc", procfs::ProcFs { frames: bytes as u64, processes: BTreeMap::new(), boot: std::time::Instant::now(),
-            btime: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) })?;
+            btime: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()), mounts: Vec::new() })?;
         self.proc_mount = Some(proc);
         self.attach(b"/dev/shm", tmpfs::TmpFs::new(6, mm.pool_frames(), 0o1777))?;
         self.anon_mount = Some(self.mounts.len());
@@ -93,7 +93,32 @@ impl Vfs {
         if self.covers.contains_key(&key) { return Err(abi::EBUSY); }
         self.covers.insert(key, self.mounts.len());
         self.mounts.push(Mount { fs: Box::new(fs), parent: Some((parent, name.to_vec())) });
+        self.refresh_mounts();
         Ok(())
+    }
+
+    /// "source target type options 0 0" per visible mount, for /proc/mounts.
+    fn refresh_mounts(&mut self) {
+        let Some(proc) = self.proc_mount else { return; };
+        let mut text = Vec::new();
+        for (i, m) in self.mounts.iter().enumerate() {
+            let target = match &m.parent {
+                None if i == 0 => b"/".to_vec(),
+                None => continue, // the anonymous memfd mount
+                Some((dir, name)) => {
+                    let mut path = self.node_path(dir).unwrap_or_else(|_| b"/".to_vec());
+                    if !path.ends_with(b"/") { path.push(b'/'); }
+                    path.extend_from_slice(name);
+                    path
+                }
+            };
+            let ty = m.fs.fs_type();
+            let source = if i == 0 { "pilinux" } else { ty };
+            text.extend(format!("{source} ").bytes());
+            text.extend(target.iter().flat_map(|&b| if matches!(b, b' ' | b'\\' | b'\t' | b'\n') { format!("\\{b:03o}").into_bytes() } else { vec![b] }));
+            text.extend(format!(" {ty} {} 0 0\n", if m.fs.writable() { "rw" } else { "ro" }).bytes());
+        }
+        self.mounts[proc].fs.set_mounts(text);
     }
 
     pub(super) fn node_path(&self, n: &Node) -> Result<Vec<u8>, i32> {
