@@ -135,6 +135,7 @@ impl Instance {
                 let sp = unsafe { (*task.state.cpu.as_ptr()).sp };
                 result(k.threads.get_mut(&pid).unwrap().signals.sigaltstack(&mut k.spaces[task.image.mm].mm.lock(), sp, a[0], a[1]))
             }
+            RT_SIGTIMEDWAIT => Self::sigtimedwait(k, tgid, pid, task.image.mm, &mut task.deadline, a),
             RT_SIGPROCMASK => result(k.threads.get_mut(&pid).unwrap().signals.procmask(&mut k.spaces[task.image.mm].mm.lock(), a)),
             RT_SIGRETURN => {
                 let cpu = task.state.cpu.as_ptr();

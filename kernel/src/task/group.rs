@@ -46,7 +46,7 @@ impl Kernel {
                 }
                 if targets.is_empty() { return Err(ESRCH); }
                 if b != 0 {
-                    for pid in targets { self.post_process(pid, Event::simple(b as u8)); }
+                    for pid in targets { self.post_process(pid, Event::user(b as u8, caller)); }
                 }
                 Ok(0)
             }

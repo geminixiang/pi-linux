@@ -8,7 +8,7 @@ use altstack::AltStack;
 #[cfg(feature = "xlat")]
 mod frame;
 #[cfg(feature = "xlat")]
-pub(crate) use frame::{Delivery, map_trampoline};
+pub(crate) use frame::{Delivery, map_trampoline, siginfo};
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +37,14 @@ const KNOWN_FLAGS: u64 = SA_NOCLDSTOP | SA_NOCLDWAIT | SA_SIGINFO | SA_EXPOSE_TA
     | SA_RESTORER | SA_ONSTACK | SA_RESTART | SA_NODEFER | SA_RESETHAND;
 
 const fn bit(signo: u8) -> u64 { 1 << (signo - 1) }
+
+/// Remove the lowest-numbered pending signal in `set` (SIGKILL and SIGSTOP
+/// cannot be waited for; a synchronous fault is never taken this way).
+pub(crate) fn take_waited(queue: &mut VecDeque<Event>, set: u64) -> Option<Event> {
+    let set = maskable(set);
+    let (i, _) = queue.iter().enumerate().filter(|(_, e)| !e.synchronous() && set & bit(e.signo) != 0).min_by_key(|(_, e)| e.signo)?;
+    queue.remove(i)
+}
 fn maskable(mask: u64) -> u64 { mask & !(bit(SIGKILL) | bit(SIGSTOP)) }
 fn word(bytes: &[u8], off: usize) -> u64 { u64::from_le_bytes(bytes[off..off+8].try_into().unwrap()) }
 fn put(bytes: &mut [u8], off: usize, value: u64) { bytes[off..off+8].copy_from_slice(&value.to_le_bytes()); }
@@ -67,6 +75,8 @@ enum Data {
 impl Event {
     pub(crate) fn simple(signo: u8) -> Self { Self { signo, code: 0x80, data: Data::None } }
     pub(crate) fn thread(signo: u8, pid: u32) -> Self { Self { signo, code: -6, data: Data::Sender(pid) } }
+    /// kill(2): SI_USER with the sender's pid.
+    pub(crate) fn user(signo: u8, pid: u32) -> Self { Self { signo, code: 0, data: Data::Sender(pid) } }
     pub(crate) fn fault(signo: u8, code: i32, addr: u64) -> Self { Self { signo, code, data: Data::Fault(addr) } }
     pub(crate) fn child(pid: u32, wait_status: i32) -> Self {
         let signal = wait_status & 0x7f;
@@ -258,5 +268,7 @@ impl Signals {
     }
 
     pub(crate) fn blocks(&self, event: Event) -> bool { self.mask & bit(event.signo) != 0 }
+    /// rt_sigtimedwait: take this thread's pending signal from `set`.
+    pub(crate) fn take_waited(&mut self, set: u64) -> Option<Event> { take_waited(&mut self.pending, set) }
     pub(crate) fn stopped(&self) -> bool { self.stopped }
 }

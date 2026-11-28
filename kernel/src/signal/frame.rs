@@ -30,15 +30,14 @@ pub(crate) enum Delivery { Idle, Handler(Change), Terminate(u8), Stop, RetryStop
 fn put32(bytes: &mut [u8], off: usize, value: u32) { bytes[off..off+4].copy_from_slice(&value.to_le_bytes()); }
 fn word32(bytes: &[u8], off: usize) -> u32 { u32::from_le_bytes(bytes[off..off+4].try_into().unwrap()) }
 
-fn frame(cpu: &xl::Cpu, event: Event, mask: u64, altstack: AltStack) -> [u8; FRAME_SIZE] {
-    let mut bytes = [0; FRAME_SIZE];
+/// siginfo_t: signo, errno (0), code, then the fault address, or the child's
+/// pid and status, or the sender's pid.
+pub(crate) fn siginfo(event: Event) -> [u8; INFO_SIZE] {
+    let mut bytes = [0; INFO_SIZE];
     put32(&mut bytes, 0, u32::from(event.signo));
     put32(&mut bytes, 8, event.code as u32);
     match event.data {
-        Data::Fault(addr) => {
-            put(&mut bytes, 16, addr);
-            put(&mut bytes, MCONTEXT, addr);
-        }
+        Data::Fault(addr) => put(&mut bytes, 16, addr),
         Data::Child { pid, status } => {
             put32(&mut bytes, 16, pid);
             put32(&mut bytes, 24, status as u32);
@@ -46,6 +45,13 @@ fn frame(cpu: &xl::Cpu, event: Event, mask: u64, altstack: AltStack) -> [u8; FRA
         Data::Sender(pid) => put32(&mut bytes, 16, pid),
         Data::None => (),
     }
+    bytes
+}
+
+fn frame(cpu: &xl::Cpu, event: Event, mask: u64, altstack: AltStack) -> [u8; FRAME_SIZE] {
+    let mut bytes = [0; FRAME_SIZE];
+    bytes[..INFO_SIZE].copy_from_slice(&siginfo(event));
+    if let Data::Fault(addr) = event.data { put(&mut bytes, MCONTEXT, addr); }
     bytes[STACK..MASK].copy_from_slice(&altstack.encode(cpu.sp));
     put(&mut bytes, MASK, mask);
     for (i, value) in cpu.x.into_iter().enumerate() { put(&mut bytes, REGS + i * 8, value); }

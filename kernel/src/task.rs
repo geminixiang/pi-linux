@@ -286,7 +286,7 @@ impl Instance {
             if event == xl::SYSCALL {
                 let nr = unsafe { (*cpu).x[8] };
                 let args: [u64; 6] = unsafe { (&(*cpu).x)[..6].try_into().unwrap() };
-                let poll = matches!(nr, abi::PPOLL | abi::PSELECT6 | abi::RT_SIGSUSPEND);
+                let poll = matches!(nr, abi::PPOLL | abi::PSELECT6 | abi::RT_SIGSUSPEND | abi::RT_SIGTIMEDWAIT);
                 if poll {
                     let mask = crate::syscall::poll_mask(&mut k.spaces[space_id].mm.lock(), nr, args);
                     match mask {

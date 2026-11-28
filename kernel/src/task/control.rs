@@ -1,6 +1,7 @@
 use super::*;
-use crate::abi::{EACCES, EINVAL, ENOSYS, EPERM, ESRCH, GETPRIORITY, SCHED_GETAFFINITY};
+use crate::abi::{EACCES, EAGAIN, EINVAL, ENOSYS, EPERM, ESRCH, GETPRIORITY, SCHED_GETAFFINITY};
 use std::sync::atomic::{Ordering, fence};
+use super::process::ret;
 
 const PRIVATE_EXPEDITED: u64 = 1 << 3;
 const REGISTER_PRIVATE_EXPEDITED: u64 = 1 << 4;
@@ -95,6 +96,43 @@ impl Instance {
         wire[80..82].copy_from_slice(&(k.threads.len().min(u16::MAX as usize) as u16).to_le_bytes());
         wire[104..108].copy_from_slice(&1u32.to_le_bytes()); // memory values in bytes
         k.spaces[mm].mm.lock().copy_out(ptr, &wire)
+    }
+
+    /// rt_sigtimedwait(set, info, timeout, sigsetsize): take a pending signal
+    /// from `set` (normally blocked), else wait for one until the timeout. The
+    /// task loop treats it like sigsuspend: an unblocked signal ends the wait
+    /// with EINTR and it is never restarted; any signal post wakes it to retry.
+    pub(super) fn sigtimedwait(k: &mut Kernel, tgid: u32, tid: u32, id: space::SpaceId, deadline: &mut Option<std::time::Instant>,
+        [set, info, timeout, size, ..]: [u64; 6]) -> Call {
+        if size != 8 { return ret(neg(EINVAL)); }
+        let mut mm = k.spaces[id].mm.lock();
+        let mut wire = [0; 16];
+        if let Err(e) = mm.copy_in(set, &mut wire[..8]) { return ret(neg(e)); }
+        let set = u64::from_le_bytes(wire[..8].try_into().unwrap());
+        let limit = if timeout == 0 { None } else {
+            if let Err(e) = mm.copy_in(timeout, &mut wire) { return ret(neg(e)); }
+            let (sec, nsec) = (i64::from_le_bytes(wire[..8].try_into().unwrap()), i64::from_le_bytes(wire[8..].try_into().unwrap()));
+            if sec < 0 || !(0..1_000_000_000).contains(&nsec) { return ret(neg(EINVAL)); }
+            Some(std::time::Duration::new(sec as u64, nsec as u32))
+        };
+        // Check the output before taking the signal, so a bad pointer leaves it pending.
+        if info != 0 && let Err(e) = mm.check_copy_out(info, 128) { return ret(neg(e)); }
+        let event = k.threads.get_mut(&tid).unwrap().signals.take_waited(set)
+            .or_else(|| signal::take_waited(&mut k.procs.get_mut(&tgid).unwrap().pending, set));
+        if let Some(event) = event {
+            let change = if info == 0 { Change::default() } else {
+                match mm.copy_out(info, &signal::siginfo(event)) { Ok(change) => change, Err(e) => return ret(neg(e)) }
+            };
+            return Call::Io(Outcome::Return(i64::from(event.signo), change));
+        }
+        let now = std::time::Instant::now();
+        match limit {
+            None => Call::Io(Outcome::Block),
+            Some(limit) => {
+                let at = *deadline.get_or_insert(now + limit);
+                if now >= at { ret(neg(EAGAIN)) } else { Call::Io(Outcome::Until(at)) }
+            }
+        }
     }
 
     pub(super) fn prctl(k: &mut Kernel, tid: u32, id: space::SpaceId, [op, addr, c, d, e, _]: [u64; 6]) -> Result<(i64, Change), i32> {
