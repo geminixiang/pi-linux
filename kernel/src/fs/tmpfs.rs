@@ -53,6 +53,11 @@ impl TmpFs {
 }
 
 impl Fs for TmpFs {
+    /// TmpFs pages come from the guest pool: its size and what is free in it.
+    fn space(&self) -> Option<[u64; 5]> {
+        let (total, free) = self.pool.pages();
+        Some([total as u64, free as u64, free as u64, total as u64, free as u64])
+    }
     fn root(&self) -> Node { Node::Inode(ROOT) }
     fn lookup(&self, n: &Node, name: &[u8]) -> Result<Node, i32> { self.table.lookup(ino(n)?, name).map(Node::Inode) }
     fn getattr(&self, n: &Node) -> Result<abi::Stat, i32> { let i = ino(n)?; Ok(self.table.attr(i)?.stat(i, self.dev)) }

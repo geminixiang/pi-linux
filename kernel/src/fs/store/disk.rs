@@ -167,6 +167,16 @@ impl Disk {
 
     pub fn needs_checkpoint(&self) -> bool { self.len >= 8 << 20 }
 
+    /// Space of the host file system under the store, in 4 KiB blocks.
+    pub fn host_space(&self) -> Option<[u64; 5]> {
+        let path = std::ffi::CString::new(self.obj.as_os_str().as_encoded_bytes()).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 { return None; }
+        let unit = st.f_frsize as u64;
+        let blocks = |n: u64| n.saturating_mul(unit) / 4096;
+        Some([blocks(st.f_blocks as u64), blocks(st.f_bfree as u64), blocks(st.f_bavail as u64), st.f_files as u64, st.f_ffree as u64])
+    }
+
     pub fn sync_journal(&self) -> Result<(), i32> {
         #[cfg(feature = "xlat")]
         let _phase = crate::profile::scope(crate::profile::STORE);

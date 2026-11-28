@@ -38,6 +38,9 @@ impl FramePool {
         Ok(Self { mapping, refs: Vec::new(), free: BinaryHeap::new(), live: BTreeMap::new(), live_profile: None, file: BTreeMap::new() })
     }
 
+    /// Frames in the pool and frames free.
+    pub(super) fn pages(&self) -> (usize, usize) { (self.mapping.len / PAGE as usize, self.available()) }
+
     fn available(&self) -> usize {
         self.mapping.len / PAGE as usize - self.refs.len() + self.free.len()
     }

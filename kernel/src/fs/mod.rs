@@ -40,6 +40,9 @@ trait Fs: Send {
     fn writable(&self) -> bool { false }
     fn proc_table(&mut self) -> Option<&mut BTreeMap<u32, ProcInfo>> { None }
     fn statfs(&self) -> (u64, u64) { (0x01021994, 0) }
+    /// Blocks, free blocks, blocks free to users, files and free files, in
+    /// 4 KiB blocks, where a backend has real space to report.
+    fn space(&self) -> Option<[u64; 5]> { None }
     fn anonymous(&mut self) -> Result<Node, i32> { Err(abi::ENOSYS) }
     fn pin(&self, _: &Node) -> Option<Arc<crate::mm::TmpObject>> { None }
     fn create(&mut self, _: &Node, _: &[u8], _: u32, _: Vec<u8>, _: u64) -> Result<Node, i32> { Err(abi::EROFS) }
@@ -117,10 +120,11 @@ impl Vfs {
 
     fn statfs_node(&self, node: &Node) -> [u8; 120] {
         let (ty, count) = self.backend(node).statfs();
+        let [blocks, bfree, bavail, files, ffree] = self.backend(node).space().unwrap_or([count; 5]);
         let mut out = [0; 120];
         let flags = 0x20 | u64::from(!self.backend(node).writable()); // ST_VALID | ST_RDONLY
-        for (at, value) in [(0, ty), (8, 4096), (16, count), (24, count), (32, count),
-            (40, count), (48, count), (64, 255), (72, 4096), (80, flags)] {
+        for (at, value) in [(0, ty), (8, 4096), (16, blocks), (24, bfree), (32, bavail),
+            (40, files), (48, ffree), (64, 255), (72, 4096), (80, flags)] {
             out[at..at+8].copy_from_slice(&value.to_le_bytes());
         }
         out

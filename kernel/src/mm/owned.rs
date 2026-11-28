@@ -50,6 +50,8 @@ impl Drop for OwnedPage {
 pub(crate) struct PoolFrames(pub(super) Arc<Mutex<FramePool>>);
 impl PoolFrames {
     pub(crate) fn alloc(&self) -> Result<OwnedPage, i32> { OwnedPage::new(&self.0) }
+    /// Pages in the guest pool and pages free (TmpFs lives in it).
+    pub(crate) fn pages(&self) -> (usize, usize) { self.0.lock().unwrap().pages() }
 }
 impl super::Mm {
     pub(crate) fn pool_frames(&self) -> PoolFrames { PoolFrames(self.pt.pool.clone()) }

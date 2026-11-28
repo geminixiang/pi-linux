@@ -40,6 +40,8 @@ impl Fs for StoreFs {
     fn open(&self, n: Node, _: u32) -> Result<(Node, OpenData), i32> { Ok((n, OpenData::Virtual)) }
     fn writable(&self) -> bool { true }
     fn statfs(&self) -> (u64, u64) { (0xef53, 1 << 20) }
+    /// The host file system that holds the store: its space is the store's.
+    fn space(&self) -> Option<[u64; 5]> { self.disk.host_space() }
     fn create(&mut self, dir: &Node, name: &[u8], mode: u32, target: Vec<u8>, rdev: u64) -> Result<Node, i32> {
         self.create(ino(dir)?, name, mode, target, rdev).map(|ino| self.pinned_node(ino))
     }
