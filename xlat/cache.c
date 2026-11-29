@@ -135,8 +135,12 @@ XlCache *xl_cache_new(size_t max_bytes) {
     int error;
     return xl_cache_new_mode(max_bytes, 0, &error);
 }
+// Words written through the RW view become visible to instruction fetch
+// through the RX view: clean the data cache to the point of unification and
+// invalidate the instruction cache for those words. Both are by virtual
+// address and the data cache is physically indexed, so one pass over the
+// executed view does both (it is readable, as DC CVAU needs).
 void xl_sync_code(XlCache *cache, Pos first, Pos end) {
-    __builtin___clear_cache((char *)&cache->code[first], (char *)&cache->code[end]);
     __builtin___clear_cache((char *)&cache->exec[first], (char *)&cache->exec[end]);
 }
 
