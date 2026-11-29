@@ -228,15 +228,12 @@ pub(super) fn write_buffers(mm: &mut Mm, iov: &[(u64, u64)], mut left: usize) ->
 /// read, write, pread and pwrite against the count asked for.
 pub(super) const MAX_RW: u64 = 0x7fff_f000;
 
-/// The top of the reference kernel's user address space (48-bit). The guest
-/// maps nothing above `mm::LIMIT`, but a count up to here is not a fault on
-/// Linux and only the bytes actually copied must be mapped.
-const USER_TOP: u64 = 1 << 48;
-
 /// A guest buffer must lie inside the user address space, as Linux checks
 /// before it reads or writes anything: `EFAULT` past it, whatever the file.
 pub(super) fn user_range(addr: u64, len: u64) -> Result<(), i32> {
-    if addr.checked_add(len).is_none_or(|end| end > USER_TOP) { return Err(EFAULT); }
+    // Up to mm::USER_TOP a count is not a fault on Linux; only the bytes
+    // actually copied must be mapped.
+    if addr.checked_add(len).is_none_or(|end| end > crate::mm::USER_TOP) { return Err(EFAULT); }
     Ok(())
 }
 

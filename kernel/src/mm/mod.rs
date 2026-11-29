@@ -31,6 +31,10 @@ use vma::{Vma, Vmas};
 pub(crate) const PAGE: u64 = 4096;
 pub(crate) const FLOOR: u64 = 0x1_0000;
 pub(crate) const LIMIT: u64 = 1 << 39;
+/// The top of the reference kernel's user address space (48-bit). The guest
+/// maps nothing above `LIMIT`, but Linux judges ranges against this one:
+/// munmap past it is EINVAL, and of a valid range with nothing mapped is 0.
+pub(crate) const USER_TOP: u64 = 1 << 48;
 pub(crate) const READ: u8 = 1;
 pub(crate) const WRITE: u8 = 2;
 pub(crate) const EXEC: u8 = 4;
@@ -54,6 +58,7 @@ pub(crate) mod errno {
     pub(crate) const ENOMEM: i32 = 12;
     pub(crate) const EFAULT: i32 = 14;
     pub(crate) const EINVAL: i32 = 22;
+    pub(crate) const EPERM: i32 = 1;
 }
 
 pub(crate) struct Mm {
@@ -67,6 +72,22 @@ pub(crate) struct Mm {
 
 pub(crate) fn page_down(a: u64) -> u64 { a & !(PAGE - 1) }
 pub(crate) fn page_up(a: u64) -> Option<u64> { a.checked_add(PAGE - 1).map(page_down) }
+
+/// The end of a page-aligned range of the user address space, for munmap and
+/// the old range of mremap: EINVAL if the rounded length is 0 or the range
+/// passes `USER_TOP` (Linux, tests/boundary-args.c).
+fn user_range(addr: u64, len: u64) -> Result<u64, i32> {
+    if addr != page_down(addr) { return Err(errno::EINVAL); }
+    let len = page_up(len).filter(|&n| n != 0).ok_or(errno::EINVAL)?;
+    addr.checked_add(len).filter(|&end| end <= USER_TOP).ok_or(errno::EINVAL)
+}
+
+/// The end of a range madvise, msync and mprotect look at: only a range that
+/// wraps around 2^64 is wrong in itself (`wrap`); otherwise what is not
+/// mapped answers ENOMEM, wherever it lies.
+fn mapped_range(addr: u64, len: u64, wrap: i32) -> Result<u64, i32> {
+    addr.checked_add(len).ok_or(wrap)
+}
 
 fn range(addr: u64, len: u64) -> Result<u64, i32> {
     if addr < FLOOR || addr != page_down(addr) || len == 0 { return Err(errno::EINVAL); }
@@ -237,8 +258,10 @@ impl Mm {
     }
 
     pub(crate) fn munmap(&mut self, addr: u64, len: u64) -> Result<Change, i32> {
-        let end = range(addr, page_up(len).ok_or(errno::EINVAL)?)?;
-        Ok(self.remove(addr, end))
+        let end = user_range(addr, len)?;
+        // Only [FLOOR, LIMIT) can hold a mapping; the rest is unmapped already.
+        let (start, end) = (addr.max(FLOOR), end.min(LIMIT));
+        Ok(if start < end { self.remove(start, end) } else { Change::default() })
     }
 
     fn remove(&mut self, start: u64, end: u64) -> Change {
@@ -272,8 +295,9 @@ impl Mm {
         if flags & !(ASYNC | 2 | SYNC) != 0 || flags & (ASYNC | SYNC) == ASYNC | SYNC || addr != page_down(addr) {
             return Err(errno::EINVAL);
         }
-        if len == 0 { return Ok(()); }
-        let end = range(addr, page_up(len).ok_or(errno::ENOMEM)?)?;
+        // A length that rounds up past 2^64 is a length of 0, as on Linux.
+        let Some(len) = page_up(len).filter(|&n| n != 0) else { return Ok(()) };
+        let end = mapped_range(addr, len, errno::ENOMEM)?;
         if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
         Ok(())
     }
@@ -281,7 +305,7 @@ impl Mm {
     pub(crate) fn mprotect(&mut self, addr: u64, len: u64, prot: u8) -> Result<Change, i32> {
         if prot & !PERMS != 0 || addr != page_down(addr) { return Err(errno::EINVAL); }
         if len == 0 { return Ok(Change::default()); }
-        let end = range(addr, page_up(len).ok_or(errno::ENOMEM)?)?;
+        let end = mapped_range(addr, page_up(len).ok_or(errno::ENOMEM)?, errno::ENOMEM)?;
         if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
         let spans = self.vmas.slice(addr, end);
         if prot & EXEC != 0 && spans.iter().any(|(_, vma)| vma.is_shared()) { return Err(errno::EINVAL); }

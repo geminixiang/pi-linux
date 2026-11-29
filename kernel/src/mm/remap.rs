@@ -13,8 +13,9 @@ impl Mm {
         if flags & !(MAYMOVE | FIXED) != 0 || fixed && flags & MAYMOVE == 0 || new_len == 0 {
             return Err(errno::EINVAL);
         }
-        let old_end = range(from, page_up(old_len).ok_or(errno::EINVAL)?)?;
-        let len = page_up(new_len).ok_or(errno::ENOMEM)?;
+        let old_end = user_range(from, old_len)?;
+        // A new length that rounds up past 2^64 is a length of 0: EINVAL.
+        let len = page_up(new_len).ok_or(errno::EINVAL)?;
         let keep = (old_end - from).min(len);
         let (_, old) = self.vmas.get(from).filter(|(_, v)| v.end >= old_end).ok_or(errno::EFAULT)?;
         if !old.is_shared() && old.prot & WRITE != 0 {
@@ -39,6 +40,10 @@ impl Mm {
         }
         if flags & MAYMOVE == 0 { return Err(errno::ENOMEM); }
         let dst = if fixed {
+            // Linux: past the user address space EINVAL, below mmap_min_addr
+            // (FLOOR) EPERM; this space ends at LIMIT, short of Linux's.
+            if to != page_down(to) || to.checked_add(len).is_none_or(|end| end > USER_TOP) { return Err(errno::EINVAL); }
+            if to < FLOOR { return Err(errno::EPERM); }
             let end = range(to, len)?;
             if to < old_end && from < end { return Err(errno::EINVAL); }
             to
@@ -57,7 +62,7 @@ impl Mm {
     pub(crate) fn madvise(&mut self, addr: u64, len: u64, advice: u32) -> Result<Change, i32> {
         if addr != page_down(addr) { return Err(errno::EINVAL); }
         if len == 0 { return Ok(Change::default()); }
-        let end = range(addr, page_up(len).ok_or(errno::EINVAL)?)?;
+        let end = mapped_range(addr, page_up(len).ok_or(errno::EINVAL)?, errno::EINVAL)?;
         if !self.vmas.covered(addr, end) { return Err(errno::ENOMEM); }
         match advice {
             0..=3 | 8 | 16 | 17 => Ok(Change::default()), // hints do not change guest-visible bytes

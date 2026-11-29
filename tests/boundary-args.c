@@ -56,6 +56,18 @@ int guest_main(void) {
     T("mremap_old_huge", 216, anon, HUGE, 4096, 1, 0, 0);
     T("mremap_new_0", 216, anon, 4096, 0, 1, 0, 0);
     T("mremap_fixed_wrap", 216, anon, 4096, 8192, 3, NEG, 0);
+    // Ranges judged against the 48-bit user address space, not by what is mapped.
+    T("munmap_below_floor", 215, 0x1000, 4096, 0, 0, 0, 0);
+    T("munmap_unmapped_2e40", 215, 1L << 40, 4096, 0, 0, 0, 0);
+    T("munmap_at_2e48", 215, 1L << 48, 4096, 0, 0, 0, 0);
+    T("msync_below_floor", 227, 0x1000, 4096, 4, 0, 0, 0);
+    T("madvise_below_floor", 233, 0x1000, 4096, 0, 0, 0, 0);
+    T("madvise_2e48", 233, 1L << 48, 4096, 0, 0, 0, 0);
+    T("mprotect_below_floor", 226, 0x1000, 4096, 1, 0, 0, 0);
+    T("mremap_unmapped_2e40", 216, 1L << 40, 4096, 8192, 1, 0, 0);
+    T("mremap_fixed_below_floor", 216, anon, 4096, 8192, 3, 0x1000, 0);
+    T("mremap_fixed_2e48", 216, anon, 4096, 8192, 3, 1L << 48, 0);
+    T("mremap_new_rounds_big", 216, anon, 4096, -4097, 1, 0, 0);
     long brk0 = call(214, 0, 0, 0, 0, 0, 0);
     out("brk_minus1_same", call(214, -1, 0, 0, 0, 0, 0) == brk0);
     out("brk_huge_same", call(214, HUGE, 0, 0, 0, 0, 0) == brk0);
