@@ -1,4 +1,5 @@
 #include "xlat.h"
+#include "../xlat/cpu.h" // xl_tlb_index, for the TLB neighbour fixture
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -92,6 +93,169 @@ static void setup(XlCpu *s, uint8_t *data, const struct Case *t, unsigned sample
     s->x[13] = (uint64_t)t->index;
     s->pc = pc;
 }
+// The W^X page the oracle runs and its word under test (T1 is serialized).
+static uint8_t *native;
+static size_t native_page, native_len;
+static uint32_t *native_word;
+
+// Runs WORD natively on ORACLE in a child; LITERAL (16 bytes) follows the word
+// at +1 KiB for PC-relative loads. Returns the wait status.
+static int run_native(uint32_t word, XlCpu *oracle, const uint8_t *literal) {
+    assert(!mprotect(native,native_page,PROT_READ|PROT_WRITE));
+    *native_word = word;
+    if (literal) memcpy(native_word + 256, literal, 16);
+    __builtin___clear_cache((char *)native,(char *)native+native_len);
+    assert(!mprotect(native,native_page,PROT_READ|PROT_EXEC));
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (!pid) { ((void (*)(XlCpu *))(uintptr_t)native)(oracle); _exit(0); }
+    int status;
+    assert(waitpid(pid,&status,0) == pid);
+    return status;
+}
+
+static bool same_state(const XlCpu *a, const XlCpu *b) {
+    return !memcmp(a->x,b->x,sizeof a->x) && a->sp == b->sp && a->nzcv == b->nzcv &&
+           a->fpcr == b->fpcr && a->fpsr == b->fpsr && !memcmp(a->v,b->v,sizeof a->v);
+}
+
+// Every access size at every offset within 64 bytes of a page end, with the
+// next page writable, read-only and absent, and both pages already in the
+// TLB: an access that crosses must still be checked on its second page, and a
+// fault names the first byte without permission and changes no register and
+// no memory. Uses the boundary between data pages 1 and 2.
+static int page_ends(FILE *out, XlCpu *oracle, XlCpu *guest, XlCache *cache, uint8_t *pool,
+                     uint32_t *code, uint64_t pc, uint8_t *data) {
+    static const struct { uint32_t word; unsigned bytes, need; int off; } forms[] = {
+        {0x39400180, 1, XL_READ, 0},   // ldrb w0,[x12]
+        {0x39000180, 1, XL_WRITE, 0},  // strb w0,[x12]
+        {0x79800180, 2, XL_READ, 0},   // ldrsh x0,[x12]
+        {0x79000180, 2, XL_WRITE, 0},  // strh w0,[x12]
+        {0xb9800180, 4, XL_READ, 0},   // ldrsw x0,[x12]
+        {0xb9000180, 4, XL_WRITE, 0},  // str w0,[x12]
+        {0xf9400180, 8, XL_READ, 0},   // ldr x0,[x12]
+        {0xf9000180, 8, XL_WRITE, 0},  // str x0,[x12]
+        {0xf86d6980, 8, XL_READ, 8},   // ldr x0,[x12,x13]
+        {0xf82d6980, 8, XL_WRITE, 8},  // str x0,[x12,x13]
+        {0xf85ff180, 8, XL_READ, -1},  // ldur x0,[x12,#-1]
+        {0xf8008d80, 8, XL_WRITE, 8},  // str x0,[x12,#8]!
+        {0x7d400180, 2, XL_READ, 0},   // ldr h0,[x12]
+        {0xfd000180, 8, XL_WRITE, 0},  // str d0,[x12]
+        {0x3dc00180, 16, XL_READ, 0},  // ldr q0,[x12]
+        {0x3d800180, 16, XL_WRITE, 0}, // str q0,[x12]
+        {0x3ced6980, 16, XL_READ, 8},  // ldr q0,[x12,x13]
+        {0x29400580, 8, XL_READ, 0},   // ldp w0,w1,[x12]
+        {0xa9000580, 16, XL_WRITE, 0}, // stp x0,x1,[x12]
+        {0xad400580, 32, XL_READ, 0},  // ldp q0,q1,[x12]
+        {0xad000580, 32, XL_WRITE, 0}, // stp q0,q1,[x12]
+        {0x4c40a180, 32, XL_READ, 0},  // ld1 {v0.16b,v1.16b},[x12]
+        {0x4c00a180, 32, XL_WRITE, 0}, // st1 {v0.16b,v1.16b},[x12]
+    };
+    static const unsigned perms[] = {XL_READ|XL_WRITE, XL_READ, 0};
+    // Warm-up code: both pages, or only the first when the second is absent.
+    enum { WARM_BOTH = 32, WARM_FIRST = 36 };
+    code[WARM_BOTH] = code[WARM_FIRST] = 0x385ff19f; // ldurb wzr,[x12,#-1]: the last page-1 byte
+    code[WARM_BOTH+1] = 0x3940019f;                  // ldrb wzr,[x12]: the first page-2 byte
+    code[WARM_BOTH+2] = code[WARM_FIRST+1] = 0xd4200000;
+    uint64_t end = (uintptr_t)data + 2*PAGE;
+    unsigned runs = 0;
+    for (size_t f = 0; f < sizeof forms / sizeof *forms; f++) {
+        uint32_t word = forms[f].word;
+        unsigned bytes = forms[f].bytes, need = forms[f].need;
+        code[0] = word;
+        code[1] = 0xd4200000; // brk
+        xl_cache_flush(cache);
+        for (size_t p = 0; p < sizeof perms / sizeof *perms; p++) {
+            map(pool,7,end,perms[p]);
+            xl_tlb_flush(guest);
+            for (uint64_t a = end - 64; a < end + 8; a++) {
+                uint8_t pre[DATA], post[DATA];
+                for (size_t k = 0; k < DATA; k++) pre[k] = random64();
+                setup(oracle,data,&cases[0],0,pc);
+                oracle->x[12] = a - forms[f].off;
+                oracle->x[13] = (uint64_t)forms[f].off;
+                // Both pages in the TLB, as far as their permissions allow.
+                *guest = *oracle;
+                guest->x[12] = end;
+                guest->pc = pc + 4*(perms[p] & XL_READ ? WARM_BOTH : WARM_FIRST);
+                assert(xl_run(guest) == XL_BRK);
+                bool faults = a + bytes > end && !(perms[p] & need);
+                memcpy(data,pre,DATA);
+                memcpy(post,pre,DATA);
+                XlCpu start = *oracle; // the oracle is shared with the native child
+                if (!faults) {
+                    int status = run_native(word,oracle,NULL);
+                    if (status) { fprintf(out,"T1 page end native %08x wait=%x\n",word,status); return 1; }
+                    memcpy(post,data,DATA);
+                    memcpy(data,pre,DATA);
+                }
+                XlCpu want = *oracle;
+                *guest = start;
+                enum XlExit reason = xl_run(guest);
+                bool ok = faults ? reason == XL_FAULT && guest->pc == pc &&
+                                   guest->fault_addr == (a > end ? a : end) && guest->fault_access == need
+                                 : reason == XL_BRK && guest->pc == pc + 4;
+                if (!ok || !same_state(&want,guest) || memcmp(data,post,DATA)) {
+                    fprintf(out,"T1 page end %08x at end%+d, next page perm %u: exit=%u pc=%llx fault=%llx\n",
+                            word,(int)(a - end),perms[p],reason,(unsigned long long)guest->pc,
+                            (unsigned long long)guest->fault_addr);
+                    return 1;
+                }
+                runs++;
+            }
+        }
+    }
+    map(pool,7,end,XL_READ|XL_WRITE);
+    xl_tlb_flush(guest);
+    fprintf(out,"T1 page ends: %u accesses within 64 bytes of a page end, next page RW, R and absent\n",runs);
+    return 0;
+}
+
+// Two neighbouring pages whose TLB index is the same: an access that crosses
+// from the first into the second must not be served by the second page's
+// entry (which would read the bytes before its frame). The second page is
+// mapped to a frame below the first one's.
+static int tlb_neighbours(FILE *out, XlCpu *guest, XlCache *cache, uint8_t *pool, uint32_t *code,
+                          uint64_t pc, uint8_t *data) {
+    // In the gigabyte of the data pages, to need at most two more tables.
+    uint64_t gib = (uintptr_t)data >> 30 << 30, hi = gib + PAGE;
+    while (xl_tlb_index(hi) != xl_tlb_index(hi - PAGE) || (hi + PAGE > (uintptr_t)data && hi - PAGE < (uintptr_t)data + DATA) ||
+           (hi - PAGE) >> 12 == pc >> 12 || hi >> 12 == pc >> 12) hi += PAGE;
+    assert(hi >> 30 == gib >> 30);
+    map(pool,6,hi - PAGE,XL_READ|XL_WRITE);
+    map(pool,5,hi,XL_READ|XL_WRITE);
+    uint8_t *first = data + PAGE, *second = data;
+    memset(first + PAGE - 4, 0x11, 4);
+    memset(second, 0x22, 4);
+    code[0] = 0x3940003f; // ldrb wzr,[x1]: the first page
+    code[1] = 0x3940005f; // ldrb wzr,[x2]: the second page, same TLB index
+    code[2] = 0xf9400060; // ldr x0,[x3]: 4 bytes on each
+    code[3] = 0xf9000064; // str x4,[x3]
+    code[4] = 0xd4200000;
+    xl_cache_flush(cache);
+    xl_tlb_flush(guest);
+    guest->pc = pc;
+    guest->x[1] = hi - PAGE;
+    guest->x[2] = hi;
+    guest->x[3] = hi - 4;
+    guest->x[4] = UINT64_C(0x4444444433333333);
+    enum XlExit reason = xl_run(guest);
+    uint32_t lo_bytes, hi_bytes;
+    memcpy(&lo_bytes, first + PAGE - 4, 4);
+    memcpy(&hi_bytes, second, 4);
+    if (reason != XL_BRK || guest->x[0] != UINT64_C(0x2222222211111111) ||
+        lo_bytes != 0x33333333 || hi_bytes != 0x44444444) {
+        fprintf(out,"T1 TLB neighbours at %#llx: exit=%u x0=%#llx stored %08x %08x\n",(unsigned long long)hi,
+                reason,(unsigned long long)guest->x[0],lo_bytes,hi_bytes);
+        return 1;
+    }
+    map(pool,6,hi - PAGE,0);
+    map(pool,5,hi,0);
+    xl_tlb_flush(guest);
+    fputs("xlat TLB neighbours: a crossing access between pages of one TLB index is checked on both\n", out);
+    return 0;
+}
+
 static void events(FILE *out, XlCpu *cpu, XlCache *cache, uint32_t *code, uint64_t pc, uint8_t *data) {
     // LDAXR x14,[x12]; STLXR w15,x13,[x12]; SVC. Both result registers spill.
     const uint32_t a[] = {0xc85ffd8e, 0xc80ffd8d, 0xd4000001};
@@ -286,21 +450,21 @@ static void indirect_aliases(FILE *out, XlCpu *cpu, XlCache *cache, const uint64
 int t1_check(FILE *out) {
     fprintf(out, "T1 host HWCAP=%#llx guest HWCAP=%#llx\n",
             (unsigned long long)xl_host_hwcap(), (unsigned long long)xl_guest_hwcap());
-    size_t host_page = (size_t)sysconf(_SC_PAGESIZE);
-    size_t native_len = (uintptr_t)t1_native_end - (uintptr_t)t1_native_begin;
-    assert(native_len < host_page);
+    native_page = (size_t)sysconf(_SC_PAGESIZE);
+    native_len = (uintptr_t)t1_native_end - (uintptr_t)t1_native_begin;
+    assert(native_len < native_page);
     // A 48-bit Android host may select an address above the guest's 39-bit
     // limit by default. Non-fixed hints keep the two oracle mappings low.
-    uint8_t *native = pages(host_page,0,UINT64_C(0x2000000000));
+    native = pages(native_page,0,UINT64_C(0x2000000000));
     uint8_t *pool = pages(POOL,1,UINT64_C(0x2000100000));
     XlCpu *oracle = pages(sizeof *oracle,1,0), *guest = xl_cpu_new();
     XlCache *cache = xl_cache_new(1u << 20);
     assert(guest && cache);
     uint8_t *data = pool + PAGE*5;
     memcpy(native,t1_native_begin,native_len);
-    uint32_t *patch = (void *)(native + ((uintptr_t)t1_native_word - (uintptr_t)t1_native_begin));
+    native_word = (void *)(native + ((uintptr_t)t1_native_word - (uintptr_t)t1_native_begin));
     // The PC-relative oracle uses the same numeric guest and host PC.
-    uint64_t pc = (uintptr_t)patch;
+    uint64_t pc = (uintptr_t)native_word;
     uint32_t *code = (void *)(pool + PAGE*4 + (pc & 4095));
     assert((pc & 4095) + 1024 + 16 <= PAGE);
     map(pool,4,pc,XL_READ|XL_EXEC);
@@ -317,12 +481,9 @@ int t1_check(FILE *out) {
             fprintf(out,"T1 fixture %zu: %08x class %d, want %d\n",i,word,xl_classify(word),t->cls);
             return 1;
         }
-        assert(!mprotect(native,host_page,PROT_READ|PROT_WRITE));
-        *patch = word;
-        for (unsigned k = 0; k < 16; k++) ((uint8_t *)(patch + 256))[k] = random64();
-        memcpy(code + 256, patch + 256, 16);
-        __builtin___clear_cache((char *)native,(char *)native+native_len);
-        assert(!mprotect(native,host_page,PROT_READ|PROT_EXEC));
+        uint8_t literal[16];
+        for (unsigned k = 0; k < 16; k++) literal[k] = random64();
+        memcpy(code + 256, literal, 16);
         uint8_t pre[DATA], post[DATA];
         for (size_t k = 0; k < DATA; k++) pre[k] = random64();
         memcpy(data,pre,DATA);
@@ -341,11 +502,7 @@ int t1_check(FILE *out) {
         }
         if ((word & ~31u) == 0xd51b4400) oracle->x[word & 31] &= 0x03c00000;
         *guest = *oracle;
-        pid_t pid = fork();
-        assert(pid >= 0);
-        if (!pid) { ((void (*)(XlCpu *))(uintptr_t)native)(oracle); _exit(0); }
-        int status;
-        assert(waitpid(pid,&status,0) == pid);
+        int status = run_native(word,oracle,literal);
         if (status != 0) { fprintf(out,"T1 native fixture %zu word %08x wait=%x\n",i,word,status); return 1; }
         memcpy(post,data,DATA);
         memcpy(data,pre,DATA);
@@ -353,10 +510,7 @@ int t1_check(FILE *out) {
         code[1] = 0xd4200000; // BRK before any other guest instruction can run
         xl_cache_flush(cache);
         enum XlExit reason = xl_run(guest);
-        if (reason != XL_BRK || guest->pc != pc+4 ||
-            memcmp(oracle->x,guest->x,sizeof guest->x) || oracle->sp != guest->sp ||
-            oracle->nzcv != guest->nzcv || oracle->fpcr != guest->fpcr || oracle->fpsr != guest->fpsr ||
-            memcmp(oracle->v,guest->v,sizeof guest->v) || memcmp(data,post,DATA)) {
+        if (reason != XL_BRK || guest->pc != pc+4 || !same_state(oracle,guest) || memcmp(data,post,DATA)) {
             fprintf(out,"T1 fixture %zu word %08x exit=%u pc=%llx fault=%llx\n",i,word,reason,
                     (unsigned long long)guest->pc,(unsigned long long)guest->fault_addr);
             return 1;
@@ -370,6 +524,8 @@ int t1_check(FILE *out) {
         assert(!(xl_guest_hwcap() & xl_class_hwcap(i)) || counts[i] > 0);
         fprintf(out,"T1 %-15s %u native comparisons\n",names[i],counts[i]);
     }
+    if (page_ends(out,oracle,guest,cache,pool,code,pc,data)) return 1;
+    if (tlb_neighbours(out,guest,cache,pool,code,pc,data)) return 1;
     events(out,guest,cache,code,pc,data);
     safe_points(out,guest,cache,code,pc,data);
     cache_reuse(out,guest,cache,code,pc);
@@ -378,7 +534,7 @@ int t1_check(FILE *out) {
     xl_cpu_free(guest);
     xl_cache_free(cache);
     munmap(pool,POOL);
-    munmap(native,host_page);
+    munmap(native,native_page);
     munmap(oracle,sizeof *oracle);
     return 0;
 }

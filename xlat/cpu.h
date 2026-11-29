@@ -47,6 +47,11 @@ enum { GUEST_PAGE_BITS = 12, GUEST_PAGE_SIZE = 4096, TLB_BITS = 8,
 #define GUEST_PAGE_MASK (~UINT64_C(4095))
 #define VA_LIMIT (UINT64_C(1) << 39)
 typedef struct { uint64_t tag, addend; } TlbEntry;
+// The TLB slot of a guest address: its page number folded with the next
+// TLB_BITS page bits. The emitted check in mem.c computes the same.
+static inline unsigned xl_tlb_index(uint64_t va) {
+    return ((va ^ (va >> TLB_BITS)) >> GUEST_PAGE_BITS) & ((1u << TLB_BITS) - 1);
+}
 typedef struct { uint64_t tag; const void *code; } IcEntry;
 _Static_assert(sizeof(IcEntry) == 16, "emitted indirect entry stride");
 

@@ -34,8 +34,7 @@ static RUN uint8_t *resolve(Cpu *cpu, uint64_t va, unsigned perm) {
     uintptr_t frame = entry & GUEST_PAGE_MASK;
     if (!(entry & perm) || !in_pool(cpu, frame)) return fault(cpu, va, perm);
     uint64_t page = va & GUEST_PAGE_MASK;
-    unsigned i = ((va ^ (va >> TLB_BITS)) >> GUEST_PAGE_BITS) & ((1u << TLB_BITS) - 1);
-    cpu->tlb[i] = (TlbEntry){page | (entry & 7), frame - page};
+    cpu->tlb[xl_tlb_index(va)] = (TlbEntry){page | (entry & 7), frame - page};
     return (uint8_t *)(frame + (va & 4095));
 }
 
