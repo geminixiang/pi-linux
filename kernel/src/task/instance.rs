@@ -4,6 +4,9 @@ use std::fs::File;
 use super::held::Held;
 
 pub(crate) const FAILED: i32 = 4098;
+/// The kinds of `pl_test_fault` (PL_TEST_PANIC and PL_TEST_WILD in pilinux.h).
+pub(crate) const TEST_PANIC: i32 = 1;
+pub(crate) const TEST_WILD: i32 = 2;
 const RUNNING: i32 = -1;
 
 #[derive(Clone, Copy)]
@@ -22,6 +25,36 @@ impl Default for Config {
     }
 }
 
+/// What an instance is opened with, beyond the sizes in `Config`.
+#[derive(Default)]
+pub(crate) struct Setup<'a> {
+    /// Mount /tmp, /run, /dev and /proc beside the root (`Vfs::attach_system`).
+    pub system: bool,
+    /// Replaces every program's PT_INTERP (`pilinux run --interp`).
+    pub interpreter: Option<&'a [u8]>,
+    /// `pilinux run --strace`.
+    pub trace: bool,
+    /// `pilinux run --regprof`.
+    pub regprof: bool,
+    pub config: Config,
+    /// Where the instance's own messages go (`pl_config.log_fd`).
+    pub log: Option<File>,
+}
+
+/// One program to start: `pl_spawn`, or `pilinux run`.
+pub(crate) struct Command<'a> {
+    pub argv: &'a [&'a [u8]],
+    pub env: &'a [&'a [u8]],
+    pub cwd: Option<&'a [u8]>,
+    /// Host descriptors for the guest's 0, 1 and 2.
+    pub stdio: [i32; 3],
+    /// The C ABI's rules for them (`Syscalls::with_stdio`): -1 is /dev/null and a closed
+    /// descriptor is EBADF. Without it a closed descriptor is closed in the guest too.
+    pub strict_stdio: bool,
+    /// Keep the leader's CPU time for `pl_test_cpu_ns`.
+    pub measure_cpu: bool,
+}
+
 pub(crate) struct Proc {
     pub instance: Arc<Instance>,
     group: u32,
@@ -29,9 +62,8 @@ pub(crate) struct Proc {
 }
 
 impl Instance {
-    pub(crate) fn new(mut fs: Vfs, system: bool, interp: Option<&[u8]>, trace: bool, regprof: bool,
-        config: Config, log_fd: Option<File>,
-    ) -> Result<Arc<Self>, i32> {
+    pub(crate) fn new(mut fs: Vfs, setup: Setup<'_>) -> Result<Arc<Self>, i32> {
+        let Setup { system, interpreter: interp, trace, regprof, config, log: log_fd } = setup;
         let pool = crate::mm::Mm::new(config.ram_bytes)?;
         if system { fs.attach_system(&pool, config.ram_bytes)?; }
         let xlat_trace = profile::xlat::Trace::start().map_err(crate::host::map_error)?;
@@ -51,7 +83,8 @@ impl Instance {
         Ok(inst)
     }
 
-    pub(crate) fn spawn(self: &Arc<Self>, argv: &[&[u8]], env: &[&[u8]], cwd: Option<&[u8]>, fds: [i32; 3], strict: bool, measure_cpu: bool) -> Result<Proc, i32> {
+    pub(crate) fn spawn(self: &Arc<Self>, command: Command<'_>) -> Result<Proc, i32> {
+        let Command { argv, env, cwd, stdio: fds, strict_stdio: strict, measure_cpu } = command;
         let _worker = self.profiler.as_ref().and_then(|p| p.worker());
         let _phase = profile::scope(profile::SYSCALL + abi::EXECVE as usize);
         let path = *argv.first().ok_or(abi::EINVAL)?;
@@ -313,8 +346,8 @@ impl Instance {
         let inst = self.clone();
         Self::worker(0).spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
-                1 => panic!("injected Linux-layer panic"),
-                2 => {
+                TEST_PANIC => panic!("injected Linux-layer panic"),
+                TEST_WILD => {
                     let arena = cache::fresh(inst.config.dual, false, None, false)?;
                     let state = xl::State::new(inst.config.fault_guard)?;
                     unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), std::ptr::null(), arena.as_ptr()); }

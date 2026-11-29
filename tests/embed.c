@@ -2,6 +2,7 @@
 #include "pilinux.h"
 #include <assert.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,8 +26,42 @@ static pl_proc *spawn(pl_instance *inst, int in, int out, int timed) {
     return p;
 }
 
+// pilinux.h as this compiler sees it against the library's hand-written copy
+// (kernel/src/api.rs), in pl_test_abi's order: a field moved or a flag renumbered on one
+// side only fails here, not in an embedder.
+static void check_abi(void) {
+#define FIELDS(s, ...) sizeof(struct s), __VA_ARGS__
+#define AT(s, f) offsetof(struct s, f)
+    const uint64_t header[] = {
+        FIELDS(pl_mount, AT(pl_mount, host_dir), AT(pl_mount, guest_path), AT(pl_mount, flags)),
+        FIELDS(pl_config, AT(pl_config, abi), AT(pl_config, store_dir), AT(pl_config, ram_bytes), AT(pl_config, max_tasks),
+               AT(pl_config, cpus), AT(pl_config, log_fd), AT(pl_config, mounts), AT(pl_config, nmounts), AT(pl_config, dns),
+               AT(pl_config, ndns), AT(pl_config, flags)),
+        FIELDS(pl_spawn, AT(pl_spawn, argv), AT(pl_spawn, envp), AT(pl_spawn, cwd), AT(pl_spawn, stdin_fd),
+               AT(pl_spawn, stdout_fd), AT(pl_spawn, stderr_fd)),
+        FIELDS(pl_stat, AT(pl_stat, ino), AT(pl_stat, size), AT(pl_stat, mode), AT(pl_stat, uid), AT(pl_stat, gid)),
+        PL_ABI_VERSION, -PL_E_ARG, -PL_E_ABI, -PL_E_FAILED, PL_MOUNT_RDONLY, PL_MOUNT_NOMODE,
+        PL_FAULT_GUARD, PL_CACHE_DUAL, PL_STORE_BOOTSTRAP,
+        PL_O_RDONLY, PL_O_WRONLY, PL_O_RDWR, PL_O_CREAT, PL_O_EXCL, PL_O_TRUNC, PL_O_APPEND,
+        PL_TEST_PANIC, PL_TEST_WILD,
+    };
+    enum { N = sizeof header / sizeof *header };
+    uint64_t library[N + 1] = {0};
+    assert(pl_test_abi(NULL, 0) == PL_E_ARG);
+    int n = pl_test_abi(library, N + 1);
+    for (int i = 0; i < N && i < n; i++) {
+        if (header[i] != library[i]) {
+            fprintf(stderr, "pilinux.h and kernel/src/api.rs disagree at value %d: %llu and %llu\n",
+                    i, (unsigned long long)header[i], (unsigned long long)library[i]);
+            assert(header[i] == library[i]);
+        }
+    }
+    assert(n == N);
+}
+
 int main(void) {
     alarm(15);
+    check_abi();
     const struct pl_mount mount = {".", "/", PL_MOUNT_RDONLY};
     struct pl_config config = {.store_dir = "build", .log_fd = -1,
                                .mounts = &mount, .nmounts = 1};

@@ -1,5 +1,5 @@
 //! C callers own the pointers and must not free a handle while a call uses it.
-use crate::{abi, fs::Vfs, host, task::{Config, FAILED, Instance, Proc, panic_message}};
+use crate::{abi, fs::Vfs, host, task::{Command, Config, FAILED, Instance, Proc, Setup, TEST_PANIC, TEST_WILD, panic_message}};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
@@ -9,8 +9,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod file;
+// The numbers of include/pilinux.h (PL_E_ARG is -ARG, and so on). The header and this file
+// are written by hand; tests/embed.c compares the two through pl_test_abi.
+const ABI_VERSION: u32 = 1;
 const ARG: i32 = 4096;
 const ABI: i32 = 4097;
+const MOUNT_RDONLY: u32 = 1;
+const MOUNT_NOMODE: u32 = 2;
+const FAULT_GUARD: u32 = 1;
+const CACHE_DUAL: u32 = 2;
+const STORE_BOOTSTRAP: u32 = 4;
 thread_local! { static ERROR: RefCell<CString> = RefCell::new(CString::default()); }
 
 #[repr(C)]
@@ -82,10 +90,10 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         if out.is_null() { return Err(ARG); }
         *out = ptr::null_mut();
         if cfg.is_null() { return Err(ARG); }
-        if cfg.cast::<u32>().read() != 1 { return Err(ABI); }
+        if cfg.cast::<u32>().read() != ABI_VERSION { return Err(ABI); }
         let cfg = &*cfg;
         if cfg.nmounts > 64 || cfg.nmounts != 0 && cfg.mounts.is_null() || cfg.ndns > crate::fs::dns::MAX_SERVERS
-            || cfg.ndns != 0 && cfg.dns.is_null() || cfg.flags & !7 != 0 || cfg.log < -1 {
+            || cfg.ndns != 0 && cfg.dns.is_null() || cfg.flags & !(FAULT_GUARD | CACHE_DUAL | STORE_BOOTSTRAP) != 0 || cfg.log < -1 {
             return Err(ARG);
         }
         let dns = if cfg.ndns == 0 { &[] } else { std::slice::from_raw_parts(cfg.dns, cfg.ndns) };
@@ -95,7 +103,7 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         let mounts = if cfg.nmounts == 0 { &[] } else { std::slice::from_raw_parts(cfg.mounts, cfg.nmounts) };
         let (mut fs, recovery) = match mounts {
             [m] if bytes(m.guest)? == b"/" => {
-                if m.flags & !3 != 0 { return Err(ARG); }
+                if m.flags & !(MOUNT_RDONLY | MOUNT_NOMODE) != 0 { return Err(ARG); }
                 let _ = host::open_root(store)?;
                 (Vfs::open_root(Path::new(OsStr::from_bytes(bytes(m.host)?)))?, None)
             }
@@ -107,8 +115,8 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         if recovery.is_some() {
             for m in mounts {
                 let guest = bytes(m.guest)?;
-                if !guest.starts_with(b"/") || guest == b"/" || m.flags & !3 != 0 { return Err(ARG); }
-                fs.attach_host(guest, Path::new(OsStr::from_bytes(bytes(m.host)?)), m.flags & 2 != 0)?;
+                if !guest.starts_with(b"/") || guest == b"/" || m.flags & !(MOUNT_RDONLY | MOUNT_NOMODE) != 0 { return Err(ARG); }
+                fs.attach_host(guest, Path::new(OsStr::from_bytes(bytes(m.host)?)), m.flags & MOUNT_NOMODE != 0)?;
             }
         }
         let mut config = Config::default();
@@ -116,8 +124,8 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         if cfg.cpus > 64 { return Err(ARG); }
         if cfg.cpus != 0 { config.cpus = cfg.cpus; }
         if cfg.max_tasks != 0 { config.max_tasks = cfg.max_tasks; }
-        config.dual = cfg.flags & 2 != 0;
-        config.fault_guard = cfg.flags & 1 != 0;
+        config.dual = cfg.flags & CACHE_DUAL != 0;
+        config.fault_guard = cfg.flags & FAULT_GUARD != 0;
         // Fail at open, even when the app did not yet submit a guest command.
         drop(crate::xl::CacheOwner::new(config.dual)?);
         if config.fault_guard {
@@ -128,7 +136,9 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         }
         let log = if cfg.log == -1 { None } else { Some(host::dup_file(cfg.log)?) };
         fs.write_resolv_conf(&resolv)?;
-        let inst = Instance::new(fs, recovery.is_some() && cfg.flags & 4 == 0, None, false, false, config, log)?;
+        // A store gets the system mounts unless the caller is still laying down its tree.
+        let system = recovery.is_some() && cfg.flags & STORE_BOOTSTRAP == 0;
+        let inst = Instance::new(fs, Setup { system, config, log, ..Setup::default() })?;
         if let Some(r) = recovery
             && (r.journal_tail != 0 || r.garbage != 0 || !r.torn.is_empty() || !r.missing.is_empty()) {
             inst.write_log(format!("store recovery: {r:?}").as_bytes());
@@ -177,7 +187,9 @@ fn spawn(handle: *const Handle, args: *const Spawn, out: *mut *mut Proc, measure
         let argv = strings(args.argv)?;
         if argv.first().is_none_or(|p| p.is_empty()) { return Err(ARG); }
         let env = strings(args.envp)?;
-        *out = Box::into_raw(Box::new(h.0.spawn(&argv, &env, cwd, [args.stdin, args.stdout, args.stderr], true, measure_cpu)?));
+        *out = Box::into_raw(Box::new(h.0.spawn(Command {
+            argv: &argv, env: &env, cwd, stdio: [args.stdin, args.stdout, args.stderr], strict_stdio: true, measure_cpu,
+        })?));
         Ok(())
     })
 }
@@ -247,4 +259,30 @@ pub extern "C" fn pl_proc_free(proc: *mut Proc) {
 pub extern "C" fn pl_test_fault(handle: *const Handle, kind: c_int) -> c_int {
     let h = unsafe { handle.as_ref() };
     call(h.map(|h| h.0.as_ref()), || h.ok_or(ARG)?.0.test_fault(kind))
+}
+
+/// Test only: this library's copy of the numbers in include/pilinux.h, for tests/embed.c to
+/// hold against the compiler's: the size and field offsets of pl_mount, pl_config, pl_spawn
+/// and pl_stat, then the constants. Writes at most `n` values and returns how many there are.
+#[unsafe(no_mangle)]
+pub extern "C" fn pl_test_abi(out: *mut u64, n: usize) -> c_int {
+    use std::mem::{offset_of, size_of};
+    if out.is_null() { return -ARG; }
+    let layout = [
+        size_of::<Mount>(), offset_of!(Mount, host), offset_of!(Mount, guest), offset_of!(Mount, flags),
+        size_of::<Open>(), offset_of!(Open, abi), offset_of!(Open, store), offset_of!(Open, ram), offset_of!(Open, max_tasks),
+        offset_of!(Open, cpus), offset_of!(Open, log), offset_of!(Open, mounts), offset_of!(Open, nmounts), offset_of!(Open, dns),
+        offset_of!(Open, ndns), offset_of!(Open, flags),
+        size_of::<Spawn>(), offset_of!(Spawn, argv), offset_of!(Spawn, envp), offset_of!(Spawn, cwd), offset_of!(Spawn, stdin),
+        offset_of!(Spawn, stdout), offset_of!(Spawn, stderr),
+    ];
+    let constants = [
+        ABI_VERSION, ARG as u32, ABI as u32, FAILED as u32, MOUNT_RDONLY, MOUNT_NOMODE, FAULT_GUARD, CACHE_DUAL, STORE_BOOTSTRAP,
+        abi::O_RDONLY, abi::O_WRONLY, abi::O_RDWR, abi::O_CREAT, abi::O_EXCL, abi::O_TRUNC, abi::O_APPEND,
+        TEST_PANIC as u32, TEST_WILD as u32,
+    ];
+    let values: Vec<u64> = layout.into_iter().chain(file::stat_layout()).map(|v| v as u64)
+        .chain(constants.into_iter().map(u64::from)).collect();
+    unsafe { out.copy_from_nonoverlapping(values.as_ptr(), values.len().min(n)); }
+    values.len() as c_int
 }

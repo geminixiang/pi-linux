@@ -22,7 +22,7 @@ mod control;
 mod timers;
 mod cputime;
 mod waker;
-pub(crate) use instance::{Config, FAILED, Proc, panic_message};
+pub(crate) use instance::{Command, Config, FAILED, Proc, Setup, TEST_PANIC, TEST_WILD, panic_message};
 
 pub struct Report {
     pub status: u8,
@@ -175,8 +175,11 @@ pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i
     let resolv = crate::fs::dns::resolv_conf(opts.dns.iter().copied())?;
     let mut fs = match opts.store { Some(path) => Vfs::open_store(path)?.0, None => Vfs::open_root(opts.root)? };
     fs.write_resolv_conf(&resolv)?;
-    let inst = Instance::new(fs, opts.store.is_some() && !opts.raw_store, opts.interpreter, opts.trace, opts.regprof, Config::default(), None)?;
-    let proc = inst.spawn(argv, env, None, [0, 1, 2], false, false)?;
+    let inst = Instance::new(fs, Setup {
+        system: opts.store.is_some() && !opts.raw_store, interpreter: opts.interpreter,
+        trace: opts.trace, regprof: opts.regprof, ..Setup::default()
+    })?;
+    let proc = inst.spawn(Command { argv, env, cwd: None, stdio: [0, 1, 2], strict_stdio: false, measure_cpu: false })?;
     let status = proc.wait(None)?;
     let elapsed = start.elapsed();
     inst.close()?;

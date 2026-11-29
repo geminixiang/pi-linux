@@ -7,6 +7,12 @@ pub struct FileHandle {
     file: OpenNode,
 }
 
+/// The size and field offsets of `Stat`, for `pl_test_abi`.
+pub(super) fn stat_layout() -> [usize; 6] {
+    use std::mem::{offset_of, size_of};
+    [size_of::<Stat>(), offset_of!(Stat, ino), offset_of!(Stat, size), offset_of!(Stat, mode), offset_of!(Stat, uid), offset_of!(Stat, gid)]
+}
+
 #[repr(C)]
 pub struct Stat {
     ino: u64,

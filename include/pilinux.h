@@ -103,6 +103,10 @@ int pl_test_cpu_ns(pl_proc *, uint64_t *out);
 int pl_test_pool(pl_instance *, int audit, uint64_t out[2]);
 /* Standalone fsck. Returns counts of tail bytes, garbage, torn and missing. */
 int pl_test_fsck(const char *store_dir, uint64_t out[4]);
+/* The library's own copy of this header's numbers: the size and field offsets of
+ * pl_mount, pl_config, pl_spawn and pl_stat, then the constants (tests/embed.c has the
+ * order). Writes at most n values and returns how many there are. */
+int pl_test_abi(uint64_t *out, size_t n);
 
 #ifdef __cplusplus
 }
