@@ -7,8 +7,8 @@
             a file under docs/ in any source (843938a and efe5f96 repaired them by hand)
   syscalls  every system call in the kernel's table has a test that `make check` runs, or is
             listed in tests/syscalls-untested.txt (calls arrived as ENOSYS fixes, late)
-  fixtures  every tests/ fixture is built by the Makefile or a script, and every guest
-            fixture `make check` builds is also run by it
+  fixtures  every tests/ fixture is built by the Makefile or a script, and the guest fixtures
+            `make check` builds (GUEST_FIXTURES) are the ones its recipe runs
 
 usage: check-repo.py [CHECK...]    (all four by default; exit 1 if any reports)"""
 import collections
@@ -161,12 +161,22 @@ FIXTURE_CALL = re.compile(r'\b(?:SYS[0-9]?|SIX|call|svc|sys|raw|syscall[0-9]?)\(
                           r'|\bmov\s+[wx]8,\s*#?(\d+)|\bx8\s*=\s*(\d+)|\bsyscall\s+(\d+)\b')
 
 
+def make_list(text, var):
+    """The words of a Makefile variable set with :=, over continuation lines."""
+    m = re.search(rf'^{var} :=((?:[^\n]*\\\n)*[^\n]*)$', text, re.M)
+    return m.group(1).replace('\\\n', ' ').split() if m else []
+
+
 def makefile_check():
-    """(what `check` builds, the text of its recipe)."""
+    """(what `check` builds, the text of its recipe). A fixture run written
+    $(call root,NAME,...) or $(call store,NAME,...) reads as a run of build/NAME."""
     text = '\n'.join(lines('Makefile'))
-    built = set(re.findall(r'build/[\w.-]+', ' '.join(re.findall(r'^check:(.*)$', text, re.M))))
+    prereqs = ' '.join(re.findall(r'^check:(.*)$', text, re.M))
+    prereqs = prereqs.replace('$(GUEST_FIXTURES:%=build/%)', ' '.join(f'build/{f}' for f in make_list(text, 'GUEST_FIXTURES')))
+    built = set(re.findall(r'build/[\w.-]+', prereqs))
     recipe = re.search(r'^check:[^\n]*\n((?:\t[^\n]*\n|\n)+)', text[text.rindex('\ncheck:'):], re.M)
-    return built, recipe.group(1) if recipe else ''
+    recipe = re.sub(r'\$\(call (?:root|store),([\w.-]+)', r' /build/\1 ', recipe.group(1) if recipe else '')
+    return built, recipe
 
 
 def check_syscalls(files):
@@ -226,16 +236,26 @@ BUILT_ELSEWHERE = {
 def check_fixtures(files):
     makefile = '\n'.join(lines('Makefile'))
     scripts = '\n'.join('\n'.join(lines(f)) for f in files if f.startswith(('scripts/', '.github/')))
+    fixtures, tools = make_list(makefile, 'GUEST_FIXTURES'), make_list(makefile, 'GUEST_TOOLS')
+    if len(fixtures) < 10:
+        yield 'Makefile', 1, f'GUEST_FIXTURES lists {len(fixtures)} fixtures: has the Makefile changed shape?'
+    listed = set(fixtures) | set(tools)
+    sources = {os.path.splitext(f[len('tests/'):])[0] for f in files if re.match(r'^tests/[^/]+\.(c|S)$', f)}
+    for name in sorted(listed - sources):
+        yield 'Makefile', 1, f'{name} is a guest fixture with no tests/{name}.c or tests/{name}.S'
     for path in files:
         # Scripts that build in the VM see tests/ under another mount point: match the name.
-        if (re.match(r'^tests/[^/]+\.(c|S)$', path) and path not in makefile
+        stem = os.path.splitext(os.path.basename(path))[0]
+        if (re.match(r'^tests/[^/]+\.(c|S)$', path) and path not in makefile and stem not in listed
                 and os.path.basename(path) not in scripts and path not in BUILT_ELSEWHERE):
-            yield path, 1, 'no Makefile rule and no script builds this fixture'
+            yield path, 1, 'no Makefile rule and no script builds this fixture: add it to GUEST_FIXTURES or GUEST_TOOLS'
     built, recipe = makefile_check()
-    guest = set(re.findall(r'^(build/[\w.-]+):[^\n]*\n\t\$\(CLANG\) \$\((?:filter-out [^)]*,\$\()?GUEST_FLAGS', makefile, re.M))
-    for target in sorted(built & guest):
-        if not re.search(rf'[ /]{re.escape(target)}(?![\w.-])', recipe):
-            yield 'Makefile', 1, f'`check` builds {target} and never runs it'
+    for name in fixtures:
+        if not re.search(rf'[ /]build/{re.escape(name)}(?![\w.-])', recipe):
+            yield 'Makefile', 1, f'`check` builds {name} (GUEST_FIXTURES) and never runs it'
+    # A guest path, /build/NAME; ./build/NAME is a Mac program.
+    for name in sorted(set(re.findall(r'(?<![.\w])/build/([\w.-]+)', recipe)) & sources - set(fixtures)):
+        yield 'Makefile', 1, f'`check` runs build/{name} and does not build it: add it to GUEST_FIXTURES'
 
 
 CHECKS = {'private': check_private, 'links': check_links, 'syscalls': check_syscalls, 'fixtures': check_fixtures}
