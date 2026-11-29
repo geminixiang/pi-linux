@@ -26,8 +26,10 @@ on:
 permissions:
   contents: read
 
+# A pull request keeps only its newest run. On main every push keeps its own verdict, so
+# a failure names the commit that brought it.
 concurrency:
-  group: check-${{ github.ref }}
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:
