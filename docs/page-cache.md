@@ -202,7 +202,7 @@ One rule covers every case:
 - **Inode numbers are still never reused.** `Table.next` only grows, with or without orphan reclamation. So after an orphan is deleted, a later file cannot get its number, and `(device, inode)` in `FramePool.live` cannot name two files during one instance. The design depends on this; the orphan change must keep it, also across a checkpoint that forgets a deleted orphan while the instance stays open.
 - In the implementation after `95360ee`, `LiveFile` and a private mapping's `FileSource` each retain the same StoreFs inode pin used by open descriptions. The reaper checks that pin, not the `Weak<LiveFile>` index (which is for finding the file on writes). A read handle alone is not used as a lifetime guarantee.
 
-**Futex words in a shared file mapping** keep the private key `(space, address)`. Two processes waiting and waking through read-only mappings of one file do not meet. Linux would pair them; no goal program does this and it is listed under deviations.
+**Futex words in a shared file mapping** (superseded on 2026-11-29: they are now keyed by `(device, inode, offset)`, see decisions.md) keep the private key `(space, address)`. Two processes waiting and waking through read-only mappings of one file do not meet. Linux would pair them; no goal program does this and it is listed under deviations.
 
 ## 5. The snapshot cache, translated code, and what stays refused
 
@@ -341,5 +341,5 @@ Details and links are in [references.md](references.md#step-8-follow-up-shared-f
 - Shared file mappings cannot be executable. Only TmpFs files mapped from `O_RDWR` can be made writable (table in §5). A writable TmpFs alias retained by U1 can still take stores beyond EOF; growth does not promote those bytes into the file.
 - A private mapping keeps its snapshot across a later `write()` and across a shrink (kept from step 4).
 - A mapped clean page is never evicted; a process that touches more shared file pages than the pool holds is killed (U4).
-- Futex words in a shared file mapping are keyed per process.
+- Futex words in a shared file mapping are keyed per process (until 2026-11-29; now by file and offset).
 - A read-only shared mapping of a HostFs file uses the lazy snapshot cache (U3). Host-side edits may appear on first touch of a page (or on a later fault after its cached frame is reclaimed), never on a resident frame. This can give one mapping a mixed view, like HostFs `MAP_PRIVATE` today; it is not a whole-file snapshot at `mmap` time.

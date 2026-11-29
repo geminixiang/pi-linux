@@ -5,6 +5,10 @@ use std::sync::atomic::{AtomicU32, Ordering::{Acquire, Release}};
 pub(crate) enum Key {
     Private { mm: u64, address: u64 },
     Shared { frame: u64, offset: u64 },
+    /// A word in a MAP_SHARED file mapping: the file and the byte offset, as
+    /// Linux keys it, so that processes mapping one file meet (POSIX named
+    /// semaphores map /dev/shm files in each process).
+    File { dev: u64, ino: u64, offset: u64 },
 }
 
 #[derive(Clone)]
@@ -23,10 +27,20 @@ fn check_alignment(addr: u64) -> Result<(), i32> {
 impl Mm {
     pub(crate) fn futex_key(&mut self, id: u64, addr: u64, private: bool) -> Result<HeldKey, i32> {
         check_alignment(addr)?;
-        if !private && self.vmas.get(addr).is_some_and(|(_, v)| v.shared.is_some()) {
+        // One lookup: anonymous shared memory keys by frame, a shared file mapping by file and offset.
+        // A private futex (Go, threads) skips the lookup entirely.
+        let (anon_shared, file) = match if private { None } else { self.vmas.get(addr) } {
+            Some((start, v)) => (v.shared.is_some(), v.file_futex_id().zip(v.file_offset()).map(|(id, off)| (id, off + (addr - start)))),
+            None => (false, None),
+        };
+        if anon_shared {
             let prot = self.check(addr, READ)?;
             let frame = self.ensure(addr, prot)? & !FLAGS;
             Ok(HeldKey { key: Key::Shared { frame, offset: addr & FLAGS }, _frame: Some(Arc::new(OwnedPage::retain(&self.pt.pool, frame))) })
+        } else if let Some(((dev, ino), offset)) = file {
+            // The key names the file, not a frame: nothing to retain while queued.
+            self.check(addr, READ)?;
+            Ok(HeldKey { key: Key::File { dev, ino, offset }, _frame: None })
         } else {
             if !private { self.check(addr, READ)?; }
             Ok(HeldKey { key: Key::Private { mm: id, address: addr }, _frame: None })

@@ -31,7 +31,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 
 .PHONY: check check-local
 check: build/step8-shared-map build/vdso-counter build/vdso-clock build/hwcap-absent build/counter-android
-check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages build/read-full build/nofile build/proc-times build/sigsuspend build/epoll-edge build/sock-timeout build/waitid build/statx build/tcp-cork build/udp-options build/sendmsg build/sock-info build/ioctl-unknown build/msync build/fchmodat2 build/sched-yield build/prctl-privs build/statfs-space build/proc-mounts build/sigtimedwait build/unix-socket build/unix-rights
+check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages build/read-full build/nofile build/proc-times build/sigsuspend build/epoll-edge build/sock-timeout build/waitid build/statx build/tcp-cork build/udp-options build/sendmsg build/sock-info build/ioctl-unknown build/msync build/fchmodat2 build/sched-yield build/prctl-privs build/statfs-space build/proc-mounts build/sigtimedwait build/unix-socket build/unix-rights build/futex-shared-file
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
 	./build/t1-mac
@@ -78,6 +78,11 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; \
 		./build/store-embed --copy "$$store" /unix-rights build/unix-rights && \
 		./build/pilinux-mac run --store "$$store" /unix-rights /tmp && ./build/pilinux-mac run --store "$$store" /unix-rights /
+	@store=$$(mktemp -d); trap 'rm -rf "$$store"' EXIT; \
+		./build/store-embed --copy "$$store" /futex-shared-file build/futex-shared-file && \
+		./build/pilinux-mac run --store "$$store" /futex-shared-file /dev/shm /futex-shared-file && \
+		./build/pilinux-mac run --store "$$store" /futex-shared-file /tmp
+	./build/pilinux-mac run --root . /build/futex-shared-file - /tests/guest.ld
 	./build/pilinux-mac run --root . /build/waitid
 	./build/pilinux-mac run --root . /build/tcp-cork
 	./build/pilinux-mac run --root . /build/udp-options
@@ -197,6 +202,9 @@ build/waitid: tests/waitid.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
 build/unix-socket: tests/unix-socket.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
+
+build/futex-shared-file: tests/futex-shared-file.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
 build/unix-rights: tests/unix-rights.c | build

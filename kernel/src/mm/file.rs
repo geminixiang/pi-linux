@@ -30,6 +30,8 @@ impl FileSource {
         Arc::new(Self { reader, st, revision })
     }
 
+    pub(super) fn id(&self) -> (u64, u64) { (self.st.dev, self.st.ino) }
+
     pub(crate) fn identity(&self) -> FileId {
         let st = self.st;
         FileId(st.dev, st.ino, st.size, [st.times[1], st.times[2]], self.revision)

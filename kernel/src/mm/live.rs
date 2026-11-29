@@ -34,6 +34,7 @@ impl LiveFile {
     }
 
     fn key(&self, off: u64) -> LiveKey { (self.dev, self.inode, off / PAGE) }
+    pub(super) fn id(&self) -> (u64, u64) { (self.dev, self.inode) }
     fn end_key(&self) -> LiveKey { (self.dev, self.inode, u64::MAX) }
 
     pub(super) fn is_tmp(&self) -> bool { matches!(self.pages, LivePages::Tmp(_)) }

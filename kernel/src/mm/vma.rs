@@ -21,6 +21,12 @@ impl Vma {
         self.shared_file() && self.live.as_ref().is_none_or(|live| !live.may_write)
     }
 
+    /// (dev, inode) of a MAP_SHARED file mapping, for futex keys.
+    pub(super) fn file_futex_id(&self) -> Option<(u64, u64)> {
+        if let Some(live) = &self.live { return Some(live.file.id()); }
+        self.file.as_ref().filter(|f| f.shared).map(|f| f.file.id())
+    }
+
     pub(super) fn file_offset(&self) -> Option<u64> {
         self.file.as_ref().map(|f| f.offset).or_else(|| self.live.as_ref().map(|l| l.offset))
     }
