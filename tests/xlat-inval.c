@@ -379,6 +379,12 @@ static void *runner(void *arg) {
     return NULL;
 }
 
+static unsigned long long passes_now(void) {
+    unsigned long long sum = 0;
+    for (unsigned i = 0; i <= RUNNERS; i++) sum += atomic_load(&t.passes[i]);
+    return sum;
+}
+
 static void threads(FILE *out) {
     t.w = world_new(2 + FRESH_PAGES);
     t.cache = xl_cache_new(32 << 20);
@@ -405,8 +411,14 @@ static void threads(FILE *out) {
         XlRetired r;
         assert(xl_cache_invalidate(t.cache, Q, PAGE, &r) == XL_RETIRED && r.blocks <= 2);
         blocks += r.blocks;
+        unsigned long long before = passes_now();
         assert(!pthread_rwlock_unlock(&t.stop));
         atomic_store(&t.stopping, false);
+        // Every pass runs Q, so once one has completed Q was translated again
+        // and the next stop retires at least one block. Waiting for it makes
+        // the count below independent of how the runners are scheduled: a
+        // slow machine once left rounds with nothing to retire (CI, ThreadSanitizer).
+        while (passes_now() == before) sched_yield();
     }
     atomic_store(&t.done, true);
     unsigned long long passes = 0, fresh = atomic_load(&t.passes[RUNNERS]);
@@ -417,7 +429,9 @@ static void threads(FILE *out) {
     }
     // No flush happened, so an unchanged position is a block published once.
     assert(entry(t.cache, P) == at[0] && entry(t.cache, P_RET) == at[1] && entry(t.cache, P_BR) == at[2]);
-    assert(returns(first, P, t.version) && returns(first, P_BR, t.version + 100) && blocks > ROUNDS);
+    assert(returns(first, P, t.version));
+    assert(returns(first, P_BR, t.version + 100));
+    assert(blocks >= ROUNDS);
     fprintf(out, "xlat invalidation: %u stops retired %llu blocks under %llu passes (%llu through fresh edges); "
             "every pass ran the current code\n", (unsigned)ROUNDS, (unsigned long long)blocks, passes, fresh);
     xl_cpu_free(first);
@@ -425,8 +439,19 @@ static void threads(FILE *out) {
     world_free(&t.w);
 }
 
+// ThreadSanitizer runs this ten times slower on the CI's Mac (80 to 104 s of
+// the 120, 2026-11-29); the alarm is for a hang, not for a slow machine.
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define CHECK_SECONDS 600
+#endif
+#endif
+#ifndef CHECK_SECONDS
+#define CHECK_SECONDS 120
+#endif
+
 int invalidation_check(FILE *out) {
-    alarm(120);
+    alarm(CHECK_SECONDS);
     edges(out);
     own_pending_links(out);
     page_crossing(out);
