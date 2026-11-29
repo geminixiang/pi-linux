@@ -42,3 +42,6 @@ ptr_as_ptr = "deny"
 ptr_cast_constness = "deny"
 as_ptr_cast_mut = "deny"
 fn_to_numeric_cast_any = "deny"
+# Every unsafe block and impl says which invariant makes it sound (`// SAFETY:`); 941d9a8 was
+# such an invariant, broken. The hot loop (task/run.rs) is exempt in that file, for now.
+undocumented_unsafe_blocks = "deny"

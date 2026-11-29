@@ -48,10 +48,16 @@ pub struct Options<'a> {
 const REAPER_PID: u32 = 1;
 
 pub const XL_ILLEGAL: i32 = 15; // enum XlClass in xlat.h
-pub fn classify(word: u32) -> i32 { unsafe { xl::xl_classify(word) } }
+pub fn classify(word: u32) -> i32 {
+    // SAFETY: a pure function of the word.
+    unsafe { xl::xl_classify(word) }
+}
 
 struct Task {
     image: loader::Image<space::SpaceId>,
+    /// The task's registers. Only its own worker reads or writes them, and only while it holds
+    /// no run lease: inside one they belong to translated code. Other threads only kick a
+    /// running CPU (`Lease`), or bind or flush one whose runners are drained (space.rs).
     state: Arc<xl::State>,
     deadline: Option<Instant>,
     /// A blocking FIFO open in progress (syscall::FifoWait), undone if abandoned.
@@ -62,6 +68,8 @@ struct Task {
 // Only used by Process::running while the kernel lock is held. The Task
 // withdraws the pointer before it can drop State; xl_kick only writes C's atomic.
 struct Lease(*mut xl::Cpu);
+// SAFETY: as above: another thread only passes the pointer to xl_kick, under the kernel lock,
+// while the lease is set and so the CPU alive.
 unsafe impl Send for Lease {}
 
 struct Completion {
@@ -131,6 +139,7 @@ impl Thread {
     }
 
     fn kick(&self) {
+        // SAFETY: a set lease is a live CPU (`Lease`), and xl_kick only stores to its atomic.
         if let Some(Lease(cpu)) = self.running { unsafe { xl::xl_kick(cpu); } }
         if let Some(wake) = &self.host_wait { wake.notify(); }
     }

@@ -105,25 +105,37 @@ fn boundary<T>(inst: Option<&Instance>, op: impl FnOnce() -> Result<T, ApiError>
 fn call(inst: Option<&Instance>, op: impl FnOnce() -> Result<(), ApiError>) -> c_int {
     boundary(inst, op).map_or_else(ApiError::code, |()| 0)
 }
+/// # Safety
+/// `p` is NULL or a NUL-terminated string that outlives 'a and does not change meanwhile.
 unsafe fn bytes<'a>(p: *const c_char) -> Result<&'a [u8], ApiError> {
+    // SAFETY: the function's contract.
     if p.is_null() { Err(ARG) } else { Ok(unsafe { CStr::from_ptr(p) }.to_bytes()) }
 }
+/// # Safety
+/// `p` is NULL or a NULL-terminated array of strings as `bytes` takes them, outliving 'a.
 unsafe fn strings<'a>(mut p: *const *const c_char) -> Result<Vec<&'a [u8]>, ApiError> {
     let mut values = Vec::new();
     if p.is_null() { return Ok(values); }
     let mut left: usize = 2 << 20;
     loop {
+        // SAFETY: the function's contract: `p` is inside the array, at its terminator at most.
         let item = unsafe { *p };
         if item.is_null() { return Ok(values); }
+        // SAFETY: the function's contract, for each entry.
         let value = unsafe { bytes(item) }?;
         left = left.checked_sub(value.len() + 9).ok_or(abi::E2BIG)?;
         values.push(value);
+        // SAFETY: `item` was not the terminator, so the next entry is in the array.
         p = unsafe { p.add(1) };
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
+    // SAFETY: the caller's contract (include/pilinux.h): `out` is NULL or writable, `cfg` is
+    // NULL or a pl_config whose arrays hold nmounts and ndns entries and whose strings are
+    // NUL-terminated, all live across the call. Only `abi`, the first word, is read before
+    // the version is known to match this layout.
     call(None, || unsafe {
         if out.is_null() { return Err(ARG); }
         *out = ptr::null_mut();
@@ -190,12 +202,15 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
 pub extern "C" fn pl_close(handle: *mut Handle) -> c_int {
     if handle.is_null() { return call(None, || Err(ARG)); }
     // Retain a reference for marking failure if closing unwinds.
+    // SAFETY: a non-null handle is one pl_open returned (Box::into_raw), and no call races
+    // its destruction (include/pilinux.h); the caller does not use it after this.
     let h = unsafe { Box::from_raw(handle) };
     call(Some(&h.0), || Ok(h.0.close()?))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_last_error(handle: *const Handle) -> *const c_char {
+    // SAFETY: NULL or a live handle from pl_open, which no call may race destroying.
     let inst = unsafe { handle.as_ref() }.map(|h| h.0.as_ref());
     boundary(inst, || Ok(inst.and_then(Instance::failure).map_or_else(
         || ERROR.with(|e| e.borrow().as_ptr()), error)))
@@ -213,7 +228,11 @@ pub extern "C" fn pl_test_spawn_timed(handle: *const Handle, args: *const Spawn,
 }
 
 fn spawn(handle: *const Handle, args: *const Spawn, out: *mut *mut Proc, measure_cpu: bool) -> c_int {
+    // SAFETY: as in pl_last_error.
     let h = unsafe { handle.as_ref() };
+    // SAFETY: the caller's contract: `out` is NULL or writable; `args` is NULL or a pl_spawn
+    // whose argv and envp are NULL or NULL-terminated arrays of strings and whose cwd is NULL
+    // or a string, all live across the call.
     call(h.map(|h| h.0.as_ref()), || unsafe {
         if out.is_null() { return Err(ARG); }
         *out = ptr::null_mut();
@@ -234,11 +253,13 @@ fn spawn(handle: *const Handle, args: *const Spawn, out: *mut *mut Proc, measure
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_wait(proc: *const Proc, timeout: i64, status: *mut c_int) -> c_int {
+    // SAFETY: NULL or a live process from pl_spawn, not freed while a call uses it.
     let p = unsafe { proc.as_ref() };
     call(p.map(|p| p.instance.as_ref()), || {
         let p = p.ok_or(ARG)?;
         if status.is_null() || timeout < -1 { return Err(ARG); }
         let duration = (timeout >= 0).then(|| Duration::from_millis(timeout as u64));
+        // SAFETY: the caller's contract: a non-null `status` is a writable int.
         unsafe { *status = p.wait(duration)?; }
         Ok(())
     })
@@ -246,10 +267,12 @@ pub extern "C" fn pl_wait(proc: *const Proc, timeout: i64, status: *mut c_int) -
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_test_cpu_ns(proc: *const Proc, out: *mut u64) -> c_int {
+    // SAFETY: as in pl_wait.
     let p = unsafe { proc.as_ref() };
     call(p.map(|p| p.instance.as_ref()), || {
         let p = p.ok_or(ARG)?;
         if out.is_null() { return Err(ARG); }
+        // SAFETY: the caller's contract: a non-null `out` is a writable word.
         unsafe { *out = p.cpu_ns()?; }
         Ok(())
     })
@@ -257,6 +280,8 @@ pub extern "C" fn pl_test_cpu_ns(proc: *const Proc, out: *mut u64) -> c_int {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_test_fsck(path: *const c_char, out: *mut u64) -> c_int {
+    // SAFETY: the caller's contract: `path` is NULL or a string, and a non-null `out` holds
+    // the four words written.
     call(None, || unsafe {
         if out.is_null() { return Err(ARG); }
         let dir = Path::new(OsStr::from_bytes(bytes(path)?));
@@ -270,10 +295,12 @@ pub extern "C" fn pl_test_fsck(path: *const c_char, out: *mut u64) -> c_int {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_test_pool(handle: *const Handle, audit: c_int, out: *mut u64) -> c_int {
+    // SAFETY: as in pl_last_error.
     let h = unsafe { handle.as_ref() };
     call(h.map(|h| h.0.as_ref()), || {
         if out.is_null() { return Err(ARG); }
         let result = h.ok_or(ARG)?.0.test_pool(audit != 0)?;
+        // SAFETY: the caller's contract: a non-null `out` holds two words, the length of `result`.
         unsafe { out.copy_from_nonoverlapping(result.as_ptr(), result.len()); }
         Ok(())
     })
@@ -281,6 +308,7 @@ pub extern "C" fn pl_test_pool(handle: *const Handle, audit: c_int, out: *mut u6
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_kill(proc: *const Proc, signo: c_int) -> c_int {
+    // SAFETY: as in pl_wait.
     let p = unsafe { proc.as_ref() };
     call(p.map(|p| p.instance.as_ref()), || {
         if !(0..=64).contains(&signo) { return Err(ARG); }
@@ -290,11 +318,14 @@ pub extern "C" fn pl_kill(proc: *const Proc, signo: c_int) -> c_int {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_proc_free(proc: *mut Proc) {
+    // SAFETY: a non-null process is one pl_spawn returned (Box::into_raw); the caller frees it
+    // once and uses it no more.
     if !proc.is_null() { let _ = call(None, || { drop(unsafe { Box::from_raw(proc) }); Ok(()) }); }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_test_fault(handle: *const Handle, kind: c_int) -> c_int {
+    // SAFETY: as in pl_last_error.
     let h = unsafe { handle.as_ref() };
     call(h.map(|h| h.0.as_ref()), || Ok(h.ok_or(ARG)?.0.test_fault(kind)?))
 }
@@ -321,6 +352,7 @@ pub extern "C" fn pl_test_abi(out: *mut u64, n: usize) -> c_int {
     ];
     let values: Vec<u64> = layout.into_iter().chain(file::stat_layout()).map(|v| v as u64)
         .chain(constants.into_iter().map(u64::from)).collect();
+    // SAFETY: the caller's contract: `out` holds `n` words, and at most `n` are written.
     unsafe { out.copy_from_nonoverlapping(values.as_ptr(), values.len().min(n)); }
     values.len() as c_int
 }

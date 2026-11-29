@@ -10,6 +10,7 @@ pub(crate) struct Mapping {
 
 impl Mapping {
     pub(crate) fn new(len: usize) -> io::Result<Self> {
+        // SAFETY: an anonymous mapping at an address the host chooses replaces nothing.
         let base = unsafe {
             libc::mmap(
                 std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE,
@@ -22,6 +23,7 @@ impl Mapping {
         if let Some(base) = NonNull::new(base.cast()) {
             Ok(Self { base, len })
         } else {
+            // SAFETY: the mapping was just made and nothing has its address.
             unsafe { libc::munmap(base, len) };
             Err(io::Error::other("host mmap returned a null address"))
         }
@@ -30,6 +32,9 @@ impl Mapping {
 
 impl Drop for Mapping {
     fn drop(&mut self) {
+        // SAFETY: the mapping is this value's own. Its one owner, mm::pt::FramePool, is
+        // shared by Arc with every page table and OwnedPage that hands out frame addresses,
+        // so none of them is left when it drops.
         unsafe { libc::munmap(self.base.as_ptr().cast(), self.len) };
     }
 }

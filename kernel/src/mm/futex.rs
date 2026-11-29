@@ -53,12 +53,16 @@ impl Mm {
         self.ensure(addr, prot).map_err(Fault::for_kernel)?;
         // An aligned Linux futex word can change in translated code while we
         // own the kernel lock. Load it as a single host atomic word.
+        // SAFETY: the address is aligned (checked) and its page present (`ensure`), so the
+        // word is inside one pool frame, which the page table keeps while `self` is borrowed.
+        // Guest accesses to it are host word accesses, single-copy atomic when aligned.
         Ok(unsafe { AtomicU32::from_ptr(self.host_addr(addr).cast()).load(Acquire) })
     }
 
     pub(crate) fn futex_store(&mut self, addr: u64, value: u32) -> Result<Change, Errno> {
         check_alignment(addr)?;
         let change = self.fault(addr, WRITE).map_err(Fault::for_kernel)?;
+        // SAFETY: as in futex_value; the fault made the page present and writable.
         unsafe { AtomicU32::from_ptr(self.host_addr(addr).cast()).store(value, Release); }
         Ok(change)
     }

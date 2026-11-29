@@ -31,7 +31,9 @@ pub(crate) fn read(clock: u64, resolution: bool) -> Result<Duration, Errno> {
     };
     let call = if resolution { libc::clock_getres } else { libc::clock_gettime };
     let mut ts = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: the pointer is to a timespec of this frame, which both calls only write.
     if unsafe { call(id, ts.as_mut_ptr()) } != 0 { return Err(EINVAL); }
+    // SAFETY: the call returned 0, so it filled in the timespec.
     let ts = unsafe { ts.assume_init() };
     if ts.tv_sec < 0 || !(0..1_000_000_000).contains(&ts.tv_nsec) { return Err(EINVAL); }
     #[cfg(target_os = "macos")]

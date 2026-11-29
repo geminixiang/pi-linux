@@ -12,6 +12,7 @@ pub(crate) struct HostFile(File);
 pub(crate) fn open_root(path: &Path) -> Result<HostFile, Errno> {
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| abi::EINVAL)?;
     // The mount source is trusted CLI input, not a guest path.
+    // SAFETY: `path` is a NUL-terminated string that lives across the call.
     let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
     owned(fd)
 }
@@ -22,6 +23,7 @@ pub(crate) fn open_at(parent: &HostFile, name: &CStr, dir: bool) -> Result<HostF
         flags |= libc::O_DIRECTORY;
     }
     // All guest components are opened under their already opened parent, without following links.
+    // SAFETY: `name` is NUL-terminated, and `parent` keeps its descriptor open across the call.
     let fd = unsafe { libc::openat(parent.0.as_raw_fd(), name.as_ptr(), flags) };
     owned(fd)
 }
@@ -33,6 +35,7 @@ pub(crate) fn search_at(parent: &HostFile, name: &CStr) -> Result<HostFile, Errn
     #[cfg(target_os = "macos")]
     const ACCESS: i32 = libc::O_SEARCH;
     let flags = ACCESS | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: as in open_at.
     owned(unsafe { libc::openat(parent.0.as_raw_fd(), name.as_ptr(), flags) })
 }
 
@@ -47,6 +50,7 @@ fn owned(fd: i32) -> Result<HostFile, Errno> {
 
 pub(crate) fn read_link_at(parent: &HostFile, name: &CStr) -> Result<Vec<u8>, Errno> {
     let mut buf = vec![0; abi::PATH_MAX];
+    // SAFETY: readlinkat writes at most buf.len() bytes to `buf`; `name` is NUL-terminated.
     let n = unsafe {
         libc::readlinkat(parent.0.as_raw_fd(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
     };
@@ -62,21 +66,25 @@ pub(crate) fn read_link_at(parent: &HostFile, name: &CStr) -> Result<Vec<u8>, Er
 
 pub(crate) fn stat_at(parent: &HostFile, name: &CStr) -> Result<Stat, Errno> {
     let mut st = std::mem::MaybeUninit::uninit();
+    // SAFETY: fstatat only writes the stat of this frame; `name` is NUL-terminated.
     let ret = unsafe {
         libc::fstatat(parent.0.as_raw_fd(), name.as_ptr(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW)
     };
     if ret < 0 {
         Err(errno())
     } else {
+        // SAFETY: fstatat succeeded, so it filled in the stat.
         Ok(translate_stat(unsafe { st.assume_init() }))
     }
 }
 
 pub(super) fn fstat(fd: i32) -> Result<Stat, Errno> {
     let mut st = std::mem::MaybeUninit::uninit();
+    // SAFETY: fstat only writes the stat of this frame; a bad `fd` is an error.
     if unsafe { libc::fstat(fd, st.as_mut_ptr()) } < 0 {
         Err(errno())
     } else {
+        // SAFETY: fstat succeeded, so it filled in the stat.
         Ok(translate_stat(unsafe { st.assume_init() }))
     }
 }
@@ -133,9 +141,11 @@ pub(crate) struct HostDirent {
 
 impl DirStream {
     pub(crate) fn new(file: &HostFile) -> Result<Self, Errno> {
+        // SAFETY: F_DUPFD_CLOEXEC reads no memory; `file` keeps its descriptor open.
         let fd = unsafe { libc::fcntl(file.0.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
         let dup = owned(fd)?;
         // fdopendir transfers fd ownership on success only.
+        // SAFETY: `fd` is open (owned by `dup`, which closes it if this fails).
         let dir = NonNull::new(unsafe { libc::fdopendir(fd) }).ok_or_else(errno)?;
         let _ = dup.0.into_raw_fd();
         Ok(Self(dir))
@@ -143,6 +153,9 @@ impl DirStream {
 
     pub(crate) fn next(&mut self) -> Result<Option<HostDirent>, Errno> {
         // readdir returns NULL for both end of stream and error.
+        // SAFETY: the DIR* is open and only this &mut self uses it; errno is the calling
+        // thread's. A non-null entry stays valid until the next readdir or closedir on the
+        // stream, which the borrow of self rules out while `entry` is used.
         let entry = unsafe {
             let errno = errno_addr();
             *errno = 0;
@@ -155,6 +168,7 @@ impl DirStream {
         Ok(Some(HostDirent {
             ino: entry.d_ino,
             kind: entry.d_type,
+            // SAFETY: d_name is NUL-terminated within the entry, which is still valid.
             name: unsafe { CStr::from_ptr(entry.d_name.as_ptr()) }.to_bytes().to_vec(),
         }))
     }
@@ -168,8 +182,17 @@ impl Drop for DirStream {
 }
 
 #[cfg(target_os = "macos")]
-unsafe fn errno_addr() -> *mut libc::c_int { unsafe { libc::__error() } }
+unsafe fn errno_addr() -> *mut libc::c_int {
+    // SAFETY: no precondition; it returns the calling thread's errno.
+    unsafe { libc::__error() }
+}
 #[cfg(target_os = "android")]
-unsafe fn errno_addr() -> *mut libc::c_int { unsafe { libc::__errno() } }
+unsafe fn errno_addr() -> *mut libc::c_int {
+    // SAFETY: no precondition; it returns the calling thread's errno.
+    unsafe { libc::__errno() }
+}
 #[cfg(target_os = "linux")]
-unsafe fn errno_addr() -> *mut libc::c_int { unsafe { libc::__errno_location() } }
+unsafe fn errno_addr() -> *mut libc::c_int {
+    // SAFETY: no precondition; it returns the calling thread's errno.
+    unsafe { libc::__errno_location() }
+}

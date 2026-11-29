@@ -21,7 +21,7 @@ pub(super) struct FramePool {
     file: BTreeMap<PageKey, u64>,
 }
 
-// The reservation owns raw bytes, not Rust references. A frame cannot be
+// SAFETY: the reservation owns raw bytes, not Rust references. A frame cannot be
 // recycled while any page table owns it. All allocation state is under the
 // pool mutex; translated code accesses only frames already installed in its mm.
 unsafe impl Send for FramePool {}
@@ -68,7 +68,9 @@ impl FramePool {
         let index = if let Some(Reverse(index)) = self.free.pop() {
             debug_assert_eq!(self.refs[index], 0);
             self.refs[index] = 1;
+            // SAFETY: `index` was a frame of the reservation (refs has one entry per frame made).
             let frame = unsafe { self.mapping.base.as_ptr().add(index * PAGE as usize) };
+            // SAFETY: a free frame: no page table or OwnedPage holds it, so nothing else uses it.
             unsafe { ptr::write_bytes(frame, 0, PAGE as usize) };
             return Ok(frame as u64);
         } else {
@@ -76,6 +78,8 @@ impl FramePool {
             self.refs.push(1);
             self.refs.len() - 1
         };
+        // SAFETY: `available` counted a frame never handed out, so `index` is inside the
+        // reservation; it is demand-zero, so it needs no clearing.
         Ok(unsafe { self.mapping.base.as_ptr().add(index * PAGE as usize) } as u64)
     }
 
@@ -114,6 +118,8 @@ impl FramePool {
 
     fn copy_frame(&mut self, old: u64) -> Result<u64, Errno> {
         let frame = self.alloc()?;
+        // SAFETY: `old` is a frame of this pool the caller holds, `frame` a new one: whole pages,
+        // distinct. Guests sharing `old` may access it meanwhile, by raw accesses only (design.md §2).
         unsafe { ptr::copy_nonoverlapping((old & !FLAGS) as *const u8, frame as *mut u8, PAGE as usize) };
         self.release(old);
         Ok(frame | (old & FLAGS))
@@ -245,6 +251,7 @@ impl PageTable {
             if let Some(&frame) = pool.file.get(&key) { frame } else {
                 let frame = pool.alloc()?;
                 // The new frame is unobservable until installed in a page table.
+                // SAFETY: as just said; `bytes` is at most one page (backing.load).
                 unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), frame as *mut u8, bytes.len()); }
                 pool.file.insert(key, frame);
                 frame
@@ -382,6 +389,8 @@ fn visit(
 // C lock-free walkers can mark CODE. Destructive updates and reclamation
 // require the mm's run leases to be drained.
 fn slot(table: u64, index: u64) -> &'static AtomicU64 {
+    // SAFETY: as just said: `table` is an installed table frame, so the 512 aligned words are
+    // there; the 'static is wider than true, and every caller uses the slot within one walk.
     unsafe { &*(table as *const AtomicU64).add((index & 511) as usize) }
 }
 

@@ -55,6 +55,9 @@ impl LiveFile {
                 let at = off.max(base);
                 let n = (end.min(base + PAGE) - at) as usize;
                 published += n as u64;
+                // SAFETY: `frame` is a live page of the pool, kept by the pool's index while its
+                // mutex is held; the `n` bytes stay inside it and inside `bytes`. Guests that map
+                // the file may read the page meanwhile, through raw accesses only (design.md §2).
                 unsafe {
                     std::ptr::copy_nonoverlapping(bytes.as_ptr().add((at - off) as usize),
                         (frame as *mut u8).add((at - base) as usize), n);
@@ -71,12 +74,14 @@ impl LiveFile {
         let mut pool = self.pool.0.lock().unwrap();
         let tail = (size % PAGE) as usize;
         if tail != 0 && let Some(&frame) = pool.live.get(&self.key(size)) {
+            // SAFETY: as in publish: an indexed frame under the mutex; `tail` < PAGE.
             unsafe { std::ptr::write_bytes((frame as *mut u8).add(tail), 0, PAGE as usize - tail); }
         }
         let mut discard = Vec::new();
         for (&key, &frame) in pool.live.range(self.key(super::page_up(size).unwrap())..=self.end_key()) {
             if pool.shared(frame) {
                 // A retained zero page must stay indexed so regrowth publishes into it.
+                // SAFETY: as in publish.
                 unsafe { std::ptr::write_bytes(frame as *mut u8, 0, PAGE as usize); }
             } else { discard.push(key); }
         }
@@ -94,6 +99,7 @@ impl LiveFile {
                 let pool = self.pool.0.lock().unwrap();
                 pool.live.range(self.key(0)..=self.end_key()).map(|(&(_, _, index), &frame)| {
                     let mut bytes = [0; PAGE as usize];
+                    // SAFETY: as in publish; one whole frame into a page-sized array.
                     unsafe { std::ptr::copy_nonoverlapping(frame as *const u8, bytes.as_mut_ptr(), bytes.len()); }
                     (index * PAGE, pool.ref_count(frame), bytes)
                 }).collect()
@@ -119,6 +125,7 @@ impl LiveFile {
             pool = self.pool.0.lock().unwrap();
             if let Some(&frame) = pool.live.get(&key) { frame } else {
                 let frame = pool.alloc()?;
+                // SAFETY: a new frame, which no page table has yet; `bytes` is one page.
                 unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), frame as *mut u8, bytes.len()); }
                 pool.live.insert(key, frame);
                 let cached = pool.live.len();

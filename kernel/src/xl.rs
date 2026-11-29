@@ -122,13 +122,17 @@ pub(crate) struct State {
 }
 
 pub(crate) struct CacheOwner(NonNull<Cache>, Option<Arc<MemoryTrace>>, bool);
-// Concurrent xl_run calls share published blocks and lock on a miss. All
-// other arena operations require exclusive access or immutable metadata.
+// SAFETY: concurrent xl_run calls share published blocks and take the translator's lock on
+// a miss. Every other arena operation runs with the space's runners drained
+// (task/space.rs `flush`) or reads metadata that does not change.
 unsafe impl Send for CacheOwner {}
+// SAFETY: as for Send.
 unsafe impl Sync for CacheOwner {}
 impl CacheOwner {
     pub fn new(dual: bool) -> Result<Self, Errno> {
         let mut error = 0;
+        // SAFETY: C writes `error`, an int of this frame, only; the cache it returns has one
+        // owner, the CacheOwner made from it.
         let p = unsafe { xl_cache_new_mode(ARENA_BYTES, dual.into(), &mut error) };
         let Some(p) = NonNull::new(p) else {
             // The Android and guest errno ABIs are both Linux aarch64. Keep the
@@ -143,12 +147,17 @@ impl CacheOwner {
     pub fn as_ptr(&self) -> *mut Cache { self.0.as_ptr() }
     pub fn counted(&self) -> bool { self.2 }
     pub fn enable_counts(&mut self) {
+        // SAFETY: the cache lives while self does. C sets the flag only before the first
+        // translation; task::cache::fresh calls this before any CPU is bound to the arena.
         unsafe { xl_cache_enable_counts(self.as_ptr()); }
         self.2 = true;
     }
     pub fn memory_trace(&self) -> Option<&Arc<MemoryTrace>> { self.1.as_ref() }
     pub fn watch(&mut self, trace: &Arc<MemoryTrace>) {
         let ptr = self.as_ptr();
+        // SAFETY: C keeps the trace's address as the observer's context; self.1 holds an Arc of
+        // it past xl_cache_free in drop, so it outlives every call. xlat.h asks for a fresh
+        // cache: fresh() is the only caller.
         let bytes = unsafe { xl_cache_observe(ptr, memory::arena, Arc::as_ptr(trace).cast()) };
         trace.record(format_args!("alloc\t{ptr:p}\t{ARENA_BYTES}\t{bytes}"));
         self.1 = Some(trace.clone());
@@ -158,12 +167,17 @@ impl Drop for CacheOwner {
     fn drop(&mut self) {
         let ptr = self.as_ptr();
         if let Some(trace) = self.memory_trace() { trace.record(format_args!("free\t{ptr:p}")); }
+        // SAFETY: the cache is this owner's, shared only through the Arc of task::cache::Arena:
+        // the last space or idle slot has let go of it. A CPU still bound to it runs no more
+        // before it is bound again (Space::attach) or freed, and xl_cpu_free does not read it.
         unsafe { xl_cache_free(ptr); }
     }
 }
-// The worker owns execution. The kernel shares ownership of the allocation
-// so it can kick a running CPU, or bind/flush it only when it isn't running.
+// SAFETY: the worker owns execution. The kernel shares the allocation so that it can kick a
+// running CPU (xl_kick only stores to an atomic), and binds or flushes one only while it is
+// not running: its task holds no run lease, or the space's runners are drained.
 unsafe impl Send for State {}
+// SAFETY: as for Send.
 unsafe impl Sync for State {}
 
 impl State {
@@ -175,6 +189,7 @@ impl State {
             offset_of!(Cpu, v), offset_of!(Cpu, fault_addr), offset_of!(Cpu, fault_access),
             offset_of!(Cpu, insn)].map(|v| v as u32);
         // State owns the C allocation; the run loop borrows it.
+        // SAFETY: `offsets` is an array of offsets.len() words; the new CPU has no other user yet.
         unsafe {
             if xl_abi_check(offsets.as_ptr(), offsets.len()) == 0 { return Err(EINVAL); }
             let cpu = NonNull::new(xl_cpu_new()).ok_or(ENOMEM)?;
@@ -185,6 +200,8 @@ impl State {
 }
 impl Drop for State {
     fn drop(&mut self) {
+        // SAFETY: the last Arc is gone, so no space lists this CPU, and its task withdrew the
+        // Lease that let other threads kick it (task.rs `Lease`) before letting go.
         unsafe { xl_cpu_free(self.cpu.as_ptr()); }
     }
 }

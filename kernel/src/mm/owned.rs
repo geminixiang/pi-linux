@@ -27,11 +27,15 @@ impl OwnedPage {
 
     pub(crate) fn read(&self, offset: usize, out: &mut [u8]) {
         assert!(offset + out.len() <= PAGE as usize);
+        // SAFETY: this value holds a reference on the frame, so it stays allocated; the range is
+        // inside it (asserted). A guest mapping the page may access it meanwhile, through raw
+        // accesses only (design.md §2).
         unsafe { std::ptr::copy_nonoverlapping((self.frame as *const u8).add(offset), out.as_mut_ptr(), out.len()); }
     }
 
     pub(crate) fn write(&mut self, offset: usize, bytes: &[u8]) {
         assert!(offset + bytes.len() <= PAGE as usize);
+        // SAFETY: as in read.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), (self.frame as *mut u8).add(offset), bytes.len()); }
     }
 
@@ -39,6 +43,7 @@ impl OwnedPage {
 
     pub(super) fn zero(&mut self, start: usize, end: usize) {
         assert!(start <= end && end <= PAGE as usize);
+        // SAFETY: as in read.
         unsafe { std::ptr::write_bytes((self.frame as *mut u8).add(start), 0, end - start); }
     }
 }

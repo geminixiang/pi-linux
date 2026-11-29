@@ -27,12 +27,14 @@ impl Socket {
     fn adopt(fd: i32) -> Result<Arc<Self>, Errno> {
         result(fd)?;
         let socket = Self {
+            // SAFETY: `result` passed, so `fd` is a new descriptor that nothing else owns.
             fd: unsafe { OwnedFd::from_raw_fd(fd) },
             #[cfg(target_os = "macos")]
             emulated: Default::default(),
         };
         #[cfg(target_os = "macos")]
         {
+            // SAFETY: F_SETFD reads no memory.
             result(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
             stdio::nonblocking(fd, stdio::status_flags(fd)?)?;
             socket.set_int(libc::SOL_SOCKET, libc::SO_NOSIGPIPE, 1)?;
@@ -48,26 +50,33 @@ impl Socket {
         };
         #[cfg(not(target_os = "macos"))]
         let kind = kind | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+        // SAFETY: socket reads no memory.
         Self::adopt(unsafe { libc::socket(family, kind, proto) })
     }
 
     pub(crate) fn bind(&self, addr: &Address) -> Result<(), Errno> {
+        // SAFETY: `addr` is initialized storage of at least addr.len() bytes (socket/address.rs).
         result(unsafe { libc::bind(self.as_raw_fd(), addr.ptr(), addr.len()) })
     }
 
     pub(crate) fn connect(&self, addr: &Address) -> Result<(), Errno> {
+        // SAFETY: as in bind.
         result(unsafe { libc::connect(self.as_raw_fd(), addr.ptr(), addr.len()) })
     }
 
     pub(crate) fn listen(&self, backlog: i32) -> Result<(), Errno> {
+        // SAFETY: listen reads no memory.
         result(unsafe { libc::listen(self.as_raw_fd(), backlog.max(0)) })
     }
 
     pub(crate) fn accept(&self) -> Result<(Arc<Self>, Address), Errno> {
         let mut addr = Address::empty();
         let (ptr, len) = addr.output();
+        // SAFETY: `ptr` and `len` are `addr`'s storage and its size: the host writes at most
+        // that many bytes there and the length it would have needed into `len`.
         #[cfg(target_os = "macos")]
         let fd = unsafe { libc::accept(self.as_raw_fd(), ptr, len) };
+        // SAFETY: as for accept above.
         #[cfg(not(target_os = "macos"))]
         let fd = unsafe { libc::accept4(self.as_raw_fd(), ptr, len, libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) };
         Ok((Self::adopt(fd)?, addr))
@@ -77,12 +86,14 @@ impl Socket {
         let mut addr = Address::empty();
         let (ptr, len) = addr.output();
         let op = if peer { libc::getpeername } else { libc::getsockname };
+        // SAFETY: as in accept: `addr`'s storage and its size.
         result(unsafe { op(self.as_raw_fd(), ptr, len) })?;
         Ok(addr)
     }
 
     pub(crate) fn shutdown(&self, how: i32) -> Result<(), Errno> {
         let how = match how { 0 => libc::SHUT_RD, 1 => libc::SHUT_WR, 2 => libc::SHUT_RDWR, _ => return Err(EINVAL) };
+        // SAFETY: shutdown reads no memory.
         result(unsafe { libc::shutdown(self.as_raw_fd(), how) })
     }
 
@@ -94,6 +105,8 @@ impl Socket {
         // Darwin's SO_NOSIGPIPE is enabled on creation (including accept).
         #[cfg(not(target_os = "macos"))]
         { host |= libc::MSG_NOSIGNAL; }
+        // SAFETY: the host reads data.len() bytes of `data`, and the address as in bind, or
+        // none (null, 0).
         size(unsafe { libc::sendto(self.as_raw_fd(), data.as_ptr().cast(), data.len(), host, ptr, len) })
     }
 
@@ -102,6 +115,7 @@ impl Socket {
         let (ptr, len) = addr.output();
         let mut iov = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
         // No ancillary buffer: kernel must never place native descriptors in guest data.
+        // SAFETY: msghdr is integers and pointers, for which zero is valid (no buffers, no control).
         let mut hdr: libc::msghdr = unsafe { std::mem::zeroed() };
         hdr.msg_name = ptr.cast();
         hdr.msg_namelen = *len;
@@ -109,6 +123,8 @@ impl Socket {
         hdr.msg_iovlen = 1;
         let host = (if flags & 1 != 0 { libc::MSG_OOB } else { 0 }) |
                    (if flags & 2 != 0 { libc::MSG_PEEK } else { 0 });
+        // SAFETY: `hdr` names `data` through `iov` and `addr`'s storage with its size, all live
+        // across the call; with no control buffer the host passes no descriptors.
         let n = size(unsafe { libc::recvmsg(self.as_raw_fd(), &mut hdr, host) })?;
         *len = hdr.msg_namelen;
         let out_flags = (if hdr.msg_flags & libc::MSG_TRUNC != 0 { 0x20 } else { 0 }) |

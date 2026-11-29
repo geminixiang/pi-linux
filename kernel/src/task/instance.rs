@@ -372,8 +372,11 @@ impl Instance {
                 TEST_WILD => {
                     let arena = cache::fresh(inst.config.dual, false, None, false)?;
                     let state = xl::State::new(inst.config.fault_guard)?;
+                    // SAFETY: a new CPU and arena, used by this thread only and both alive to the
+                    // end of the test; xl_test_wild needs no page table.
                     unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), std::ptr::null(), arena.as_ptr()); }
                     let mut detail = 0;
+                    // SAFETY: as for the bind; C writes `detail`, an int of this frame.
                     match unsafe { xl::xl_test_wild(state.cpu.as_ptr(), &mut detail) } {
                         xl::GUARD_FAULT => {
                             inst.fail(format!("fault guard caught host signal {detail} in generated code"));

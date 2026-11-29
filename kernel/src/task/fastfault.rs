@@ -38,6 +38,8 @@ impl FastFaults {
 
     pub(super) fn fault(&self, mm: &MmLock, cpu: *mut xl::Cpu) -> Fast {
         // No other worker writes the fault fields while this task holds its lease.
+        // SAFETY: `cpu` is this worker's task, just returned from xl_run: translated code is
+        // not running, and other threads only kick it.
         let (addr, access) = unsafe { ((*cpu).fault_addr, (*cpu).fault_access) };
         if access & xl::ALIGN_FAULT != 0 { return Fast::Locked; }
         let _phase = crate::profile::scope(crate::profile::FAULT);

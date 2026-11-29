@@ -168,7 +168,9 @@ impl Disk {
     /// Space of the host file system under the store, in 4 KiB blocks.
     pub fn host_space(&self) -> Option<[u64; 5]> {
         let path = std::ffi::CString::new(self.obj.as_os_str().as_encoded_bytes()).ok()?;
+        // SAFETY: statvfs is integers only, for which zero is valid.
         let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `path` is NUL-terminated; statvfs writes only `st`, of this frame.
         if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 { return None; }
         let unit = st.f_frsize as u64;
         let blocks = |n: u64| n.saturating_mul(unit) / 4096;

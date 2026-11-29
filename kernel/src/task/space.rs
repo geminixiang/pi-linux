@@ -64,6 +64,9 @@ impl Space {
         let cpu = state.cpu.as_ptr();
         let mm = self.mm.lock();
         let (base, len) = mm.pool_bounds();
+        // SAFETY: `state` is a task joining the space, new or in its own execve: it holds no
+        // lease, so nothing else uses its registers (`Task::state`). The pool and the arena
+        // outlive the binding: the space holds both (its mm holds the pool).
         unsafe {
             *cpu = regs;
             xl::xl_cpu_set_pool(cpu, base.cast(), len);
@@ -99,18 +102,25 @@ impl Space {
         if detach {
             let next = cache::fresh(dual, profile, self.arena.memory_trace(), self.arena.counted())?;
             for state in self.cpus.values() {
+                // SAFETY: the runners are drained (asserted above), and the space holds `next`
+                // from here on.
                 unsafe { xl::xl_cpu_bind(state.cpu.as_ptr(), mm.root(), next.as_ptr()); }
             }
             if let Some(trace) = next.memory_trace() { trace.record(format_args!("move\t{}\t{:p}", self.id.0, next.as_ptr())); }
             self.arena = next;
         } else {
             if change.flush_tlb {
+                // SAFETY: the runners are drained.
                 for state in self.cpus.values() { unsafe { xl::xl_tlb_flush(state.cpu.as_ptr()); } }
             }
+            // SAFETY: the runners are drained, and the arena is this space's alone (two owners
+            // would have detached above).
             if whole { unsafe { xl::xl_cache_flush(previous); } }
             else if let Code::Pages(ranges) = change.code {
                 for &(start, end) in ranges.as_slice() {
                     let mut retired = xl::Retired::default();
+                    // SAFETY: as for the whole flush: not `whole` means one owner and no code
+                    // shared by fork; C writes `retired`, of this frame.
                     let result = unsafe { xl::xl_cache_invalidate(previous, start, end - start, &mut retired) };
                     if let Some(trace) = self.arena.memory_trace() {
                         let xl::Retired { pages, blocks, bytes } = retired;
@@ -165,6 +175,8 @@ impl Instance {
         let space = &mut k.spaces[id];
         let with_runner = !space.leases.drained();
         for runner in space.leases.stop(tid) {
+            // SAFETY: a runner holds a lease, so its CPU is alive (the space holds its State);
+            // xl_kick only stores to its atomic.
             unsafe { xl::xl_kick(space.cpus[&runner].cpu.as_ptr()); }
         }
         if !k.spaces[id].leases.drained() {
@@ -261,11 +273,16 @@ mod tests {
     /// returns the guest's x0.
     fn run(space: &mut Space, tid: u32, pc: u64) -> u64 {
         let cpu = space.cpus[&tid].cpu.as_ptr();
+        // SAFETY: the space's one CPU runs on this thread only (here and in the tests below),
+        // bound by `sole_space` to the space's page table and arena, which the space holds.
         unsafe { (*cpu).pc = pc; }
         loop {
+            // SAFETY: as above.
             let event = unsafe { xl::xl_run(cpu) };
+            // SAFETY: as above.
             let (addr, access) = unsafe { ((*cpu).fault_addr, (*cpu).fault_access as u8) };
             let change = match event {
+                // SAFETY: as above.
                 xl::SYSCALL => return unsafe { (*cpu).x[0] },
                 xl::FAULT => space.mm.lock().fault(addr, access).unwrap(),
                 xl::CODE_WRITABLE => space.mm.lock().protect_code(addr).unwrap(),
@@ -277,6 +294,7 @@ mod tests {
 
     fn published(space: &Space) -> u64 {
         let mut stats = [0; 2];
+        // SAFETY: C writes two words to `stats`; nothing runs on the arena meanwhile.
         unsafe { xl::xl_cache_stats(space.arena.as_ptr(), stats.as_mut_ptr()); }
         stats[0]
     }
@@ -332,6 +350,7 @@ mod tests {
         mm.copy_out(a + 2 * PAGE, &[0; 8]).unwrap();
         let (mut spaces, id) = sole_space(mm);
         let space = &mut spaces[id];
+        // SAFETY: as in `run`: the CPU is not running.
         unsafe { (*space.cpus[&1].cpu.as_ptr()).x[2] = a + 2 * PAGE; }
         assert_eq!(run(space, 1, a + PAGE), 2);
         let mut rounds = 0;
@@ -381,6 +400,7 @@ mod tests {
         space.flush(change, false, false, Cause::Syscall(abi::MUNMAP)).unwrap();
         assert_ne!(space.arena.as_ptr(), addr);
         for (&tid, state) in &space.cpus {
+            // SAFETY: as in `run`: no CPU is running.
             assert_eq!(unsafe { (*state.cpu.as_ptr()).x[0] }, u64::from(tid));
         }
         space.leases.resume(1);

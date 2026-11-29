@@ -9,6 +9,7 @@ use std::sync::Arc;
 #[cfg(target_os = "android")]
 fn reserve(f: &File, off: u64, end: u64, _: u64) -> io::Result<()> {
     use std::os::fd::AsRawFd;
+    // SAFETY: posix_fallocate reads no memory; `f` keeps the descriptor open.
     let err = unsafe { libc::posix_fallocate(f.as_raw_fd(), off as i64, (end - off) as i64) };
     if err == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(err)) }
 }

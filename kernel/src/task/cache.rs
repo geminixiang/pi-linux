@@ -41,8 +41,11 @@ impl space::Space {
         let cache = self.arena.as_ptr();
         // Idle arenas predate the mm. Fault in translated pages before asking C
         // to validate full bytes and restore CODE protection for direct chains.
+        // SAFETY: with no buffer C only counts; the arena is this space's, and its one task
+        // is in execve (no runner).
         let len = unsafe { xl::xl_cache_saved_pages(cache, std::ptr::null_mut(), 0) };
         let mut pages = vec![0; len];
+        // SAFETY: C writes at most pages.len() words to `pages`.
         unsafe { xl::xl_cache_saved_pages(cache, pages.as_mut_ptr(), pages.len()); }
         let mut faulted = 0;
         let mut first = None;
@@ -54,6 +57,7 @@ impl space::Space {
             }
         }
         drop(mm);
+        // SAFETY: the task is the caller, in execve, bound to this arena (`Task::state`).
         let hit = unsafe { xl::xl_cache_reuse(task.state.cpu.as_ptr()) };
         if let Some(trace) = self.arena.memory_trace() {
             if let Some((va, errno)) = first { trace.record(format_args!("reuse_faults\t{cache:p}\t{faulted}\t{va:#x}\t{errno}")); }
@@ -66,9 +70,11 @@ impl space::Space {
 /// image with the same key. Needs no lock: nobody else can reach the arena
 /// (A2 of docs/kernel-lock.md takes it outside the kernel lock at exit).
 pub(super) fn snapshot(task: &Task, arena: &Arena) -> bool {
+    // SAFETY: the task alone owns the arena (above) and is not running.
     let saved = unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) };
     if let Some(trace) = arena.memory_trace() {
         let cache = arena.as_ptr();
+        // SAFETY: with no buffer C only counts.
         let pages = unsafe { xl::xl_cache_saved_pages(cache, std::ptr::null_mut(), 0) };
         trace.record(format_args!("snapshot\t{cache:p}\t{saved}\t{pages}"));
     }
@@ -77,9 +83,11 @@ pub(super) fn snapshot(task: &Task, arena: &Arena) -> bool {
 
 pub(super) fn fresh(dual: bool, profile: bool, trace: Option<&Arc<profile::memory::MemoryTrace>>, counted: bool) -> Result<Arena, Errno> {
     let mut arena = xl::CacheOwner::new(dual)?;
+    // SAFETY: a new arena, before any CPU is bound to it.
     unsafe { xl::xl_cache_set_regprof(arena.as_ptr(), profile.into()); }
     if counted { arena.enable_counts(); }
     if let Some(mix) = profile::xlat::tags(counted).filter(|_| !profile) {
+        // SAFETY: as above.
         unsafe { xl::xl_cache_enable_tags(arena.as_ptr(), mix.into()); }
     }
     if let Some(trace) = trace.filter(|t| t.records_events()) { arena.watch(trace); }

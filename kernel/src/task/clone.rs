@@ -38,6 +38,8 @@ impl Instance {
         let child = k.next_pid;
         let next = child.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(EAGAIN)?;
         let pid = k.threads[&tid].pid;
+        // SAFETY: `parent` is the calling task, in a system call: this worker, without a lease
+        // (`Task::state`).
         let mut regs = unsafe { *parent.state.cpu.as_ptr() };
         regs.x[0] = 0;
         regs.sp = stack;

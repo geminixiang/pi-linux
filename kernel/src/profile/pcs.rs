@@ -31,6 +31,8 @@ impl Pcs {
     /// translated code by the time its PC is read counts as moved.
     pub(crate) fn sample(&mut self, thread: &AtomicU32, phase: &AtomicUsize, share: f64) {
         let mut s = xl::Sample { pc: 0, guest_pc: 0, symbol: std::ptr::null(), tag: 0, words: 0, mix: [0; 32] };
+        // SAFETY: C writes `s`, of this frame. A thread that has exited makes thread_get_state
+        // fail (kind 0), not fault.
         let kind = unsafe { xl::xl_prof_sample(thread.load(Relaxed), &mut s) };
         if phase.load(Relaxed) & super::PHASE_MASK != super::CODE { self.moved += share; return; }
         match kind {
@@ -45,6 +47,8 @@ impl Pcs {
             }
             2 => {
                 let name = if s.symbol.is_null() { "?".into() }
+                    // SAFETY: a symbol name from dladdr: NUL-terminated, in an image that stays
+                    // loaded (this library or the system's).
                     else { unsafe { std::ffi::CStr::from_ptr(s.symbol) }.to_string_lossy().into_owned() };
                 *self.symbols.entry(name).or_default() += share;
             }

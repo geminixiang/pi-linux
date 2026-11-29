@@ -48,6 +48,7 @@ pub(super) fn build(
     for (slot, value) in vars[..env.len()].iter_mut().zip(env).rev() { *slot = string(mm, &mut sp, bottom, value)?; }
     for (slot, value) in args[..argv.len()].iter_mut().zip(argv).rev() { *slot = string(mm, &mut sp, bottom, value)?; }
     // The translator owns the intersection of host and validated features.
+    // SAFETY: no precondition; it reads host features detected once.
     let caps = unsafe { crate::xl::xl_guest_hwcap() };
     let [uid, euid, gid, egid] = ids.map(u64::from);
     let aux_at = words.len() * 8;

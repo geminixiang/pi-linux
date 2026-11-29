@@ -19,6 +19,8 @@ pub(crate) struct Vdso {
 
 fn counter() -> u64 {
     let ticks: u64;
+    // SAFETY: reads the virtual counter into a register and touches no memory or flags. EL0
+    // may read it on the hosts the vDSO is used on (build/counter-android checks a new one).
     unsafe { std::arch::asm!("isb", "mrs {0}, cntvct_el0", out(reg) ticks, options(nostack, preserves_flags)); }
     ticks
 }
@@ -33,6 +35,7 @@ impl Vdso {
         let tested = cfg!(any(target_os = "macos", target_os = "android"));
         if !tested || std::env::var_os("PL_DISABLE_VDSO").is_some() { return Ok(None); }
         let hz: u64;
+        // SAFETY: as in `counter`, for the counter's frequency.
         unsafe { std::arch::asm!("mrs {0}, cntfrq_el0", out(reg) hz, options(nostack, preserves_flags)); }
         if !(1_000_000..=8_000_000_000).contains(&hz) { return Err(crate::abi::ENOTSUP); }
         let (mapping, frame) = mm.new_vvar()?;
@@ -50,6 +53,8 @@ impl Vdso {
         // The frame is aligned, zeroed, and held by the writer and the
         // read-only mappings. All shared words are naturally aligned atomics.
         let words = self.frame.vvar_address() as *const AtomicU64;
+        // SAFETY: as just said; `i` is below the page's 512 words at every call site, and
+        // self.frame keeps the page while the reference (tied to &self) lives.
         unsafe { &*words.add(i) }
     }
 

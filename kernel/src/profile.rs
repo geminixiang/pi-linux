@@ -39,10 +39,17 @@ thread_local! { static SLOT: Cell<*const Slot> = const { Cell::new(std::ptr::nul
 
 pub(crate) struct Scope(*const AtomicUsize, usize);
 impl Drop for Scope {
-    fn drop(&mut self) { if let Some(slot) = unsafe { self.0.as_ref() } { slot.store(self.1, Relaxed); } }
+    fn drop(&mut self) {
+        // SAFETY: null, or the phase of this thread's slot, made by `scope` while the thread was
+        // registered. Scopes are locals of the worker, which drops them before its Worker,
+        // and the Profiler (with its slots) outlives the worker through the instance's Arc.
+        if let Some(slot) = unsafe { self.0.as_ref() } { slot.store(self.1, Relaxed); }
+    }
 }
 
 pub(crate) fn scope(id: usize) -> Scope {
+    // SAFETY: SLOT is null, or this thread's slot while its Worker lives (`Profiler::worker`
+    // sets it, Worker's drop clears it), and the slots outlive every worker.
     let Some(slot) = (unsafe { SLOT.with(Cell::get).as_ref() }) else { return Scope(std::ptr::null(), 0); };
     let old = slot.phase.load(Relaxed);
     let outer = old & PHASE_MASK;
@@ -56,6 +63,7 @@ pub(crate) fn scope(id: usize) -> Scope {
 }
 
 pub(crate) fn fault(kind: Fault) -> Scope {
+    // SAFETY: as in `scope`.
     let Some(slot) = (unsafe { SLOT.with(Cell::get).as_ref() }) else { return Scope(std::ptr::null(), 0); };
     if slot.phase.load(Relaxed) != FAULT { return Scope(std::ptr::null(), 0); }
     slot.faults[kind as usize].fetch_add(1, Relaxed);
@@ -67,6 +75,7 @@ pub(crate) fn lock_scope(caller: lock::Caller) -> Scope { scope(LOCK | (caller.i
 
 pub(crate) extern "C" fn translation(active: i32) {
     SLOT.with(|p| {
+        // SAFETY: as in `scope`; C calls this on the worker's own thread, inside xl_run_profile.
         if let Some(slot) = unsafe { p.get().as_ref() } { slot.phase.store(match active { 1 => TRANSLATE, 2 => TRANSLATOR_LOCK, 3 => CODE, _ => DISPATCH }, Relaxed); }
     });
 }
@@ -240,6 +249,7 @@ impl Profiler {
     pub(crate) fn worker(&self) -> Option<Worker<'_>> {
         let slot = self.slots.iter().find(|a| a.phase.compare_exchange(0, OTHER, Relaxed, Relaxed).is_ok())?;
         SLOT.with(|p| p.set(slot));
+        // SAFETY: no precondition; it names the calling thread.
         slot.thread.store(unsafe { crate::xl::xl_prof_thread_self() }, Relaxed);
         Some(Worker(slot))
     }

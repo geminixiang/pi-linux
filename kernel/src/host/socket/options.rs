@@ -57,6 +57,7 @@ fn option(level: i32, name: i32) -> Result<(i32, i32), Errno> {
 
 impl Socket {
     pub(super) fn set_int(&self, level: i32, name: i32, value: i32) -> Result<(), Errno> {
+        // SAFETY: the host reads the 4 bytes of `value`.
         result(unsafe { libc::setsockopt(self.as_raw_fd(), level, name, (&raw const value).cast(), 4) })
     }
 
@@ -75,6 +76,7 @@ impl Socket {
     pub(crate) fn take_error(&self) -> Result<Option<Errno>, Errno> {
         let mut value: i32 = 0;
         let mut len = 4;
+        // SAFETY: the host writes at most `len` (4) bytes to `value`, an i32.
         result(unsafe { libc::getsockopt(self.as_raw_fd(), libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut value).cast(), &mut len) })?;
         Ok(Self::pending_error(value))
     }
@@ -89,6 +91,7 @@ impl Socket {
         let (host_level, host_name) = option(level, name)?;
         let mut value: i32 = 0;
         let mut len = 4;
+        // SAFETY: as in take_error.
         result(unsafe { libc::getsockopt(self.as_raw_fd(), host_level, host_name, (&raw mut value).cast(), &mut len) })?;
         Ok(match (level, name) {
             (1, 4) => Self::pending_error(value).map_or(0, Errno::number),

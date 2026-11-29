@@ -125,6 +125,7 @@ impl Instance {
                 cpu_active = true;
                 for tid in &p.tids {
                     let t = &threads[tid];
+                    // SAFETY: as in Thread::kick: a set lease is a live CPU, under the kernel lock.
                     if let Some(Lease(cpu)) = t.running { unsafe { xl::xl_kick(cpu); } }
                 }
             }

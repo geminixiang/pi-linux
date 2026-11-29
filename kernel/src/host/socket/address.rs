@@ -11,6 +11,7 @@ impl Address {
     }
 
     fn bytes(&self) -> &[u8] {
+        // SAFETY: the words are initialized, and any initialized memory is valid bytes.
         unsafe { std::slice::from_raw_parts((&raw const self.0).cast(), std::mem::size_of_val(&self.0)) }
     }
 
@@ -22,6 +23,8 @@ impl Address {
             _ => return Err(EAFNOSUPPORT),
         };
         let mut addr = Self::empty();
+        // SAFETY: `len` is at most 28, inside the storage (sockaddr_storage, 128 bytes), and the
+        // slice is the only use of `addr.0` while it lives.
         let dst = unsafe { std::slice::from_raw_parts_mut((&raw mut addr.0).cast::<u8>(), len) };
         if family != libc::AF_UNSPEC {
             dst[2..].copy_from_slice(bytes.get(2..len).ok_or(EINVAL)?);

@@ -62,6 +62,7 @@ fn aarch64_frame_round_trip_restores_guest_edits_and_syscall_restart_pc() {
     let mut actions = Actions::default();
     let state = xl::State::new(false).unwrap();
     // This state is not runnable and owned exclusively here.
+    // SAFETY: as just said; the reference ends before `state` drops.
     let cpu = unsafe { &mut *state.cpu.as_ptr() };
     cpu.sp = a + 4 * PAGE;
     cpu.pc = 0x104;

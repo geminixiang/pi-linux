@@ -51,9 +51,12 @@ extern "C" fn published(ctx: *mut c_void, pc: u64, bytes: *const u8, len: usize,
     if ctx.is_null() { return; }
     // xl_run_counted calls back synchronously after publication, with the
     // caller still holding its lease and the guest bytes still protected.
+    // SAFETY: as just said: `bytes` is `len` bytes of guest code that cannot change during the call.
     let data = unsafe { std::slice::from_raw_parts(bytes, len) };
     let mut hasher = DefaultHasher::new();
     data.hash(&mut hasher);
+    // SAFETY: `ctx` is the Worker's `blocks`, passed by `run`, which holds &mut self through the
+    // call that makes this callback, on the same thread.
     unsafe { &mut *ctx.cast::<Vec<Block>>() }.push(Block { pc, hash: hasher.finish(), ns });
 }
 
@@ -61,6 +64,8 @@ impl Worker<'_> {
     pub(crate) unsafe fn run(&mut self, cpu: *mut xl::Cpu) -> i32 {
         // PL_XLAT_PROFILE_BLOCKS=0 keeps a long build's trace small: counts only.
         let ctx = if blocks() { std::ptr::from_mut(&mut self.blocks).cast() } else { std::ptr::null_mut() };
+        // SAFETY: the caller's contract (a CPU it may run); `counts` and `ctx` are this
+        // Worker's, borrowed mutably for the call.
         unsafe { xl::xl_run_counted(cpu, &mut self.counts, published, ctx) }
     }
 
@@ -113,6 +118,7 @@ fn blocks() -> bool {
 
 fn mix(out: &mut Output) {
     let mut t = [0u64; xl::PROF_TOTALS];
+    // SAFETY: C writes XL_PROF_TOTALS words, which xl::PROF_TOTALS mirrors.
     unsafe { xl::xl_prof_totals(t.as_mut_ptr()); }
     out.record(format_args!("mix\tblocks_executed\t{}\tblocks_published\t{}", t[0], t[1]));
     for (i, name) in TAGS.iter().enumerate() {

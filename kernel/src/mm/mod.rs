@@ -497,6 +497,11 @@ impl Mm {
         self.prepare(addr, out.len(), READ)?;
         for (a, offset, n) in Self::segments(addr, out.len())? {
             let src = self.host_addr(a);
+            // SAFETY: `prepare` made every page of the range present and readable, and each
+            // segment lies within one page; the frames live while `self` is borrowed. Only
+            // translated code on another CPU may access the same bytes meanwhile; the copy goes
+        // through raw pointers and forms no reference to them (design.md §2), so a racing
+        // guest sees bytes torn as on Linux.
             unsafe { std::ptr::copy_nonoverlapping(src, out.as_mut_ptr().add(offset), n) };
         }
         Ok(())
@@ -534,6 +539,8 @@ impl Mm {
             for (a, offset, n) in Self::segments(addr, bytes.len())? {
                 // Only generated code may access the same raw bytes in parallel.
                 // In particular it cannot mark CODE while this PTE has W.
+                // SAFETY: check_copy_out found every page present, private and writable; each
+                // segment lies within one page; the race is the one copy_in describes.
                 unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), self.host_addr(a), n); }
             }
             return Ok(Change::default());
@@ -546,6 +553,8 @@ impl Mm {
             if self.code_shared && self.vmas.prot(a).is_some_and(|p| p & EXEC != 0) { change.code.all(); }
             self.enable_write(a, &mut change);
             let dst = self.host_addr(a);
+            // SAFETY: `prepare` and make_private gave every page a present, private frame,
+            // and enable_write made this one writable; each segment lies within one page.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), dst, n) };
         }
         Ok(change)
@@ -558,6 +567,7 @@ impl Mm {
         self.pt.make_private(page_down(addr), page_up(addr + bytes.len() as u64).unwrap())?;
         for (a, offset, n) in Self::segments(addr, bytes.len())? {
             let dst = self.host_addr(a);
+            // SAFETY: as in copy_out; no task runs in this mm yet, so nothing races.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), dst, n) };
         }
         Ok(())

@@ -7,12 +7,14 @@ use std::sync::Arc;
 pub(crate) struct Stdio(File, bool, i32);
 
 pub(super) fn status_flags(fd: i32) -> Result<i32, Errno> {
+    // SAFETY: F_GETFL reads no memory; a bad `fd` is an error.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 { Err(errno()) } else { Ok(flags) }
 }
 
 pub(super) fn nonblocking(fd: i32, flags: i32) -> Result<bool, Errno> {
     if flags & libc::O_NONBLOCK != 0 { return Ok(false); }
+    // SAFETY: F_SETFL reads no memory.
     if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(errno());
     }
@@ -23,8 +25,12 @@ impl Drop for Stdio {
     fn drop(&mut self) {
         if !self.1 { return; }
         let fd = self.0.as_raw_fd();
+        // SAFETY: F_GETFL reads no memory; the descriptor is ours until this drop ends.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags >= 0 { unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK); } }
+        if flags >= 0 {
+            // SAFETY: as above, for F_SETFL.
+            unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK); }
+        }
     }
 }
 
@@ -36,10 +42,12 @@ impl Stdio {
     }
 
     pub(crate) fn capture(host_fd: i32) -> Result<Option<Self>, Errno> {
+        // SAFETY: F_DUPFD_CLOEXEC reads no memory; a bad `host_fd` is an error.
         let fd = unsafe { libc::fcntl(host_fd, libc::F_DUPFD_CLOEXEC, 3) };
         if fd < 0 {
             return match errno() { abi::EBADF => Ok(None), e => Err(e) };
         }
+        // SAFETY: `fd` is a new descriptor that nothing else owns.
         let file = unsafe { File::from_raw_fd(fd) };
         let flags = status_flags(fd)?;
         let restore = nonblocking(fd, flags)?;
@@ -53,6 +61,7 @@ impl Stdio {
 
     pub(crate) fn read(&self, data: &mut [u8]) -> Result<usize, Errno> {
         if data.is_empty() { return Ok(0); }
+        // SAFETY: the host writes at most data.len() bytes to `data`.
         let r = unsafe { libc::read(self.0.as_raw_fd(), data.as_mut_ptr().cast(), data.len()) };
         if r < 0 { Err(errno()) } else { Ok(r as usize) }
     }
@@ -66,6 +75,8 @@ impl Stdio {
         let vec: Vec<_> = data.iter().map(|buf| libc::iovec {
             iov_base: buf.as_ptr().cast_mut().cast(), iov_len: buf.len(),
         }).collect();
+        // SAFETY: each iovec names one of `data`'s buffers, which writev only reads, and `vec`
+        // and `data` outlive the call. More iovecs than IOV_MAX is an error, not a fault.
         let r = unsafe { libc::writev(self.0.as_raw_fd(), vec.as_ptr(), vec.len() as i32) };
         if r < 0 { Err(errno()) } else { Ok(r as usize) }
     }
@@ -81,6 +92,7 @@ pub(super) fn ready(fd: i32, guest: u16) -> Result<u16, Errno> {
         .chain(std::iter::once((0x2000, rdhup())));
     let events = flags.clone().fold(0, |all, (bit, host)| if guest & bit != 0 { all | host } else { all });
     let mut fd = libc::pollfd { fd, events, revents: 0 };
+    // SAFETY: one pollfd of this frame, which poll reads and writes.
     if unsafe { libc::poll(&mut fd, 1, 0) } < 0 { return Err(errno()); }
     Ok(flags.fold(0, |all, (bit, host)| if fd.revents & host != 0 { all | bit } else { all }))
 }
@@ -107,6 +119,8 @@ impl HostWait {
         ];
         loop {
             let ms = self.3.map_or(-1, |at| at.saturating_duration_since(std::time::Instant::now()).as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int);
+            // SAFETY: the two pollfds of this frame. The Arc in self.0 and `wake` keep both
+            // descriptors open across the call, so neither number can be reused meanwhile.
             if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, ms) } >= 0 { return Ok(()); }
             let e = errno();
             if e != abi::EINTR { return Err(e); }
@@ -121,14 +135,18 @@ pub(crate) struct WakeFd(File, File);
 impl WakeFd {
     pub(crate) fn new() -> Result<Self, Errno> {
         let mut fds = [-1; 2];
+        // SAFETY: the host writes two descriptors to `fds`, which holds two.
         #[cfg(target_os = "macos")]
         let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+        // SAFETY: as for pipe above.
         #[cfg(not(target_os = "macos"))]
         let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
         if rc < 0 { return Err(errno()); }
+        // SAFETY: the pipe succeeded: two new descriptors that nothing else owns.
         let [r, w] = fds.map(|fd| unsafe { File::from_raw_fd(fd) });
         #[cfg(target_os = "macos")]
         for fd in fds {
+            // SAFETY: F_SETFD reads no memory; `r` and `w` keep the descriptors open.
             if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 { return Err(errno()); }
             nonblocking(fd, status_flags(fd)?)?;
         }
@@ -138,6 +156,7 @@ impl WakeFd {
     pub(crate) fn notify(&self) {
         let byte = 1u8;
         loop {
+            // SAFETY: the host reads the one byte of `byte`.
             if unsafe { libc::write(self.1.as_raw_fd(), (&raw const byte).cast(), 1) } >= 0 { return; }
             if errno() != abi::EINTR { return; }
         }

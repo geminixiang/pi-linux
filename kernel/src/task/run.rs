@@ -5,6 +5,9 @@
 //! call, a fast fault's flush, or another exit of the translator. Every phase takes the
 //! kernel lock (`Held`) and gives it back; a phase that ends the task returns its status
 //! with it (`Step`), and `finish_task` tears the task down.
+#![allow(clippy::undocumented_unsafe_blocks, reason = "the hot loop, left for its own change: \
+    every block here reads or writes the task's registers on its own worker (`Task::state`), \
+    or runs them under the run lease")]
 use super::held::Held;
 use super::space::SpaceId;
 use super::*;

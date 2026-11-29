@@ -138,6 +138,7 @@ impl Instance {
                 ret(0)
             }
             SIGALTSTACK => {
+                // SAFETY: the calling task's registers, on its worker, without a lease (`Task::state`).
                 let sp = unsafe { (*task.state.cpu.as_ptr()).sp };
                 result(k.threads.get_mut(&pid).unwrap().signals.sigaltstack(&mut k.spaces[task.image.mm].mm.lock(), sp, a[0], a[1]))
             }
@@ -145,7 +146,9 @@ impl Instance {
             RT_SIGPROCMASK => result(k.threads.get_mut(&pid).unwrap().signals.procmask(&mut k.spaces[task.image.mm].mm.lock(), a)),
             RT_SIGRETURN => {
                 let cpu = task.state.cpu.as_ptr();
+                // SAFETY: as for SIGALTSTACK; the reference ends with the call.
                 match k.threads.get_mut(&pid).unwrap().signals.sigreturn(&mut k.spaces[task.image.mm].mm.lock(), unsafe { &mut *cpu }) {
+                    // SAFETY: as above.
                     Ok(()) => { unsafe { xl::xl_clear_exclusive(cpu); } Call::Gone }
                     Err(_) => Call::Killed(signal::SIGSEGV),
                 }
@@ -200,6 +203,7 @@ impl Instance {
             if share { space.mm.lock().share_code(true); mm.share_code(true); }
             Some((mm, arena))
         };
+        // SAFETY: the calling task's registers (`Task::state`).
         let mut regs = unsafe { *task.state.cpu.as_ptr() };
         regs.x[0] = 0;
         if vfork && a[1] != 0 { regs.sp = a[1]; }
@@ -260,6 +264,7 @@ impl Instance {
         let space = &k.spaces[prior];
         let alone = space.exclusive_arena();
         let same = saved.is_none() && alone && cache::matches(&task.image, &image)
+            // SAFETY: the caller's CPU, which alone uses the arena (`alone`) and is not running.
             && unsafe { xl::xl_cache_snapshot(task.state.cpu.as_ptr()) } != 0;
         let reuse = saved.is_some() || same;
         let arena = match saved {
@@ -395,10 +400,13 @@ impl Released {
 
 fn account(totals: &mut [u64; 2], reg_totals: &mut [u64; 32], cache: &cache::Arena, profile: bool) {
     let mut stats = [0; 2];
+    // SAFETY: C writes two words to `stats`. The counters are words that runners on a shared
+    // arena may advance meanwhile; a total read during that is approximate, not invalid.
     unsafe { xl::xl_cache_stats(cache.as_ptr(), stats.as_mut_ptr()); }
     for (total, n) in totals.iter_mut().zip(stats) { *total += n; }
     if profile {
         let mut regs = [0; 32];
+        // SAFETY: C writes 32 words to `regs`, read as for the stats.
         unsafe { xl::xl_regprof(cache.as_ptr(), regs.as_mut_ptr()); }
         for (total, n) in reg_totals.iter_mut().zip(regs) { *total += n; }
     }
@@ -624,6 +632,8 @@ pub(super) fn trace(pid: u32, nr: u64, args: [u64; 6], result: &Call) {
 
 impl Instance {
     pub(super) fn translator_exit(&self, k: &mut Kernel, pid: u32, task: &mut Task, event: i32) {
+        // SAFETY: the task is this worker's, back from translated code (`Task::state`); the
+        // shared reference is not used after the calls below that write the registers.
         let regs = unsafe { &*task.state.cpu.as_ptr() };
         let signal = match event {
             xl::FAULT | xl::CODE_WRITABLE => {
@@ -649,6 +659,7 @@ impl Instance {
                             if space.flush(change, self.config.dual, self.regprof, cause).is_err() {
                                 self.fail_locked(k, "failed to invalidate code after page fault".into());
                             }
+                            // SAFETY: as for `regs`.
                             if own_page { unsafe { xl::xl_cpu_step(task.state.cpu.as_ptr()); } }
                             return;
                         }
@@ -682,11 +693,13 @@ impl Instance {
             }
             xl::POLL => return,
             xl::GUARD_FAULT => {
+                // SAFETY: as for `regs`; C only reads.
                 let signal = unsafe { xl::xl_cpu_error(task.state.cpu.as_ptr()) };
                 self.fail_locked(k, format!("fault guard caught host signal {signal} in translator"));
                 return;
             }
             xl::HOST_ERROR => {
+                // SAFETY: as for `regs`; C only reads.
                 let errno = unsafe { xl::xl_cpu_error(task.state.cpu.as_ptr()) };
                 self.fail_locked(k, format!("translator failed: host errno {errno}"));
                 return;
