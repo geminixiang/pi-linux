@@ -80,9 +80,19 @@ __attribute__((noinline)) static void worker_loop(void) {
             continue;
         }
         /* Versions only grow. A call returns one that was current at some
-         * point between its start and its end. */
+         * point between its start and its end. The Arm rules for code that
+         * another PE changes make the bounds hold only with these barriers:
+         * after the writer's IC IVAU and DSB, this PE sees the new
+         * instruction only once it executes an ISB, so ISB after reading
+         * `done`; and the load of `started` must come after the fetch of the
+         * code that ran, so DMB and ISB after the call. Without them a
+         * Neoverse-N2 ran the old B after seeing `done` in 48 of 50 runs,
+         * and with only the first ISB fetched the new B before seeing
+         * `started` in 23 of 50 (Linux 7.0, 2026-11-29). */
         u32 low = __atomic_load_n(&done, __ATOMIC_ACQUIRE);
+        __asm__ volatile("isb" ::: "memory");
         u32 got = ((Code)shared_code)();
+        __asm__ volatile("dmb ish\nisb" ::: "memory");
         u32 high = __atomic_load_n(&started, __ATOMIC_ACQUIRE);
         CHECK(low <= got && got <= high);
         __atomic_store_n(&calls, calls + 1, __ATOMIC_RELAXED);
@@ -124,6 +134,8 @@ static void rewritten_under_a_sibling(void) {
             version++;
             CHECK(version % VERSIONS);
             __atomic_store_n(&started, version, __ATOMIC_RELEASE);
+            /* A release orders what comes before it, not the code store after. */
+            __asm__ volatile("dmb ish" ::: "memory");
             put(shared_code, B(1 + 2 * (version % VERSIONS)));
             __atomic_store_n(&done, version, __ATOMIC_RELEASE);
         }
