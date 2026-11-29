@@ -51,6 +51,8 @@ struct Task {
     image: loader::Image<space::SpaceId>,
     state: Arc<xl::State>,
     deadline: Option<Instant>,
+    /// A blocking FIFO open in progress (syscall::FifoWait), undone if abandoned.
+    fifo_wait: Option<syscall::FifoWait>,
     clear_child_tid: u64,
 }
 
@@ -432,6 +434,7 @@ impl Instance {
                 if poll && !interrupted_poll { k.threads.get_mut(&pid).unwrap().signals.end_wait_mask(); }
                 if nr == abi::FUTEX { k.futexes.remove(pid); }
                 task.deadline = None;
+                if let Some(w) = task.fifo_wait.take() { k.files.abandon_fifo_wait(w); }
             } else if let Some(change) = pending {
                 // A fast fault changed what other runners may have cached: flush under a stop.
                 let revoked;
@@ -469,6 +472,7 @@ impl Instance {
             }
         };
         k.relabel(Caller::TaskExit); // the hold that ends a task is its own row in the profile
+        if let Some(w) = task.fifo_wait.take() { k.files.abandon_fifo_wait(w); }
         if task.clear_child_tid != 0 && !k.stopping && !k.threads[&pid].dying {
             let space = task.image.mm;
             k = self.await_resume(k, space);

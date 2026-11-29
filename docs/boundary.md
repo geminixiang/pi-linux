@@ -99,7 +99,7 @@ Counts below are from the `b41165a` sweep for the causes that remain open:
 | Cause | CPython | Go | Fix size |
 | --- | ---: | --- | --- |
 | Ancillary data beyond `SCM_RIGHTS`: `SCM_CREDENTIALS` delivery/validation, RFC 3542 IPv6 cmsgs, `IP_PKTINFO` | ~5 | `syscall` `SCMCredentials` | medium |
-| Named FIFOs: no open rendezvous or data (`ENXIO`) | 2 | `os` `FifoEOF` | medium |
+| Named FIFOs: no open rendezvous or data (`ENXIO`). **Fixed since 2026-11-29** (D21) | 2 | `os` `FifoEOF` | medium |
 | `/dev/ptmx` and ptys (`posix_openpt`, `pty.fork`, termios on a pty) | 3 + termios/tty files | `os/signal` `TerminalSignal` | medium (excluded by the 2026-11-20 decision) |
 | `pidfd` (`clone` with `CLONE_PIDFD` is `EINVAL`, `pidfd_open` ENOSYS) | in `subprocess`/`os` | `syscall` `PidFD` | small to medium |
 | `ptrace` | remote exec (8) | `syscall` `ExecPtrace` | large; not planned |
@@ -120,7 +120,7 @@ queries (`if_nameindex`), or process introspection (`pidfd`, `ptrace`).
 | C, CPU-bound threads with a contended mutex: 1 / 4 / 8 / 64 / 256 threads | 0.279 / 0.077 / 0.047 / 0.057 / 0.085 s | 0.279 / 0.077 / 0.077 / 0.082 / 0.087 s | identical checksums; translated compute runs at native speed here and scales with host cores (the Mac has 10, the VM 4); 256 threads fine |
 | Go, 64 goroutines hashing, `GOMAXPROCS` 1 / 4 / 8 | 0.86 / 0.36 / 0.46 s | 0.56 / 0.24 / 0.30 s | 1.5× native, same scaling (measured when `sched_yield` was ENOSYS; `3f6c3c7` made `sched_yield` return 0, with a yield-heavy Go run at 0.391 s vs 0.387 s before) |
 | ripgrep over 86 k files, `-j1 / -j2 / -j4 / -j8` | 17.0 / 11.9 / 16.6 / 16.0 s | 8.1 (cold) / 1.5 / 0.37 / 0.29 s | **parallel file reads do not scale** past two threads; one-thread reads of 20 k files 2.1 vs 0.23 s (9×); `find` 0.21 vs 0.08 s |
-| `make -j1 / -j4 / -j8`, 64 C files, default (FIFO) jobserver | 57.2 s / **fails** / **fails** | 5.7 / 1.5 / 1.7 s | GNU make 4.4 opens its jobserver FIFO for writing after a nonblocking read open; pi-linux has no named-FIFO rendezvous and returns `ENXIO` ("init jobserver pipe: Bad file descriptor") |
+| `make -j1 / -j4 / -j8`, 64 C files, default (FIFO) jobserver | 57.2 s / **fails** / **fails** | 5.7 / 1.5 / 1.7 s | GNU make 4.4 opens its jobserver FIFO for writing after a nonblocking read open; pi-linux has no named-FIFO rendezvous and returns `ENXIO` ("init jobserver pipe: Bad file descriptor"); named FIFOs work since 2026-11-29 (D21): `make -j8` on Lua 5.4.7 builds with the FIFO jobserver |
 | same with `--jobserver-style=pipe` | 55.8 / 20.1 / 16.4 s | 5.8 / 1.5 / 1.6 s | works; 3.4× from parallelism (native 3.8×) |
 | Long-lived server: `python3 -m http.server` in the guest for 15 min, `curl` from the Mac every 2 s for a 100 kB file | 438 requests, 0 failed, mean 6.0 ms, max 10.7 ms; `pilinux` host RSS 87 MB at the start, 33 MB at the end | — | no growth and no slowdown over 15 min |
 

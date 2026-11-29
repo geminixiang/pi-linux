@@ -84,6 +84,17 @@ Measured and built in [kernel-lock.md](kernel-lock.md):
 - **Unlocked exit teardown (A1/A2)** cut Mac Go task-exit lock holds by ~80%.
 - **Per-pipe lock (option C) rejected:** `bc` remains ~27–30% lock wait on two pipes; bulk pipe copy and narrow `Proc::wait` (A4) are deferred.
 
+### Named FIFOs (2026-11-29)
+
+D21; fixture `tests/fifo.c` (in `make check`, on TmpFs and StoreFs). It passes natively in `alpine:3.24` and failed before. All on the Mac; native is the colima VM.
+- **Real programs:**
+  - GNU make 4.4.1 `-j8` with its default FIFO jobserver (`--jobserver-auth=fifo:…`) builds Lua 5.4.7 in 9 s (native 1 s); before: `init jobserver pipe: Bad file descriptor`.
+  - `mkfifo` pipelines (`sort`, `gzip`, `tee`) give the same output as native.
+  - CPython `test_eintr` (blocking FIFO opens interrupted by signals) and `test_asyncio.test_events -k fifo` pass as native; before: 2 and 5 errors.
+- **Pipe path, before → after:** round trip 15.25 → 15.16 µs, throughput 868 → 872 MiB/s. FIFO throughput 873 MiB/s (native 3,319). FIFO open+close pairs 516k/s (native 677k).
+- **Cold `go build cmd/gofmt`:** six alternating pairs on a loaded host (load 6–17); median pair difference about +0.05 s, no measurable change.
+- **Gates:** BusyBox 13 and 13; libc-test 12 and 12; step 7 Python SUCCESS on both sides.
+
 ---
 
 ## Memory and caches

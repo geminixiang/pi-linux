@@ -2,7 +2,7 @@ use super::*;
 use crate::abi::*;
 use crate::host::DirStream;
 
-pub(super) enum OpenData { Host(Arc<HostFile>, bool), Virtual, Path, FifoRead }
+pub(super) enum OpenData { Host(Arc<HostFile>, bool), Virtual, Path, Fifo }
 
 pub(crate) enum SharedFile { Snapshot(Arc<FileSource>), Live { file: Arc<LiveFile>, may_write: bool } }
 
@@ -73,10 +73,9 @@ impl Vfs {
     fn open_node(&self, n: Node, ty: u32, flags: u32, name: Vec<u8>) -> Result<OpenNode, i32> {
         let st = self.getattr(&n)?;
         let (local, data) = if flags & O_PATH != 0 { (n.local().clone(), OpenData::Path) }
-            else if ty == 0o010000 && flags & (O_ACCMODE | O_NONBLOCK) == O_NONBLOCK {
-                // Opening a FIFO for nonblocking reads must not wait for a writer.
-                // Named FIFO data transport is not provided by this open.
-                (n.local().clone(), OpenData::FifoRead)
+            else if ty == 0o010000 {
+                // A named FIFO: the syscall layer gives it a pipe (Syscalls::open_fifo).
+                (n.local().clone(), OpenData::Fifo)
             } else { self.backend(&n).open(n.local().clone(), ty)? };
         let node = Node::in_mount(n.mount(), local);
         let dir = (ty == S_IFDIR).then(|| node.clone());
@@ -114,7 +113,7 @@ impl OpenNode {
         }
         let data = match &self.data {
             OpenData::Host(f, m) => OpenData::Host(f.clone(), *m),
-            OpenData::Virtual => OpenData::Virtual, OpenData::FifoRead => OpenData::FifoRead,
+            OpenData::Virtual => OpenData::Virtual, OpenData::Fifo => OpenData::Fifo,
             OpenData::Path => unreachable!(),
         };
         Ok(Self { node: self.node.clone(), dir: self.dir.clone(), data, _pin: self._pin.clone(),
@@ -165,7 +164,7 @@ impl OpenNode {
             OpenData::Host(f, _) => f.read_at(out, off),
             OpenData::Virtual => fs.backend(&self.node).read_at(self.node.local(), out, off),
             OpenData::Path => Err(EBADF),
-            OpenData::FifoRead => Ok(0),
+            OpenData::Fifo => Ok(0),
         }
     }
     pub(crate) fn write_at(&self, fs: &mut Vfs, data: &[u8], off: u64) -> Result<(usize, u64), i32> {
@@ -186,6 +185,7 @@ impl OpenNode {
     pub(crate) fn setattr(&self, fs: &mut Vfs, attrs: SetAttr) -> Result<(), i32> { fs.backend_mut(&self.node).setattr(self.node.local(), attrs) }
 
     pub(crate) fn rewind_dir(&mut self) { self.cursor = None; }
+    pub(crate) fn is_fifo(&self) -> bool { matches!(self.data, OpenData::Fifo) }
 
     fn source(&self, fs: &Vfs) -> Result<Source, i32> {
         if self.flags & O_PATH != 0 { return Err(EBADF); }

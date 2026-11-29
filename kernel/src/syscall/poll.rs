@@ -123,7 +123,10 @@ impl Files {
             Fd::Host(s, pending) => s.ready(events)? | u16::from(!pending.is_empty() && events & 1 != 0),
             Fd::Inet(s) => s.ready(events)?,
             Fd::Local(s) => s.ready(events),
-            Fd::Pipe { id, write, .. } => self.pipes[*id].as_ref().unwrap().poll(*write, events),
+            Fd::Pipe { id, read, write, seen, .. } => {
+                let pipe = self.pipes[*id].as_ref().unwrap();
+                (if *read { pipe.poll(false, events, *seen) } else { 0 }) | if *write { pipe.poll(true, events, *seen) } else { 0 }
+            }
             Fd::Event(e) => e.poll() & events,
             Fd::Timer(t) => u16::from(t.timer.expirations != 0) & events,
             Fd::Epoll(e) => u16::from(e.readable()) & events,

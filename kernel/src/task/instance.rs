@@ -81,7 +81,7 @@ impl Instance {
             return Err(abi::EAGAIN);
         }
         let image = image.map_mm(|mm| k.spaces.insert(mm, arena));
-        let task = Task { image, state, deadline: None, clear_child_tid: 0 };
+        let task = Task { image, state, deadline: None, fifo_wait: None, clear_child_tid: 0 };
         let space = &mut k.spaces[task.image.mm];
         if let Some(trace) = &self.memory { trace.record(format_args!("image\t{id}\t{:?}", String::from_utf8_lossy(path))); }
         space.attach(id, id, &task.state, xl::Cpu { pc: task.image.pc, sp: task.image.sp, ..xl::Cpu::default() });

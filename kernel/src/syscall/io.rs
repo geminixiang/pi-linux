@@ -87,7 +87,7 @@ impl Syscalls {
                 };
                 Ok((n as u64, Change::default()))
             }
-            Fd::Pipe { id, write: true, nonblock } => {
+            Fd::Pipe { id, write: true, nonblock, .. } => {
                 let (id, nonblock) = (*id, *nonblock);
                 let pipe = files.pipes[id].as_mut().unwrap();
                 let bytes = match pipe.writable(len, nonblock) {
@@ -108,8 +108,8 @@ impl Syscalls {
 
 fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, count: u64, positioned: Option<u64>) -> IoResult {
     let len = count.min(READ_CAP as u64) as usize;
-    if let Fd::Pipe { id, write, nonblock } = *files.kind(d) {
-        if write { return Err(EBADF.into()); }
+    if let Fd::Pipe { id, read, nonblock, .. } = *files.kind(d) {
+        if !read { return Err(EBADF.into()); }
         let pipe = files.pipes[id].as_mut().unwrap();
         let tight = pipe.below_atomic_write();
         let result = pipe.read(mm, addr, len as u64, nonblock);

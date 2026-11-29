@@ -43,7 +43,7 @@ impl Instance {
         regs.sp = stack;
         if flags & CLONE_SETTLS != 0 { regs.tpidr = tls; }
         let task = Task { image: parent.image.clone(), state: Arc::new(xl::State::new(self.config.fault_guard)?),
-            deadline: None, clear_child_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 } };
+            deadline: None, fifo_wait: None, clear_child_tid: if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 } };
         let inst = self.clone();
         Self::worker(child).spawn(move || inst.run_task(child)).map_err(|_| EAGAIN)?;
         let space = &mut k.spaces[task.image.mm];

@@ -13,7 +13,9 @@ pub(super) enum Fd {
     Inet(socket::Inet),
     Local(socket::Local),
     File(OpenNode),
-    Pipe { id: usize, write: bool, nonblock: bool },
+    /// An anonymous pipe end or an open of a named FIFO (O_RDWR: both).
+    /// `seen` is the pipe's writer opens when this was opened (POLLHUP rule).
+    Pipe { id: usize, read: bool, write: bool, nonblock: bool, seen: u64 },
     Event(event::EventFd),
     Timer(timerfd::TimerFd),
     Epoll(epoll::Epoll),
@@ -44,6 +46,8 @@ pub(crate) struct Files {
     blocked_pipe: Option<usize>,
     pub(super) epoll_count: usize,
     pub(super) timerfd_count: usize,
+    /// Named FIFOs that are open (or being opened), by inode: their pipe.
+    pub(super) fifos: std::collections::HashMap<(u64, u64), usize>,
     /// AF_UNIX names in use (path sockets by inode, abstract names).
     pub(super) unix: socket::Names,
     /// Descriptors that were in flight (SCM_RIGHTS) when their message was
@@ -82,9 +86,11 @@ impl Files {
     pub(super) fn new_pipe(&mut self, flags: u32) -> [Descriptor; 2] {
         let id = insert(&mut self.pipes, Pipe::new());
         [false, true].map(|write| self.new_open(Fd::Pipe {
-            id, write, nonblock: flags & O_NONBLOCK != 0,
+            id, read: !write, write, nonblock: flags & O_NONBLOCK != 0, seen: 0,
         }, flags & O_CLOEXEC != 0))
     }
+
+    pub(super) fn insert_pipe(&mut self, pipe: Pipe) -> usize { insert(&mut self.pipes, pipe) }
 
     pub(super) fn kind(&self, d: Descriptor) -> &Fd {
         &self.open[d.open].as_ref().unwrap().kind
@@ -123,10 +129,11 @@ impl Files {
         if self.epoll_count != 0 {
             for other in self.open_kinds_mut() { if let Fd::Epoll(e) = other { e.forget(d.open); } }
         }
-        if let Fd::Pipe { id, write, .. } = kind {
+        if let Fd::Pipe { id, read, write, .. } = kind {
             let p = self.pipes[id].as_mut().unwrap();
-            if write { p.writer = false; } else { p.reader = false; }
-            if !p.reader && !p.writer { self.pipes[id] = None; }
+            if read { p.readers -= 1; }
+            if write { p.writers -= 1; }
+            self.drop_unused_pipe(id); // a FIFO's unread data goes with its last open
         } else if let Fd::Local(_) = kind {
             // A socket's queues may hold in-flight descriptors.
             drop(kind);
@@ -214,8 +221,10 @@ impl Syscalls {
             Fd::Host(s, _) => s.stat(),
             Fd::Inet(_) | Fd::Local(_) => Ok(Stat { ino: d.open as u64 + 1, mode: 0o140777, nlink: 1, ..Stat::default() }),
             Fd::File(f) => f.stat(fs),
-            Fd::Pipe { id, .. } => Ok(Stat { ino: *id as u64 + 1, mode: 0o010600,
-                nlink: 1, blksize: PAGE as i32, ..Stat::default() }),
+            Fd::Pipe { id, .. } => match &files.pipes[*id].as_ref().unwrap().fifo {
+                Some(f) => f.node.stat(fs),
+                None => Ok(Stat { ino: *id as u64 + 1, mode: 0o010600, nlink: 1, blksize: PAGE as i32, ..Stat::default() }),
+            },
             Fd::Event(_) | Fd::Timer(_) | Fd::Epoll(_) => Ok(Stat { mode: 0o600, ..Stat::default() }),
         }
     }
@@ -243,7 +252,7 @@ impl Syscalls {
             F_SETFD => { self.slot(fd)?.as_mut().unwrap().cloexec = arg as u32 & FD_CLOEXEC != 0; Ok(0) }
             F_GETFL => Ok(u64::from(match files.kind(d) {
                 Fd::File(f) => f.flags & !(O_CLOEXEC | O_TRUNC | O_CREAT | O_EXCL | O_NOCTTY),
-                Fd::Pipe { write, nonblock, .. } => u32::from(*write) | if *nonblock { O_NONBLOCK } else { 0 },
+                Fd::Pipe { read, write, nonblock, .. } => (if *read && *write { 2 } else { u32::from(*write) }) | if *nonblock { O_NONBLOCK } else { 0 },
                 Fd::Host(s, _) => if s.can_read() && s.can_write() { 2 } else { u32::from(s.can_write()) },
                 Fd::Inet(s) => 2 | if s.nonblock { O_NONBLOCK } else { 0 },
                 Fd::Local(s) => 2 | if s.nonblock { O_NONBLOCK } else { 0 },

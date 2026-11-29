@@ -68,7 +68,7 @@ impl Syscalls {
                     let reopened = f.reopen(fs, flags)?;
                     files.new_open(Fd::File(reopened), cloexec)
                 }
-                Fd::Pipe { write, .. } if (*write && flags & O_ACCMODE == O_RDONLY) || (!*write && flags & O_ACCMODE == O_WRONLY) => {
+                Fd::Pipe { read, write, .. } if (!*read && flags & O_ACCMODE != O_WRONLY) || (!*write && flags & O_ACCMODE != O_RDONLY) => {
                     return Err(ENXIO);
                 }
                 Fd::Host(s, _) if (flags & O_ACCMODE == O_RDONLY && !s.can_read()) || (flags & O_ACCMODE == O_WRONLY && !s.can_write()) => {

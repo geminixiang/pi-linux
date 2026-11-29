@@ -16,6 +16,7 @@ pub(crate) use timerfd::Timer;
 mod io;
 mod locks;
 mod pipe;
+pub(crate) use pipe::FifoWait;
 mod transfer;
 mod path;
 mod poll;
@@ -45,6 +46,8 @@ pub(crate) struct Syscalls {
     pub(crate) pid: u32,
     pub(crate) exe: Vec<u8>,
     pub(crate) deadline: Option<std::time::Instant>,
+    /// A blocking FIFO open waiting for its partner (kept, like `deadline`, across retries).
+    pub(crate) fifo_wait: Option<FifoWait>,
     pub(crate) limits: rlimit::Limits,
     umask: u32,
     pub(crate) creds: Credentials,
@@ -70,12 +73,12 @@ impl Syscalls {
         let fds = stdio.into_iter().map(|s| {
             s.map(|s| files.new_open(Fd::Host(Arc::new(s), Vec::new()), false))
         }).collect();
-        Ok(Self { fds, cwd: None, pid: 0, exe: Vec::new(), deadline: None, limits: rlimit::Limits::default(), umask: 0o022, creds: Credentials::default() })
+        Ok(Self { fds, cwd: None, pid: 0, exe: Vec::new(), deadline: None, fifo_wait: None, limits: rlimit::Limits::default(), umask: 0o022, creds: Credentials::default() })
     }
 
     pub(crate) fn fork(&self, files: &mut Files) -> Self {
         for desc in self.fds.iter().flatten() { files.retain(*desc); }
-        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, exe: self.exe.clone(), deadline: None, limits: self.limits.clone(), umask: self.umask, creds: self.creds.clone() }
+        Self { fds: self.fds.clone(), cwd: self.cwd.clone(), pid: 0, exe: self.exe.clone(), deadline: None, fifo_wait: None, limits: self.limits.clone(), umask: self.umask, creds: self.creds.clone() }
     }
 
     pub(crate) fn close_on_exec(&mut self, files: &mut Files) {
@@ -143,7 +146,8 @@ impl Syscalls {
             NANOSLEEP | CLOCK_NANOSLEEP => return self.sleep(mm, nr, args).into(),
             CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | UNAME => poll::system_info(mm, nr, args),
             FCNTL if matches!(args[1] as u32, F_GETLK | F_SETLK | F_SETLKW) => return self.record_lock(files, mm, fs, args).into(),
-            IOCTL | OPENAT | CLOSE | FCNTL | NEWFSTATAT | STATX | FSTAT | GETDENTS64 | DUP | DUP3 | LSEEK => self.file_call(files, mm, fs, nr, args),
+            OPENAT => return self.openat(files, mm, fs, args).into(),
+            IOCTL | CLOSE | FCNTL | NEWFSTATAT | STATX | FSTAT | GETDENTS64 | DUP | DUP3 | LSEEK => self.file_call(files, mm, fs, nr, args),
             GETCWD | CHDIR | FCHDIR | MKNODAT | MKDIRAT | UNLINKAT | SYMLINKAT | LINKAT | RENAMEAT | RENAMEAT2
             | FACCESSAT | FACCESSAT2 | READLINKAT | FCHMOD | FCHMODAT | FCHMODAT2 | FCHOWNAT | FCHOWN | UTIMENSAT
             | SYNC | FSYNC | FDATASYNC | TRUNCATE | FTRUNCATE | FALLOCATE | UMASK | STATFS | FSTATFS => self.path_call(files, mm, fs, nr, args),
@@ -154,6 +158,23 @@ impl Syscalls {
             Ok((value, change)) => Outcome::Return(value as i64, change),
             Err(errno) => Outcome::Return(-i64::from(errno), Change::default()),
         }
+    }
+
+    fn openat(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, [a, b, c, d, ..]: [u64; 6]) -> IoResult {
+        let flags = c as u32;
+        let path = user_path(mm, b)?;
+        if let Some(r) = self.open_magic(files, fs, &path, flags) {
+            return Ok((r?, Change::default()));
+        }
+        let path = if self.proc_exe(&path) {
+            if flags & O_NOFOLLOW != 0 { return Err(ELOOP.into()); }
+            self.exe.as_slice()
+        } else { &path };
+        let [fd] = self.slots()?;
+        let f = fs.open(self.dir(files, a, path)?, path, flags, d as u32 & !self.umask)?;
+        if f.is_fifo() { return self.open_fifo(files, f, flags); }
+        self.set(fd, files.new_open(Fd::File(f), flags & O_CLOEXEC != 0));
+        Ok((fd as u64, Change::default()))
     }
 
     fn file_call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, [a, b, c, d, e, _]: [u64; 6]) -> Result<(u64, Change), i32> {
@@ -180,21 +201,6 @@ impl Syscalls {
             FCNTL => self.fcntl(files, a, b as u32, c)?,
             DUP => self.dup(files, a, 0, false)?,
             DUP3 => self.dup3(files, a, b, c as u32)?,
-            OPENAT => {
-                let flags = c as u32;
-                let path = user_path(mm, b)?;
-                if let Some(r) = self.open_magic(files, fs, &path, flags) {
-                    return r.map(|n| (n, Change::default()));
-                }
-                let path = if self.proc_exe(&path) {
-                    if flags & O_NOFOLLOW != 0 { return Err(ELOOP); }
-                    self.exe.as_slice()
-                } else { &path };
-                let [fd] = self.slots()?;
-                let f = fs.open(self.dir(files, a, path)?, path, flags, d as u32 & !self.umask)?;
-                self.set(fd, files.new_open(Fd::File(f), flags & O_CLOEXEC != 0));
-                fd as u64
-            }
             NEWFSTATAT | STATX => {
                 // statx(dirfd, path, flags, mask, out); the mask is a request, the result says what is filled.
                 let (flags, sync) = if nr == STATX { (c as u32, AT_STATX_SYNC_TYPE) } else { (d as u32, 0) };

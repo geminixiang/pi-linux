@@ -149,6 +149,7 @@ impl Instance {
                 k.fs.set_pid(tgid);
                 let io = &mut k.procs.get_mut(&tgid).unwrap().syscalls;
                 io.deadline = task.deadline.take();
+                io.fifo_wait = task.fifo_wait.take();
                 let mut r = io.call(&mut k.files, &mut k.spaces[task.image.mm].mm.lock(), &mut k.fs, nr, a);
                 // A socket timeout bounds the whole call, across its retries.
                 if let Outcome::HostWait(wait) = &mut r {
@@ -159,6 +160,7 @@ impl Instance {
                     }
                 }
                 task.deadline = io.deadline.take();
+                task.fifo_wait = io.fifo_wait.take();
                 if matches!(r, Outcome::Return(v, _) if v >= 0) {
                     if nr == TIMERFD_SETTIME { self.timer_wake.notify_one(); }
                     if matches!(nr, SETUID | SETGID | SETREUID | SETREGID | SETRESUID | SETRESGID | SETGROUPS) { k.update_proc(tgid); }
@@ -205,7 +207,7 @@ impl Instance {
         syscalls.pid = child;
         let mut image = task.image.clone();
         image.mm = fork_mm.map_or(parent_space, |(mm, arena)| k.spaces.insert(mm, arena));
-        let child_task = Task { image, state, deadline: None, clear_child_tid: 0 };
+        let child_task = Task { image, state, deadline: None, fifo_wait: None, clear_child_tid: 0 };
         if let Some(trace) = &self.memory { trace.record(format_args!("fork\t{child}\t{tgid}")); }
         k.spaces[child_task.image.mm].attach(child, child, &child_task.state, regs);
         let parent = &k.procs[&tgid];

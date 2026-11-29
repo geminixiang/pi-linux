@@ -119,9 +119,9 @@ fn endpoint(fd: &Fd, fs: &Vfs, mm: &mut Mm, ptr: u64, writing: bool) -> Result<E
             if at > i64::MAX as u64 - CAP { return Err(EOVERFLOW); }
             Ok(Endpoint::File { at, ptr, key: file.key })
         }
-        Fd::Pipe { id, write, nonblock } => {
+        Fd::Pipe { id, read, write, nonblock, .. } => {
             if ptr != 0 { return Err(ESPIPE); }
-            if *write != writing { return Err(EBADF); }
+            if !(if writing { *write } else { *read }) { return Err(EBADF); }
             Ok(Endpoint::Pipe { id: *id, nonblock: *nonblock })
         }
         Fd::Inet(_) | Fd::Local(_) if writing && ptr == 0 => Ok(Endpoint::Socket),
