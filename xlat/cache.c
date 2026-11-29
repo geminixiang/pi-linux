@@ -21,6 +21,7 @@ XlCpu *xl_cpu_new(void) {
     cpu->mmu = xl_mmu;
     cpu->indirect = xl_indirect;
     atomic_init(&cpu->poll, 0);
+    xl_tlb_flush(&cpu->guest);
     return &cpu->guest;
 }
 void xl_cpu_free(XlCpu *cpu) { free(cpu); }
@@ -37,14 +38,19 @@ int xl_abi_check(const uint32_t *offsets, size_t n) {
 #undef O
     return n == sizeof(want) / sizeof(*want) && !memcmp(want, offsets, sizeof(want));
 }
-void xl_tlb_flush(XlCpu *guest) { memset(((Cpu *)guest)->tlb, 0, sizeof(((Cpu *)guest)->tlb)); }
+// All-ones tags (XL_TLB_INVALID): a zero tag would be page 0.
+void xl_tlb_flush(XlCpu *guest) { memset(((Cpu *)guest)->tlb, 0xff, sizeof(((Cpu *)guest)->tlb)); }
+static bool tlb_covers(uint64_t tag, uint64_t start, uint64_t len) {
+    return tag != XL_TLB_INVALID && ((tag >= (start & GUEST_PAGE_MASK) && tag - start < len) ||
+                                     tag == (start & GUEST_PAGE_MASK));
+}
 void xl_tlb_flush_range(XlCpu *guest, uint64_t start, uint64_t len) {
     Cpu *cpu = (Cpu *)guest;
     if (!len) return;
     for (unsigned i = 0; i < 1u << TLB_BITS; i++) {
-        uint64_t page = cpu->tlb[i].tag & GUEST_PAGE_MASK;
-        if (page >= (start & GUEST_PAGE_MASK) && page - start < len) cpu->tlb[i].tag = 0;
-        else if (page == (start & GUEST_PAGE_MASK)) cpu->tlb[i].tag = 0;
+        TlbEntry *e = &cpu->tlb[i];
+        if (tlb_covers(e->read.tag, start, len) || tlb_covers(e->write.tag, start, len))
+            e->read.tag = e->write.tag = XL_TLB_INVALID;
     }
 }
 void xl_cpu_bind(XlCpu *guest, const uint64_t *pt_root, XlCache *cache) {

@@ -42,6 +42,7 @@ void eor_lsr(Gen *g, unsigned rd, unsigned rn, unsigned rm, unsigned shift) {
     emit(g, 0xca400000 | rm << 16 | shift << 10 | rn << 5 | rd);
 }
 void ldp_entry(Gen *g) { emit(g, 0xa9400000 | H << 10 | H << 5 | T); }
+void and_page(Gen *g, unsigned rd, unsigned rn) { emit(g, 0x9274cc00 | rn << 5 | rd); } // AND #~4095
 void br(Gen *g, unsigned reg) { emit(g, 0xd61f0000 | reg << 5); }
 
 // Keep the hot loop operands in callee-saved registers, including across
@@ -163,8 +164,8 @@ static void indirect(Gen *g, unsigned rn, bool link) {
     set_tag(g, TAG_INDIRECT);
     eor_lsr(g, T, A, A, IC_BITS); // xl_ic_index
     ubfx(g, T, T, 2, IC_BITS);
-    addi(g, H, C, 4096);
-    addi(g, H, H, G_IC - 4096);
+    addi(g, H, C, G_IC & ~4095);
+    addi(g, H, H, G_IC & 4095);
     addr(g, H, H, T, 4);
     ldp_entry(g);
     eor_lsr(g, T, T, A, 0);

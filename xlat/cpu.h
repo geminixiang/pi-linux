@@ -12,7 +12,10 @@
 #define G_FAULT 800
 #define G_POLL 816
 #define G_TLB 832
-#define G_IC 4928
+#define XL_TLB_BITS 8
+#define TLB_ENTRY 32 // a read half and a write half, each a tag and an addend
+#define TLB_WRITE 16
+#define G_IC (G_TLB + (TLB_ENTRY << XL_TLB_BITS))
 #define IC_BITS 9
 #define G_LEAVE (G_IC + (16 << IC_BITS))
 #define G_MMU (G_LEAVE + 8)
@@ -42,11 +45,18 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 
-enum { GUEST_PAGE_BITS = 12, GUEST_PAGE_SIZE = 4096, TLB_BITS = 8,
+enum { GUEST_PAGE_BITS = 12, GUEST_PAGE_SIZE = 4096, TLB_BITS = XL_TLB_BITS,
        XL_DISPATCH = 8, XL_INDIRECT = XL_INDIRECT_EXIT };
 #define GUEST_PAGE_MASK (~UINT64_C(4095))
 #define VA_LIMIT (UINT64_C(1) << 39)
-typedef struct { uint64_t tag, addend; } TlbEntry;
+// One TLB slot. The inline check in mem.c loads the half of its access kind
+// and compares the tag with the page of the access's last byte: the tag is the
+// page when the page allows that access, else XL_TLB_INVALID, whose low bits
+// no page has. The addend turns a guest address in the page into a host one.
+typedef struct { uint64_t tag, addend; } TlbHalf;
+typedef struct { TlbHalf read, write; } TlbEntry;
+#define XL_TLB_INVALID UINT64_MAX
+_Static_assert(sizeof(TlbEntry) == TLB_ENTRY && offsetof(TlbEntry, write) == TLB_WRITE, "emitted TLB layout");
 // The TLB slot of a guest address: its page number folded with the next
 // TLB_BITS page bits. The emitted check in mem.c computes the same.
 static inline unsigned xl_tlb_index(uint64_t va) {

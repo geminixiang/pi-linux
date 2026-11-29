@@ -34,7 +34,17 @@ static RUN uint8_t *resolve(Cpu *cpu, uint64_t va, unsigned perm) {
     uintptr_t frame = entry & GUEST_PAGE_MASK;
     if (!(entry & perm) || !in_pool(cpu, frame)) return fault(cpu, va, perm);
     uint64_t page = va & GUEST_PAGE_MASK;
-    cpu->tlb[xl_tlb_index(va)] = (TlbEntry){page | (entry & 7), frame - page};
+    unsigned i = xl_tlb_index(va);
+    // The inline check finds an access in the slot of its first byte and
+    // compares the page of its last byte, so a slot must never hold the page
+    // after the one whose slot it is: an access that crosses into that page
+    // would hit and use its addend for the bytes before it. Such pages
+    // (where a page and its lower neighbour share a slot, 2 in 2^(2 * TLB_BITS))
+    // are not cached; their accesses always come here.
+    if (xl_tlb_index(page - GUEST_PAGE_SIZE) == i) return (uint8_t *)(frame + (va & 4095));
+    TlbHalf read = {entry & XL_READ ? page : XL_TLB_INVALID, frame - page};
+    TlbHalf write = {entry & XL_WRITE ? page : XL_TLB_INVALID, frame - page};
+    cpu->tlb[i] = (TlbEntry){read, write};
     return (uint8_t *)(frame + (va & 4095));
 }
 

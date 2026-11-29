@@ -1,6 +1,9 @@
 #include "emit.h"
 
-static void transfer(Gen *g, Mem m) {
+// The access itself: through the host address in H, or, when INDEXED, through
+// the guest address in A plus the addend in H (register-offset form; single
+// registers only, pairs and structures have no such form).
+static void transfer(Gen *g, Mem m, bool indexed) {
     if (m.structure) { emit(g, m.host_op | H << 5); return; }
     unsigned rt = m.rt, rt2 = m.rt2;
     if (!m.vec) {
@@ -12,7 +15,8 @@ static void transfer(Gen *g, Mem m) {
             if (m.pair) rt2 = read_gpr(g, rt2, S, false);
         }
     }
-    emit(g, m.host_op | H << 5 | rt | (m.pair ? rt2 << 10 : 0));
+    uint32_t op = indexed ? (m.host_op & 0xc4c00000) | 0x38206800 | H << 16 | A << 5 : m.host_op | H << 5;
+    emit(g, op | rt | (m.pair ? rt2 << 10 : 0));
     if (!m.vec && m.perm == XL_READ) {
         save_gpr(g, m.rt, rt);
         if (m.pair) save_gpr(g, m.rt2, rt2);
@@ -98,26 +102,26 @@ void memory_insn(Gen *g) {
     }
     Cold *c = &g->cold[g->ncold++];
     *c = (Cold){.m = m, .pc = g->pc};
-    if (m.bytes > 1) {
-        set_tag(g, TAG_MEM_SPLIT);
-        addi(g, T, A, (int)m.bytes - 1);
-        eor_lsr(g, T, T, A, 0);
-        emit(g, 0xd3400000 | 12 << 16 | 63 << 10 | T << 5 | T); // LSR #12
-        c->split = emit(g, 0xb5000000 | T);
-    }
+    // One compare decides the page, the permission and page crossing: the
+    // half of the first byte's slot for this access kind must hold the page of
+    // the last byte. A crossing access misses because the refill never puts a
+    // page in its lower neighbour's slot (mmu.c), and takes the cold path.
     set_tag(g, TAG_MEM_TLB);
     eor_lsr(g, T, A, A, TLB_BITS);
     ubfx(g, T, T, GUEST_PAGE_BITS, TLB_BITS);
-    addi(g, H, C, G_TLB);
-    addr(g, H, H, T, 4);
+    addi(g, H, C, G_TLB + (m.perm == XL_WRITE ? TLB_WRITE : 0));
+    addr(g, H, H, T, 5);
     ldp_entry(g);
-    c->no_perm = emit(g, 0x36000000 | (m.perm == XL_WRITE ? 1u << 19 : 0) | T);
-    eor_lsr(g, T, T, A, 0);
-    emit(g, 0xd3400000 | 12 << 16 | 63 << 10 | T << 5 | T);
+    set_tag(g, TAG_MEM_SPLIT); // independent of the load above
+    if (m.bytes > 1) addi(g, S, A, (int)m.bytes - 1);
+    and_page(g, S, m.bytes > 1 ? S : A);
+    set_tag(g, TAG_MEM_TLB);
+    eor_lsr(g, T, T, S, 0);
     c->bad_tag = emit(g, 0xb5000000 | T);
     set_tag(g, TAG_MEM_ACCESS);
-    addr(g, H, A, H, 0);
-    transfer(g, m);
+    bool indexed = !m.pair && !m.structure;
+    if (!indexed) addr(g, H, A, H, 0);
+    transfer(g, m, indexed);
     c->done = g->jit->end;
     writeback(g, m);
 }
@@ -127,13 +131,11 @@ void cold_paths(Gen *g) {
         Cold c = g->cold[i];
         g->tag = TAG_COLD;
         Pos start = g->jit->end;
-        if (c.split) patch(g->jit, c.split, start, 5, 19);
-        patch(g->jit, c.no_perm, start, 5, 14);
         patch(g->jit, c.bad_tag, start, 5, 19);
         g->pc = c.pc;
         helper(g, c.m.bytes | c.m.perm << 8, true);
-        transfer(g, c.m);
-        if (c.m.perm == XL_WRITE && c.split) {
+        transfer(g, c.m, false);
+        if (c.m.perm == XL_WRITE && c.m.bytes > 1) { // commit a store the helper split
             addi(g, T, A, (int)c.m.bytes - 1);
             eor_lsr(g, T, T, A, 0);
             emit(g, 0xd3400000 | 12 << 16 | 63 << 10 | T << 5 | T);

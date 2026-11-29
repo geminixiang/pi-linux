@@ -72,7 +72,7 @@ typedef struct {
 typedef struct {
     Mem m;
     uint64_t pc;
-    Pos split, no_perm, bad_tag, access, done;
+    Pos bad_tag, done;
 } Cold;
 typedef struct {
     XlCache *jit;
@@ -108,6 +108,7 @@ void addr(Gen *, unsigned rd, unsigned rn, unsigned rm, unsigned lsl);
 void ubfx(Gen *, unsigned rd, unsigned rn, unsigned shift, unsigned width);
 void eor_lsr(Gen *, unsigned rd, unsigned rn, unsigned rm, unsigned shift);
 void ldp_entry(Gen *);
+void and_page(Gen *, unsigned rd, unsigned rn);
 void br(Gen *, unsigned reg);
 unsigned dest(unsigned r, unsigned scratch, bool sp);
 unsigned gpr_dest(Gen *, unsigned r, unsigned scratch, bool sp);

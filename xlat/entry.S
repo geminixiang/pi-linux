@@ -118,8 +118,8 @@ NAME(xl_indirect):
     add x14, x15, x14, lsl #2
     eor x13, x12, x12, lsr #IC_BITS
     ubfx x13, x13, #2, #IC_BITS
-    add x15, x10, #4096
-    add x15, x15, #(G_IC - 4096)
+    add x15, x10, #(G_IC & ~4095)
+    add x15, x15, #(G_IC & 4095)
     add x15, x15, x13, lsl #4
     stp x12, x14, [x15]
     // Read the epoch after acquiring the published position. Like xl_enter,
