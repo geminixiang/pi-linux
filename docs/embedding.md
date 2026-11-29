@@ -1,6 +1,12 @@
-# Embedding pi-linux in pi-mobile
+# Embedding pi-linux
 
-pi-mobile runs `pi-env serve` inside pi-linux in its `:linux` service. pi-linux supplies the native side: the JNI library, the base rootfs assets, and a manifest. pi-mobile supplies pi-env and all Kotlin code. This page describes the build artifact and the JNI contract.
+pi-linux exposes three layers for embedding:
+
+- **Core C ABI** ([`include/pilinux.h`](../include/pilinux.h), built as `libpilinux.so` for Android `arm64-v8a` and `libpilinux.dylib` for macOS `arm64`): `pl_open`, `pl_spawn`, `pl_wait`, `pl_kill`, `pl_file_*`, and `pl_close`. Use this directly from C/C++/Rust or to build your own bindings.
+- **Host helper** ([`embed/embed.h`](../embed/embed.h), [`embed/embed.c`](../embed/embed.c)): adds generation-checked handles, `pe_close`/`pe_kill`/`pe_release` that never block behind a pending `pe_wait`, and a staged first-install of the pinned Alpine minirootfs from any byte stream.
+- **Android JNI** ([`embed/jni.c`](../embed/jni.c), built as `libpilinux_embed.so`): binds `embed/embed.h` to `dev.geminixiang.pimobile.linux.Native` for pi-mobile's `:linux` service (running `pi-env serve`). Another Android app can either load `libpilinux.so` directly or wrap `embed/embed.h` under its own JNI class name.
+
+The rest of this page describes the prepackaged Android build artifact and the JNI contract.
 
 ## The artifact (`PI_LINUX_DIR`)
 
@@ -12,12 +18,12 @@ jniLibs/arm64-v8a/libpilinux_embed.so    JNI for dev.geminixiang.pimobile.linux.
 assets/pi-linux/rootfs.tgz               alpine-minirootfs-3.24.4-aarch64.tar.gz, SHA-256 4b14c18f…98a8de
 assets/pi-linux/busybox                  that archive's /bin/busybox: unpacks it inside the guest
 assets/pi-linux/ld-musl-aarch64.so.1     that archive's musl loader
-pi-linux-embed.json                      format, revision, dirty flag, ABI, JNI class, and bytes and SHA-256 of every file
+pi-linux-embed.json                      format, revision, dirty flag, ABI, JNI class, toolchain, and bytes and SHA-256 of every file
 ```
 
 - Only arm64-v8a. The `.so` files are 16 KiB-aligned and run from the APK without extraction (`extractNativeLibs=false` works).
 - The rootfs is named `.tgz`, not `.tar.gz`, so no build step treats it as a compressed asset and unpacks it.
-- pi-env is **not** in the artifact. pi-mobile already ships it as `public/pi-env/linux-arm64.bin.gzip`, and `open` reads it from that asset.
+- pi-env is **not** in the artifact. pi-mobile ships it as `public/pi-env/linux-arm64.bin.gzip`, and `open` reads it from that asset (`piEnvAsset` may be `null` to skip installing pi-env).
 - The script downloads the pinned archive once, checks its SHA-256, and installs the assets with the same code on the Mac before writing the manifest. `"dirty": true` means the tree had uncommitted changes when it was built.
 - A Gradle build with `PI_LINUX_DIR` set should copy `jniLibs/` and `assets/` and fail when the manifest or any file is missing or its hash differs.
 
@@ -26,7 +32,7 @@ pi-linux-embed.json                      format, revision, dirty flag, ABI, JNI 
 A tag `v*` runs `.github/workflows/embed-release.yml`. It builds the artifact with `scripts/build-embed-artifact.sh` on macOS, with rustc 1.98.0 and NDK r30 (30.0.16248370) pinned. It publishes two release assets:
 
 - `pi-linux-embed-<tag>.tar.gz`: the tree above under a `pi-linux-embed-<tag>/` prefix, packed reproducibly by `scripts/pack-embed-artifact.py`.
-- `pi-linux-embed-<tag>.json`: the manifest, with the toolchain versions added.
+- `pi-linux-embed-<tag>.json`: a copy of `pi-linux-embed.json` from that build.
 
 The build is meant to be reproducible: the same tag built locally with the same toolchains gives the same `.so` bytes. The script fails if a `.so` contains a host path. A consumer should check the asset's SHA-256 against the manifest and pin both to the tag.
 
