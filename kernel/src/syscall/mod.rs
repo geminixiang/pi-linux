@@ -110,7 +110,7 @@ impl Syscalls {
     }
 
     pub(crate) fn call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, args: [u64; 6]) -> Outcome {
-        if matches!(nr, SYS_READ | READV | PREAD64 | SYS_WRITE | WRITEV | PWRITE64 | RECVFROM | RECVMSG | SENDTO | SENDMSG | ACCEPT | ACCEPT4) && files.epoll_count != 0 {
+        if has_fact(nr, fact::EPOLL_TOUCH) && files.epoll_count != 0 {
             if let Ok(d) = self.fd(args[0]) { files.touch(d.open); }
         }
         let r = match nr {
@@ -285,37 +285,7 @@ pub(crate) fn user_path(mm: &mut Mm, mut ptr: u64) -> Result<Vec<u8>, i32> {
     Err(ENAMETOOLONG)
 }
 
-pub(crate) fn name(nr: u64) -> &'static str {
-    match nr {
-        FCNTL => "fcntl", FLOCK => "flock", IOCTL => "ioctl", OPENAT => "openat", CLOSE => "close",
-        GETDENTS64 => "getdents64", SYS_WRITE => "write", WRITEV => "writev", NEWFSTATAT => "newfstatat", STATX => "statx",
-        DUP3 => "dup3", PIPE2 => "pipe2", SYS_READ => "read", READV => "readv", SENDFILE => "sendfile",
-        SPLICE => "splice", COPY_FILE_RANGE => "copy_file_range",
-        STATFS => "statfs", FSTATFS => "fstatfs", MEMFD_CREATE => "memfd_create",
-        EXIT => "exit", EXIT_GROUP => "exit_group", GETTID => "gettid", SET_TID_ADDRESS => "set_tid_address", FUTEX => "futex", GETUID => "getuid",
-        BRK => "brk", MUNMAP => "munmap", EXECVE => "execve", MMAP => "mmap", MPROTECT => "mprotect",
-        FALLOCATE => "fallocate", MREMAP => "mremap", MADVISE => "madvise", MSYNC => "msync", PPOLL => "ppoll", PSELECT6 => "pselect6", UNAME => "uname",
-        NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
-        CLOCK_GETRES => "clock_getres",
-        TIMES => "times", CLOCK_SETTIME => "clock_settime", GETRUSAGE => "getrusage", PIDFD_OPEN => "pidfd_open",
-        GETTIMEOFDAY => "gettimeofday", GETRANDOM => "getrandom", SCHED_YIELD => "sched_yield",
-        SOCKET => "socket", SOCKETPAIR => "socketpair", BIND => "bind", LISTEN => "listen", ACCEPT => "accept", ACCEPT4 => "accept4",
-        CONNECT => "connect", GETSOCKNAME => "getsockname", GETPEERNAME => "getpeername",
-        SENDTO => "sendto", RECVFROM => "recvfrom", RECVMSG => "recvmsg", SENDMSG => "sendmsg", SETSOCKOPT => "setsockopt",
-        GETSOCKOPT => "getsockopt", SHUTDOWN => "shutdown",
-        GETITIMER => "getitimer", SETITIMER => "setitimer",
-        PRLIMIT64 => "prlimit64", GETRLIMIT => "getrlimit", SETRLIMIT => "setrlimit",
-        EVENTFD2 => "eventfd2", EPOLL_CREATE1 => "epoll_create1", EPOLL_CTL => "epoll_ctl",
-        EPOLL_PWAIT => "epoll_pwait", EPOLL_PWAIT2 => "epoll_pwait2",
-        TIMERFD_CREATE => "timerfd_create", TIMERFD_SETTIME => "timerfd_settime", TIMERFD_GETTIME => "timerfd_gettime",
-        PRCTL => "prctl", SCHED_GETAFFINITY => "sched_getaffinity", MEMBARRIER => "membarrier",
-        SCHED_GETSCHEDULER => "sched_getscheduler", SCHED_GETPARAM => "sched_getparam",
-        CLONE => "clone", WAIT4 => "wait4", GETPID => "getpid", GETPPID => "getppid",
-        KILL => "kill", SETSID => "setsid", GETSID => "getsid", SETPGID => "setpgid", GETPGID => "getpgid",
-        TKILL => "tkill", TGKILL => "tgkill", SIGALTSTACK => "sigaltstack", RT_SIGACTION => "rt_sigaction", RT_SIGPROCMASK => "rt_sigprocmask", RT_SIGRETURN => "rt_sigreturn",
-        _ => "unknown",
-    }
-}
+pub(crate) use crate::abi::syscall_name as name;
 
 #[cfg(test)]
 mod tests;

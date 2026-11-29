@@ -5,7 +5,7 @@
             file (the S24's address was in eight phone drivers of a public repository)
   links     every Markdown link, heading anchor and `path` resolves, and every mention of
             a file under docs/ in any source (843938a and efe5f96 repaired them by hand)
-  syscalls  every system call the kernel names has a test that `make check` runs, or is
+  syscalls  every system call in the kernel's table has a test that `make check` runs, or is
             listed in tests/syscalls-untested.txt (calls arrived as ENOSYS fixes, late)
   fixtures  every tests/ fixture is built by the Makefile or a script, and every guest
             fixture `make check` builds is also run by it
@@ -152,9 +152,10 @@ def check_links(files):
 
 # --- syscalls ------------------------------------------------------------------------
 
-ABI = 'kernel/src/abi/mod.rs'
+ABI = 'kernel/src/abi/syscalls.rs'
 UNTESTED = 'tests/syscalls-untested.txt'
-SYSCALL_CONST = re.compile(r'^pub\(crate\) const (\w+): u64 = (\d+);', re.M)
+SYSCALL_ROW = re.compile(r'^ +(\d+) ([A-Z][A-Z0-9_]*) "[a-z0-9_]+"(?: \[([^\]]*)\])?;', re.M)  # a row of the syscalls! table
+TASK_DISPATCH = 'kernel/src/task/process.rs'
 # How the freestanding fixtures make a call: a helper taking the number first, or x8 in assembly.
 FIXTURE_CALL = re.compile(r'\b(?:SYS[0-9]?|SIX|call|svc|sys|raw|syscall[0-9]?)\(\s*(\d{1,3})\s*[,)]'
                           r'|\bmov\s+[wx]8,\s*#?(\d+)|\bx8\s*=\s*(\d+)|\bsyscall\s+(\d+)\b')
@@ -169,7 +170,8 @@ def makefile_check():
 
 
 def check_syscalls(files):
-    table = {name: int(nr) for name, nr in SYSCALL_CONST.findall('\n'.join(lines(ABI)))}
+    rows = SYSCALL_ROW.findall('\n'.join(lines(ABI)))
+    table = {name: int(nr) for nr, name, _ in rows}
     if len(table) < 100:
         yield ABI, 1, f'found only {len(table)} system call numbers: has the file changed shape?'
         return
@@ -179,6 +181,13 @@ def check_syscalls(files):
     for nr, names in sorted(by_number.items()):
         if len(names) > 1:
             yield ABI, 1, f'{" and ".join(sorted(names))} share number {nr}'
+    # The kernel's unit test proves that Syscalls::call serves exactly the rows without TASK;
+    # it cannot run the task loop, so the other dispatcher is checked by its text.
+    dispatch = '\n'.join(lines(TASK_DISPATCH))
+    dispatch = dispatch[dispatch.find('fn syscall('):dispatch.find('fn fork(')]
+    for _, name, facts in rows:
+        if 'TASK' in facts.split(' | ') and not re.search(rf'\b{name}\b', dispatch):
+            yield ABI, 1, f'{name} is marked TASK and Instance::syscall ({TASK_DISPATCH}) has no arm for it'
     built, recipe = makefile_check()
     run = {b for b in built if re.search(rf'[ /]{re.escape(b)}(?![\w.-])', recipe)}
     tested = set()

@@ -1,4 +1,4 @@
-# System calls the kernel names (kernel/src/abi/mod.rs) that no fixture run by `make check`
+# System calls in the kernel's table (kernel/src/abi/syscalls.rs) that no fixture run by `make check`
 # calls and no kernel unit test names. scripts/check-repo.py reads this file: a call missing
 # from both its tests and this list fails `make lint`, and so does a line whose call has
 # gained a test. So a new call arrives with a fixture (tests/msync.c is the pattern: the

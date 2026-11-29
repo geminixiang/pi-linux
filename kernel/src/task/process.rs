@@ -18,15 +18,7 @@ fn result(r: Result<Change, i32>) -> Call {
 // Retry only audited handlers: validate all outputs before committing any
 // guest bytes or consuming an irreversible result. Inherited host stdio
 // preserves bytes already read for the retry.
-pub(super) fn retryable_copy_out(nr: u64) -> bool {
-    matches!(nr, WAIT4 | WAITID | EPOLL_PWAIT | EPOLL_PWAIT2 | SYS_READ | READV | PREAD64
-        | CLOCK_GETTIME | CLOCK_GETRES | GETTIMEOFDAY | RT_SIGACTION | RT_SIGPROCMASK | SIGALTSTACK
-        | FSTAT | NEWFSTATAT | STATX | GETDENTS64 | GETCWD | READLINKAT | STATFS | FSTATFS | UNAME | SYSINFO
-        | GETGROUPS | GETRANDOM | PIPE2 | SOCKETPAIR | SCHED_GETPARAM | SCHED_GETAFFINITY
-        | PRLIMIT64 | GETRLIMIT | GETITIMER | SETITIMER | TIMERFD_GETTIME | TIMERFD_SETTIME
-        | PPOLL | PSELECT6 | GETRESUID | GETRESGID | FCNTL | PRCTL | SENDFILE | SPLICE | COPY_FILE_RANGE
-        | ACCEPT | ACCEPT4 | GETSOCKNAME | GETPEERNAME | RECVFROM | GETSOCKOPT | RECVMSG)
-}
+pub(super) fn retryable_copy_out(nr: u64) -> bool { has_fact(nr, fact::COPY_OUT) }
 
 pub(super) fn may_change_mm(mm: &Mm, nr: u64, args: [u64; 6]) -> bool {
     match nr {
@@ -168,8 +160,8 @@ impl Instance {
                 task.fifo_wait = io.fifo_wait.take();
                 if matches!(r, Outcome::Return(v, _) if v >= 0) {
                     if nr == TIMERFD_SETTIME { self.timer_wake.notify_one(); }
-                    if matches!(nr, SETUID | SETGID | SETREUID | SETREGID | SETRESUID | SETRESGID | SETGROUPS) { k.update_proc(tgid); }
-                    if matches!(nr, SYS_READ | SYS_WRITE | READV | WRITEV | SENDFILE | SPLICE | COPY_FILE_RANGE | SENDTO | SENDMSG | RECVFROM | RECVMSG | SHUTDOWN | CONNECT | ACCEPT | ACCEPT4 | CLOSE | DUP3 | EPOLL_CTL | TIMERFD_SETTIME | FCNTL) && k.files.has_pollers() {
+                    if has_fact(nr, fact::CREDENTIALS) { k.update_proc(tgid); }
+                    if has_fact(nr, fact::EPOLL_REFRESH) && k.files.has_pollers() {
                         let _ = k.files.refresh_epoll();
                         self.wake.notify_shared(); // epoll waiters park on the shared condition variable
                     }

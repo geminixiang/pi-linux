@@ -302,7 +302,7 @@ impl Instance {
             if event == xl::SYSCALL {
                 let nr = unsafe { (*cpu).x[8] };
                 let args: [u64; 6] = unsafe { (&(*cpu).x)[..6].try_into().unwrap() };
-                let poll = matches!(nr, abi::PPOLL | abi::PSELECT6 | abi::RT_SIGSUSPEND | abi::RT_SIGTIMEDWAIT);
+                let poll = abi::has_fact(nr, abi::fact::MASKED_WAIT);
                 if poll {
                     let mask = crate::syscall::poll_mask(&mut k.spaces[space_id].mm.lock(), nr, args);
                     match mask {
@@ -359,11 +359,9 @@ impl Instance {
                     // a child, a signal or the deadline; a futex wake naming this
                     // task; or the one pipe a blocking read or write waits for.
                     let blocked_pipe = k.files.blocked_pipe();
-                    let narrow = match nr {
-                        abi::WAIT4 | abi::NANOSLEEP | abi::CLOCK_NANOSLEEP | abi::FUTEX => Some(None),
-                        abi::SYS_READ | abi::READV | abi::SYS_WRITE | abi::WRITEV => blocked_pipe.map(Some),
-                        _ => None,
-                    };
+                    let narrow = if abi::has_fact(nr, abi::fact::NARROW_WAIT) { Some(None) }
+                        else if abi::has_fact(nr, abi::fact::PIPE_WAIT) { blocked_pipe.map(Some) }
+                        else { None };
                     match outcome {
                         Call::Io(Outcome::Until(at)) => {
                             if !k.signal_ready(pid) {
