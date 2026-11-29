@@ -88,7 +88,7 @@ impl Socket {
 
     pub(crate) fn send(&self, data: &[u8], addr: Option<&Address>, flags: u32) -> Result<usize, i32> {
         let (ptr, len) = addr.map_or((std::ptr::null(), 0), |a| (a.ptr(), a.len()));
-        #[allow(unused_mut)]
+        #[allow(unused_mut, reason = "Android adds MSG_NOSIGNAL below; Darwin sets SO_NOSIGPIPE instead")]
         let mut host = (if flags & 1 != 0 { libc::MSG_OOB } else { 0 }) |
                        (if flags & 4 != 0 { libc::MSG_DONTROUTE } else { 0 });
         // Darwin's SO_NOSIGPIPE is enabled on creation (including accept).

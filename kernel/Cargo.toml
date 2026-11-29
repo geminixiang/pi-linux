@@ -2,6 +2,7 @@
 name = "pilinux"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.98"
 license = "MIT"
 
 [lib]
@@ -17,3 +18,31 @@ xlat = []
 
 [dependencies]
 libc = "0.2"
+
+# The lint set is pinned here so every build, test and clippy run agrees. `make lint`
+# runs clippy with -D warnings for the Mac and Android targets; `make check` depends on it.
+# A lint is switched off with #[expect(lint, reason = "...")] next to the code, never here.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unused_lifetimes = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+# An exemption says why (AGENTS.md: check that every flag has a way back).
+allow_attributes_without_reason = "deny"
+# A library inside somebody's app: it never ends the process and never writes to the app's
+# stdout or stderr. Guest output goes to the descriptors of pl_spawn, ours to the pl_open log.
+exit = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+mem_forget = "deny"
+# Pointers into guest frames and C structures: a cast changes one thing at a time.
+cast_ptr_alignment = "deny"
+ptr_as_ptr = "deny"
+ptr_cast_constness = "deny"
+as_ptr_cast_mut = "deny"
+fn_to_numeric_cast_any = "deny"

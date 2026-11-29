@@ -57,6 +57,11 @@ pub(crate) const ECONNREFUSED: i32 = 111;
 pub(crate) const EHOSTUNREACH: i32 = 113;
 pub(crate) const EALREADY: i32 = 114;
 pub(crate) const EINPROGRESS: i32 = 115;
+#[cfg(feature = "xlat")]
+pub(crate) const ESRCH: i32 = 3;
+#[cfg(feature = "xlat")]
+pub(crate) const ETIMEDOUT: i32 = 110;
+pub(crate) const ENOTSUP: i32 = 95;
 
 pub(crate) const GETCWD: u64 = 17;
 pub(crate) const DUP: u64 = 23;
@@ -362,10 +367,3 @@ mod tests {
         assert_eq!(&buf[40..49], b" \0\x08foobar");
     }
 }
-
-#[cfg(feature = "xlat")]
-pub(crate) const ESRCH: i32 = 3;
-#[cfg(feature = "xlat")]
-pub(crate) const ETIMEDOUT: i32 = 110;
-
-pub(crate) const ENOTSUP: i32 = 95;

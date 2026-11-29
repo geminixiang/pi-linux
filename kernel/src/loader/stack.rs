@@ -5,8 +5,16 @@ use crate::mm::errno::{E2BIG, EIO, EINVAL};
 const ARG_LIMIT: usize = 2 * 1024 * 1024;
 const STRING_LIMIT: usize = 32 * 4096;
 
+/// The auxiliary vector's inputs that the main image does not carry.
+pub(super) struct Aux {
+    pub interp_base: u64,
+    /// uid, euid, gid and egid.
+    pub ids: [u32; 4],
+    pub vdso: Option<u64>,
+}
+
 pub(super) fn build(
-    mm: &mut Mm, image: &Mapped, interp_base: u64, path: &[u8], argv: &[&[u8]], env: &[&[u8]], ids: [u32; 4], vdso: Option<u64>,
+    mm: &mut Mm, image: &Mapped, path: &[u8], argv: &[&[u8]], env: &[&[u8]], Aux { interp_base, ids, vdso }: Aux,
 ) -> Result<(u64, Vec<u8>), i32> {
     let mut total = argv.len().checked_add(env.len()).and_then(|n| n.checked_mul(8)).ok_or(E2BIG)?;
     for s in argv.iter().chain(env).copied().chain([path]) {

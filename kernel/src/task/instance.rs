@@ -64,7 +64,10 @@ impl Instance {
         let cwd = cwd.map(|p| k.fs.open(None, p, abi::O_DIRECTORY, 0)).transpose()?.and_then(|f| f.dir);
         k.fs.set_pid(0);
         if let Some(vdso) = &mut k.vdso { vdso.refresh(); self.timer_wake.notify_one(); }
-        let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, cwd.as_ref(), path, argv, env, self.interpreter.as_deref(), None, [0; 4], k.vdso.as_ref().map(|v| &v.mapping))?;
+        let mut image = loader::load_in(k.pool.empty_peer()?, &k.fs, loader::Exec {
+            cwd: cwd.as_ref(), path, argv, env, interpreter: self.interpreter.as_deref(),
+            opened: None, ids: [0; 4], vvar: k.vdso.as_ref().map(|v| &v.mapping),
+        })?;
         signal::map_trampoline(&mut image.mm)?;
         let cached = k.caches.take(&image);
         let reuse = cached.is_some();
@@ -90,10 +93,11 @@ impl Instance {
             status: AtomicI32::new(RUNNING),
             cpu_ns: measure_cpu.then(|| AtomicU64::new(u64::MAX)),
         });
-        k.procs.insert(id, Process::new(id, REAPER_PID, id, id, &task, procview::command_name(path), syscalls, Some(done.clone())));
+        k.procs.insert(id, Process::new(id, Family { ppid: REAPER_PID, group: id, session: id }, &task, procview::command_name(path), syscalls, Some(done.clone())));
         k.threads.insert(id, Thread::new(id, id, task, Signals::default(), control::name_bytes(&procview::command_name(path))));
         k.update_proc(id);
         k.next_pid = next;
+        #[expect(clippy::print_stderr, reason = "`pilinux run --strace` asks for the trace on its stderr")]
         if self.trace { eprintln!("[{id}] execve({:?}, ...) = 0", String::from_utf8_lossy(path)); }
         Ok(Proc { instance: self.clone(), group: id, done })
     }
@@ -117,7 +121,8 @@ impl Instance {
         let result = k.fs.close(reliable).and_then(|()| {
             if reliable && std::env::var_os("PL_CHECK_POOL").is_some() {
                 let pages = k.pool.audit_idle_pool(None)?;
-                eprintln!("pool references consistent: {pages} retained frames");
+                #[expect(clippy::print_stderr, reason = "PL_CHECK_POOL=1 is the test audit; its result line is read from stderr")]
+                { eprintln!("pool references consistent: {pages} retained frames"); }
             }
             Ok(())
         });
@@ -193,7 +198,7 @@ impl Instance {
         if k.failure.is_some() || k.stopping { Err(FAILED) } else { Ok(()) }
     }
 
-    pub(super) fn recover<'a, T>(&self, r: std::sync::LockResult<T>, guard: impl FnOnce(&mut T) -> &mut Kernel) -> T {
+    pub(super) fn recover<T>(&self, r: std::sync::LockResult<T>, guard: impl FnOnce(&mut T) -> &mut Kernel) -> T {
         match r {
             Ok(v) => v,
             Err(poison) => {

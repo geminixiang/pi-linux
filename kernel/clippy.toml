@@ -1,0 +1,3 @@
+# Read by clippy for the pilinux package (lint levels are in Cargo.toml [lints]).
+msrv = "1.98"
+allow-print-in-tests = true

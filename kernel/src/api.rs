@@ -1,5 +1,4 @@
 //! C callers own the pointers and must not free a handle while a call uses it.
-#![allow(clippy::not_unsafe_ptr_arg_deref)]
 use crate::{abi, fs::Vfs, host, task::{Config, FAILED, Instance, Proc, panic_message}};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int};
@@ -130,10 +129,9 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         let log = if cfg.log == -1 { None } else { Some(host::dup_file(cfg.log)?) };
         fs.write_resolv_conf(&resolv)?;
         let inst = Instance::new(fs, recovery.is_some() && cfg.flags & 4 == 0, None, false, false, config, log)?;
-        if let Some(r) = recovery {
-            if r.journal_tail != 0 || r.garbage != 0 || !r.torn.is_empty() || !r.missing.is_empty() {
-                inst.write_log(format!("store recovery: {r:?}").as_bytes());
-            }
+        if let Some(r) = recovery
+            && (r.journal_tail != 0 || r.garbage != 0 || !r.torn.is_empty() || !r.missing.is_empty()) {
+            inst.write_log(format!("store recovery: {r:?}").as_bytes());
         }
         *out = Box::into_raw(Box::new(Handle(inst)));
         Ok(())
@@ -213,7 +211,7 @@ pub extern "C" fn pl_test_fsck(path: *const c_char, out: *mut u64) -> c_int {
         if out.is_null() { return Err(ARG); }
         let dir = Path::new(OsStr::from_bytes(bytes(path)?));
         let report = crate::fsck(dir)?;
-        let counts = [report.journal_tail as u64, report.garbage as u64,
+        let counts = [report.journal_tail, report.garbage,
                       report.torn.len() as u64, report.missing.len() as u64];
         out.copy_from_nonoverlapping(counts.as_ptr(), counts.len());
         Ok(())

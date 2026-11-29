@@ -29,14 +29,14 @@ fn scan(bytes: &[u8], details: bool) -> Option<Census> {
     };
     if off < 64 || count == 0 { return None; }
     let mut result = Census::default();
-    for sh in bytes.get(off..off.checked_add(count.checked_mul(64)?)?)?.chunks_exact(64) {
+    for sh in bytes.get(off..off.checked_add(count.checked_mul(64)?)?)?.as_chunks::<64>().0 {
         if u32at(sh, 4)? != 1 || u64at(sh, 8)? & 4 == 0 { continue; }
         let start = usize::try_from(u64at(sh, 24)?).ok()?;
         let len = usize::try_from(u64at(sh, 32)?).ok()?;
         if start % 4 != 0 || len % 4 != 0 { return None; }
         let address = u64at(sh, 16)?;
-        for (i, chunk) in bytes.get(start..start.checked_add(len)?)?.chunks_exact(4).enumerate() {
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+        for (i, chunk) in bytes.get(start..start.checked_add(len)?)?.as_chunks::<4>().0.iter().enumerate() {
+            let word = u32::from_le_bytes(*chunk);
             result.words += 1;
             match classify(word) {
                 0 => {

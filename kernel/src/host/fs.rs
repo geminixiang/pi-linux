@@ -90,8 +90,7 @@ impl HostFile {
 
 }
 
-// libc types differ between Darwin and Android (e.g. dev_t and mode_t).
-#[allow(clippy::unnecessary_cast)]
+#[allow(clippy::unnecessary_cast, reason = "libc types differ between Darwin and Android (dev_t, mode_t, nlink_t)")]
 fn translate_stat(st: libc::stat) -> Stat {
     Stat {
         dev: linux_dev(st.st_dev),
@@ -118,7 +117,7 @@ fn linux_dev(dev: libc::dev_t) -> u64 {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn linux_dev(dev: libc::dev_t) -> u64 { dev as u64 }
+fn linux_dev(dev: libc::dev_t) -> u64 { dev }
 
 pub(crate) struct DirStream(NonNull<libc::DIR>);
 

@@ -1,3 +1,4 @@
+#![expect(clippy::print_stdout, clippy::print_stderr, reason = "the command line tool reports on its own stdout and stderr")]
 use pilinux::task::{Options, run};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;

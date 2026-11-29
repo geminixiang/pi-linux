@@ -88,8 +88,11 @@ struct Process {
     started: std::time::Instant, // fork or spawn; execve keeps it
 }
 
+/// Where a new process sits: its parent, process group and session.
+struct Family { ppid: u32, group: u32, session: u32 }
+
 impl Process {
-    fn new(pid: u32, ppid: u32, group: u32, session: u32, task: &Task, comm: Vec<u8>, syscalls: Syscalls, completion: Option<Arc<Completion>>) -> Self {
+    fn new(pid: u32, Family { ppid, group, session }: Family, task: &Task, comm: Vec<u8>, syscalls: Syscalls, completion: Option<Arc<Completion>>) -> Self {
         let exe = syscalls.exe.clone();
         let cmdline = task.image.cmdline.clone();
         let auxv = task.image.auxv.clone();
@@ -328,10 +331,9 @@ impl Instance {
                         continue;
                     }
                     stopped_for_copy = false;
-                    if let Call::Io(Outcome::Return(_, change)) = outcome {
-                        if k.spaces[space_id].flush(change, self.config.dual, self.regprof, profile::stops::Cause::Syscall(nr)).is_err() {
-                            self.fail_locked(&mut k, "failed to invalidate code after syscall".into());
-                        }
+                    if let Call::Io(Outcome::Return(_, change)) = outcome
+                        && k.spaces[space_id].flush(change, self.config.dual, self.regprof, profile::stops::Cause::Syscall(nr)).is_err() {
+                        self.fail_locked(&mut k, "failed to invalidate code after syscall".into());
                     }
                     self.resume(&mut k, space_id, pid, revoked);
                     if let Some(status) = k.exit_status(tgid, pid) { break 'run status; }
@@ -483,10 +485,8 @@ impl Instance {
                 self.resume(&mut k, space, pid, revoked);
             }
         }
-        if let (Some(start), Some(clock)) = (cpu_start, clock) {
-            if let Some(end) = crate::host::thread_cpu_ns() {
-                clock.store(end.saturating_sub(start), Relaxed);
-            }
+        if let (Some(start), Some(clock)) = (cpu_start, clock) && let Some(end) = crate::host::thread_cpu_ns() {
+            clock.store(end.saturating_sub(start), Relaxed);
         }
         drop(counted);
         // A1 and A2 of docs/kernel-lock.md: the address space of the last task

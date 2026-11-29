@@ -152,12 +152,10 @@ impl Instance {
                 io.fifo_wait = task.fifo_wait.take();
                 let mut r = io.call(&mut k.files, &mut k.spaces[task.image.mm].mm.lock(), &mut k.fs, nr, a);
                 // A socket timeout bounds the whole call, across its retries.
-                if let Outcome::HostWait(wait) = &mut r {
-                    if let Some(timeout) = wait.2 {
-                        let now = std::time::Instant::now();
-                        let at = *io.deadline.get_or_insert(now + timeout);
-                        if now >= at { r = Outcome::Return(-i64::from(EAGAIN), Change::default()); } else { wait.3 = Some(at); }
-                    }
+                if let Outcome::HostWait(wait) = &mut r && let Some(timeout) = wait.2 {
+                    let now = std::time::Instant::now();
+                    let at = *io.deadline.get_or_insert(now + timeout);
+                    if now >= at { r = Outcome::Return(-i64::from(EAGAIN), Change::default()); } else { wait.3 = Some(at); }
                 }
                 task.deadline = io.deadline.take();
                 task.fifo_wait = io.fifo_wait.take();
@@ -211,7 +209,7 @@ impl Instance {
         if let Some(trace) = &self.memory { trace.record(format_args!("fork\t{child}\t{tgid}")); }
         k.spaces[child_task.image.mm].attach(child, child, &child_task.state, regs);
         let parent = &k.procs[&tgid];
-        let mut p = Process::new(child, tgid, group, session, &child_task, parent.comm.clone(), syscalls, None);
+        let mut p = Process::new(child, Family { ppid: tgid, group, session }, &child_task, parent.comm.clone(), syscalls, None);
         p.actions = parent.actions.clone();
         p.vfork_parent = vfork.then_some(pid);
         k.procs.insert(child, p);
@@ -245,7 +243,10 @@ impl Instance {
         drop(guard);
         let [uid, euid, _] = io.creds.uid;
         let [gid, egid, _] = io.creds.gid;
-        let mut image = loader::load_in(mm, &k.fs, io.cwd.as_ref(), path, &argv, &env, self.interpreter.as_deref(), source, [uid, euid, gid, egid], k.vdso.as_ref().map(|v| &v.mapping))?;
+        let mut image = loader::load_in(mm, &k.fs, loader::Exec {
+            cwd: io.cwd.as_ref(), path, argv: &argv, env: &env, interpreter: self.interpreter.as_deref(),
+            opened: source, ids: [uid, euid, gid, egid], vvar: k.vdso.as_ref().map(|v| &v.mapping),
+        })?;
         signal::map_trampoline(&mut image.mm)?;
         drop(load);
         let cache = self.step(Step::ExecCache);
@@ -532,9 +533,9 @@ impl Kernel {
         // siginfo_t: signo, errno, code, then pid, uid and status at 16, 20 and 24.
         let mut si = [0u8; 128];
         if let Some((child, code, uid)) = zombie {
-            let (kind, status) = match code & 0x7f { 0 => (1, (code >> 8) & 0xff), sig => (if code & 0x80 != 0 { 3 } else { 2 }, sig) };
+            let (kind, status) = match code & 0x7f { 0 => (1i32, (code >> 8) & 0xff), sig => (if code & 0x80 != 0 { 3 } else { 2 }, sig) };
             si[..4].copy_from_slice(&17i32.to_le_bytes()); // SIGCHLD
-            si[8..12].copy_from_slice(&(kind as i32).to_le_bytes());
+            si[8..12].copy_from_slice(&kind.to_le_bytes());
             si[16..20].copy_from_slice(&(child as i32).to_le_bytes());
             si[20..24].copy_from_slice(&uid.to_le_bytes());
             si[24..28].copy_from_slice(&status.to_le_bytes());
@@ -601,7 +602,8 @@ pub(super) fn trace(pid: u32, nr: u64, args: [u64; 6], result: &Call) {
         Call::Vfork(child) => child.to_string(),
     };
     let [a, b, c, d, e, f] = args;
-    eprintln!("[{pid}] {}({a:#x}, {b:#x}, {c:#x}, {d:#x}, {e:#x}, {f:#x}) = {ret}", syscall::name(nr));
+    #[expect(clippy::print_stderr, reason = "`pilinux run --strace` asks for the trace on its stderr")]
+    { eprintln!("[{pid}] {}({a:#x}, {b:#x}, {c:#x}, {d:#x}, {e:#x}, {f:#x}) = {ret}", syscall::name(nr)); }
 }
 
 impl Instance {

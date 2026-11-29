@@ -96,7 +96,7 @@ impl<'a> Elf<'a> {
 
     fn headers(&self) -> impl Iterator<Item = &'a [u8]> + use<'a> {
         let start = self.phoff as usize;
-        self.bytes[start..start + usize::from(self.phnum) * 56].chunks_exact(56)
+        self.bytes[start..start + usize::from(self.phnum) * 56].as_chunks::<56>().0.iter().map(<[u8; 56]>::as_slice)
     }
 
     fn map(&self, mm: &mut Mm, base: u64, source: Option<&Arc<FileSource>>) -> Result<Mapped, i32> {
@@ -146,17 +146,23 @@ impl<'a> Elf<'a> {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn load(
-    fs: &Vfs, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
-) -> Result<Image, i32> {
-    load_in(Mm::new(1 << 30)?, fs, None, path, argv, env, interpreter, None, [0; 4], None)
+/// What spawn and execve ask the loader for.
+pub(crate) struct Exec<'a> {
+    pub cwd: Option<&'a DirPath>,
+    pub path: &'a [u8],
+    pub argv: &'a [&'a [u8]],
+    pub env: &'a [&'a [u8]],
+    /// Replaces the program's PT_INTERP path (`pilinux run --interp`).
+    pub interpreter: Option<&'a [u8]>,
+    /// The executable when execve already holds it open (a memfd, /proc/self/fd/N).
+    pub opened: Option<Arc<FileSource>>,
+    /// uid, euid, gid and egid for the auxiliary vector.
+    pub ids: [u32; 4],
+    pub vvar: Option<&'a Arc<crate::mm::LiveFile>>,
 }
 
-pub(crate) fn load_in(
-    mut mm: Mm, fs: &Vfs, cwd: Option<&DirPath>, path: &[u8], argv: &[&[u8]], env: &[&[u8]], interpreter: Option<&[u8]>,
-    mut opened: Option<Arc<FileSource>>, ids: [u32; 4], vvar: Option<&Arc<crate::mm::LiveFile>>,
-) -> Result<Image, i32> {
+pub(crate) fn load_in(mut mm: Mm, fs: &Vfs, exec: Exec<'_>) -> Result<Image, i32> {
+    let Exec { cwd, path, argv, env, interpreter, mut opened, ids, vvar } = exec;
     let mut resolved = path.to_vec();
     let mut args: Vec<Vec<u8>> = argv.iter().map(|arg| arg.to_vec()).collect();
     let mut depth = 0;
@@ -202,7 +208,8 @@ pub(crate) fn load_in(
     #[cfg(not(feature = "xlat"))]
     let vdso = { let _ = vvar; None };
     let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-    let (sp, _auxv) = stack::build(&mut mm, &main, interpreter.as_ref().map_or(0, |i| i.bias), path, &args, env, ids, vdso)?;
+    let aux = stack::Aux { interp_base: interpreter.as_ref().map_or(0, |i| i.bias), ids, vdso };
+    let (sp, _auxv) = stack::build(&mut mm, &main, path, &args, env, aux)?;
     let pc = interpreter.as_ref().unwrap_or(&main).entry;
     Ok(Image { mm, pc, sp, main, interpreter, interpreter_path: elf.interp.map(<[u8]>::to_vec),
         #[cfg(feature = "xlat")]

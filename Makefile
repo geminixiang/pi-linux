@@ -29,7 +29,16 @@ EDGES := $(EDGE_CASES:%=build/edge-%)
 build/edge-%: tests/guest.S tests/guest.ld | build
 	$(CLANG) $(GUEST_FLAGS) -D$* -Wl,-T,tests/guest.ld,-z,max-page-size=4096 $< -o $@
 
+# The Rust lint set is pinned in kernel/Cargo.toml ([lints]) and kernel/clippy.toml.
+# Both hosts are linted: code behind cfg(target_os = "android") is seen by no Mac build.
+CLIPPY = CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo clippy --locked --manifest-path kernel/Cargo.toml --features xlat --all-targets
+.PHONY: lint
+lint:
+	XLAT_LIB_DIR="$(CURDIR)/build/mac" $(CLIPPY) -- -D warnings
+	XLAT_LIB_DIR="$(CURDIR)/build/android" $(CLIPPY) --target aarch64-linux-android -- -D warnings
+
 .PHONY: check check-local
+check: lint
 check: build/step8-shared-map build/vdso-counter build/vdso-clock build/hwcap-absent build/counter-android
 check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages build/read-full build/nofile build/proc-times build/sigsuspend build/epoll-edge build/sock-timeout build/waitid build/statx build/tcp-cork build/udp-options build/sendmsg build/sock-info build/ioctl-unknown build/msync build/fchmodat2 build/sched-yield build/prctl-privs build/statfs-space build/proc-mounts build/sigtimedwait build/unix-socket build/unix-rights build/futex-shared-file build/fifo build/embed-host build/embed-open build/embed-fake-tar build/libpilinux_embed.so
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat

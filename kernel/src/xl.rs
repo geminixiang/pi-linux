@@ -129,14 +129,15 @@ impl CacheOwner {
     pub fn new(dual: bool) -> Result<Self, i32> {
         let mut error = 0;
         let p = unsafe { xl_cache_new_mode(ARENA_BYTES, dual.into(), &mut error) };
-        NonNull::new(p).map(|p| Self(p, None, false)).ok_or_else(|| {
+        let Some(p) = NonNull::new(p) else {
             // The Android and guest errno ABIs are both Linux aarch64. Keep the
             // original policy denial errno, including values not used by guest syscalls.
             #[cfg(target_os = "android")]
-            { error }
+            return Err(error);
             #[cfg(not(target_os = "android"))]
-            { crate::host::map_error(std::io::Error::from_raw_os_error(error)) }
-        })
+            return Err(crate::host::map_error(std::io::Error::from_raw_os_error(error)));
+        };
+        Ok(Self(p, None, false))
     }
     pub fn as_ptr(&self) -> *mut Cache { self.0.as_ptr() }
     pub fn counted(&self) -> bool { self.2 }
