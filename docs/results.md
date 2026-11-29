@@ -86,6 +86,12 @@ The first round of the second table ran while another agent's gates loaded the M
 
 Seconds; the change is of the medians. The second pair ran fast in v0.1.3 and slow in v0.1.2's `go build` (87.58 s) across the board; without it the cold build moved −8.9% and −11.0% in its pairs. adb dropped during the third pair's v0.1.3 `bc`, so `bc` and Python have two v0.1.3 runs. As on the Mac, the Python loop gains most (its heap no longer misses the TLB and its indirect branches no longer leave through full exits), Go gains about a tenth, and `bc` and a warm `go test` stay where they were. Staging the 127 MB of Alpine packages over wireless adb took 8 of the session's 23 minutes. On a cold `go test` the guest pool peaked 1–3% higher in v0.1.3 (348 against 337–343 MB, Mac, two runs each), which matters only for a pool as small as an emulator's (312 MiB, where it was killed).
 
+### Translation: what holds the translator mutex, and one cache maintenance pass (Mac, 2026-11-30)
+
+Counted cold `go build` (Mac M4, `PL_XLAT_PROFILE` with the translator-mutex counters of branch `spike-f`): 13.9 M blocks translated; 0.8 M acquisitions found the mutex held and waited 37 thread-seconds, 41% of it for a block another thread was translating. Inside the mutex, placing a block (13.3 M placements, 9.0 thread-seconds) was 43% cache maintenance, 27% publication and link patching (each patch also maintains the cache), 17% copying and resolving edges. Emitting a block before taking the mutex (spike) therefore changed nothing (−1% / +1%, noise) and was dropped.
+
+`xl_sync_code` cleaned and invalidated both views of each written range; one pass over the executed view does both, since data cache maintenance by any alias reaches the physically indexed lines and instruction cache invalidation must name the executed address (`766c4ec`). Quiet A/B of frozen runners under the timing lock, three rounds alternating, medians, main (`bc4f596`) against main with this commit: cold `go build` 21.52 → 20.92 s (−2.8%), `go test` 25.52 → 24.25 s (−5.0%). On the spike branch (with the emitting change) the same pass gave `go build` 21.58 → 20.41 s and cut the sampled mutex wait 4.61 → 3.78 s. **Mac only; the S24 run (memfd dual view, Android `__clear_cache`) comes in the next slot.**
+
 ---
 
 ## Kernel and concurrency
