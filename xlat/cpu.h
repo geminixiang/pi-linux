@@ -11,13 +11,9 @@
 #define G_V 288
 #define G_FAULT 800
 #define G_POLL 816
-#define G_TLB 832
-#define XL_TLB_BITS 8
-#define TLB_ENTRY 32 // a read half and a write half, each a tag and an addend
-#define TLB_WRITE 16
-#define G_IC (G_TLB + (TLB_ENTRY << XL_TLB_BITS))
-#define IC_BITS 9
-#define G_LEAVE (G_IC + (16 << IC_BITS))
+// The fields generated code names come first, within reach of one LDR or ADD
+// immediate; then the TLB and the indirect cache, the large tables.
+#define G_LEAVE 824
 #define G_MMU (G_LEAVE + 8)
 #define G_MON_ADDR (G_MMU + 8)
 #define G_MON_VALUE (G_MON_ADDR + 8)
@@ -28,6 +24,12 @@
 #define G_CACHE (G_IC_MISSES + 16)
 #define G_INDIRECT (G_CACHE + 8)
 #define G_SEEN_PUBLICATION (G_INDIRECT + 16)
+#define G_TLB 960
+#define XL_TLB_BITS 11
+#define TLB_ENTRY 32 // a read half and a write half, each a tag and an addend
+#define TLB_WRITE 16
+#define G_IC (G_TLB + (TLB_ENTRY << XL_TLB_BITS))
+#define IC_BITS 9
 
 /* One read-only first-slot probe from the indirect exit. */
 #define XL_CACHE_TABLE 0
@@ -73,14 +75,14 @@ static inline unsigned xl_ic_index(uint64_t pc) {
 typedef struct {
     XlCpu guest;
     _Atomic uint8_t poll;
-    _Alignas(16) TlbEntry tlb[1 << TLB_BITS];
-    IcEntry ic[1 << IC_BITS];
     void (*leave)(void), (*mmu)(void);
     uint64_t mon_addr, mon_value, mon_size, desired, ic_probes, ic_misses;
     const uint64_t *root;
     XlCache *cache;
     void (*indirect)(void);
     uint64_t generation, seen_publication;
+    _Alignas(64) TlbEntry tlb[1 << TLB_BITS];
+    IcEntry ic[1 << IC_BITS];
     uintptr_t pool;
     size_t pool_bytes;
     uint8_t *split_lo, *split_hi;

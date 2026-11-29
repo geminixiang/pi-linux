@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 // Operand field bits are specified by the tests, independently of xl_decode.
-enum { D=1, N=2, M=4, A=8, PAGE=4096, DATA=PAGE*3, POOL=PAGE*10 };
+enum { D=1, N=2, M=4, A=8, PAGE=4096, DATA=PAGE*3, POOL=PAGE*12 };
 static const struct Case {
     int cls;
     uint32_t word, imm;
@@ -49,12 +49,12 @@ static void *pages(size_t size, int shared, uintptr_t hint) {
     return p;
 }
 
-// Frames 0..3 and 8..9 are reserved for tables; code and data use 4..7.
+// Frames 0..3 and 8..11 are reserved for tables; code and data use 4..7.
 static unsigned next_table = 1;
 static uint64_t *table(uint8_t *pool, uint64_t *entry) {
     if (!*entry) {
         if (next_table == 4) next_table = 8;
-        assert(next_table < 10);
+        assert(next_table < 12);
         *entry = (uintptr_t)(pool + PAGE * next_table++);
     }
     return (void *)(uintptr_t)*entry;
@@ -217,11 +217,11 @@ static int page_ends(FILE *out, XlCpu *oracle, XlCpu *guest, XlCache *cache, uin
 // mapped to a frame below the first one's.
 static int tlb_neighbours(FILE *out, XlCpu *guest, XlCache *cache, uint8_t *pool, uint32_t *code,
                           uint64_t pc, uint8_t *data) {
-    // In the gigabyte of the data pages, to need at most two more tables.
-    uint64_t gib = (uintptr_t)data >> 30 << 30, hi = gib + PAGE;
-    while (xl_tlb_index(hi) != xl_tlb_index(hi - PAGE) || (hi + PAGE > (uintptr_t)data && hi - PAGE < (uintptr_t)data + DATA) ||
-           (hi - PAGE) >> 12 == pc >> 12 || hi >> 12 == pc >> 12) hi += PAGE;
-    assert(hi >> 30 == gib >> 30);
+    // Away from the oracle's mappings; up to four new tables.
+    uint64_t hi = UINT64_C(0x4000000000) + PAGE;
+    while (xl_tlb_index(hi) != xl_tlb_index(hi - PAGE)) hi += PAGE;
+    assert(hi < (UINT64_C(1) << 39) && (hi + PAGE <= (uintptr_t)data || hi - PAGE >= (uintptr_t)data + DATA) &&
+           (hi + PAGE <= pc || hi - PAGE > pc));
     map(pool,6,hi - PAGE,XL_READ|XL_WRITE);
     map(pool,5,hi,XL_READ|XL_WRITE);
     uint8_t *first = data + PAGE, *second = data;
