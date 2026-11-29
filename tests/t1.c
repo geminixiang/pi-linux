@@ -447,6 +447,55 @@ static void indirect_aliases(FILE *out, XlCpu *cpu, XlCache *cache, const uint64
     fputs("xlat indirect cache: known BR and RET targets avoid a full exit\n", out);
 }
 
+// Two targets whose keys start at the same block-table slot (the second one
+// lands in a later slot): after a rebind empties the indirect cache, the
+// assembly probe must walk to the second one rather than exit to C. Keys of
+// one page never share a slot (Fibonacci hashing spreads consecutive keys),
+// so the second target is in an alias of the code page at another address.
+static unsigned home(uint64_t pc) {
+    enum { TABLE_BITS = 15 }; // INITIAL_BLOCK_BITS in xlat/emit.h: a fresh cache's table
+    return (unsigned)(((pc >> 2) * XL_BLOCK_HASH) >> (64 - TABLE_BITS));
+}
+static void indirect_chain(FILE *out, XlCpu *cpu, XlCache *cache, uint8_t *pool, uint32_t *code, uint64_t pc,
+                           const uint8_t *data) {
+    uint64_t page = pc & ~(uint64_t)(PAGE - 1), first = 0, second = 0;
+    unsigned words = (PAGE - (pc & (PAGE - 1))) / 4; // the rest of the code page; 256..259 hold a literal
+    // Another page of the code page's 2 MiB, so that no new table is needed.
+    for (uint64_t alias = page >> 21 << 21; !second && alias < (page >> 21 << 21) + (UINT64_C(1) << 21); alias += PAGE) {
+        if (alias == page || (alias + PAGE > (uintptr_t)data - PAGE * 5 && alias < (uintptr_t)data - PAGE * 5 + POOL)) continue;
+        for (unsigned i = 8; i < words && !second; i++)
+            for (unsigned j = 8; j < words && !second; j++) {
+                if (i == j || (i >= 256 && i < 260) || (j >= 256 && j < 260)) continue;
+                if (home(pc + 4 * j) == home(alias + (pc & (PAGE - 1)) + 4 * i) && home(pc) != home(pc + 4 * j))
+                    first = pc + 4 * j, second = alias + (pc & (PAGE - 1)) + 4 * i;
+            }
+    }
+    assert(second);
+    uint64_t alias = second & ~(uint64_t)(PAGE - 1);
+    unsigned j = (unsigned)((first - pc) / 4), i = (unsigned)((second - alias - (pc & (PAGE - 1))) / 4);
+    map(pool,4,alias,XL_READ|XL_EXEC);
+    xl_cache_flush(cache);
+    code[0] = 0xd61f0020; // br x1
+    code[j] = 0xd65f03c0; // ret
+    code[i] = 0xd4000001; // svc #0, run at the alias
+    xl_cache_enable_counts(cache);
+    unsigned blocks = 0;
+    for (unsigned rebind = 0; rebind < 2; rebind++) {
+        if (rebind) xl_cpu_bind(cpu, (const uint64_t *)pool, cache);
+        XlCounts counts = {0};
+        cpu->pc = pc;
+        cpu->x[1] = first;
+        cpu->x[30] = second;
+        assert(xl_run_counted(cpu, &counts, count_blocks, &blocks) == XL_SYSCALL && cpu->pc == second + 4);
+        assert(counts.indirect_probes == 2 && counts.indirect_misses == 2);
+        if (rebind) assert(counts.indirect_full_exits == 0 && counts.lookups == 1);
+    }
+    code[i] = code[j] = 0;
+    map(pool,4,alias,0);
+    xl_tlb_flush(cpu);
+    fputs("xlat indirect chain: a target behind a colliding block-table slot avoids a full exit\n", out);
+}
+
 int t1_check(FILE *out) {
     fprintf(out, "T1 host HWCAP=%#llx guest HWCAP=%#llx\n",
             (unsigned long long)xl_host_hwcap(), (unsigned long long)xl_guest_hwcap());
@@ -531,6 +580,7 @@ int t1_check(FILE *out) {
     cache_reuse(out,guest,cache,code,pc);
     distant_link(out,guest,cache,code,pc,data);
     indirect_aliases(out,guest,cache,(const uint64_t *)pool,code,pc);
+    indirect_chain(out,guest,cache,pool,code,pc,data);
     xl_cpu_free(guest);
     xl_cache_free(cache);
     munmap(pool,POOL);

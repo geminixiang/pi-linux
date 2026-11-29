@@ -87,8 +87,10 @@ NAME(xl_enter):
     br x15
 
 // x12 = target. Touch only the four JIT scratch registers; preserve NZCV.
-// Old tables live until the arena is stopped. A collision or an unpublished
-// placeholder falls through to the unchanged full dispatcher/probe.
+// Walks the block table's linear-probe chain like probe() in table.c, until
+// the key or an empty slot (a table is never full, and an old table, which
+// lives until the arena is stopped, gets no more keys). A missing key or an
+// unpublished placeholder falls through to the full dispatcher.
 NAME(xl_indirect):
     ldr x14, [x10, #G_CACHE]
     add x14, x14, #XL_CACHE_TABLE
@@ -102,14 +104,22 @@ NAME(xl_indirect):
     ldr w15, [x14, #XL_TABLE_BITS]
     neg w15, w15  // LSRV masks the shift to six bits: 64 - table bits.
     lsr x13, x13, x15
-    add x14, x14, #XL_TABLE_SLOTS
-    add x14, x14, x13, lsl #3
-    ldar x14, [x14]
-    cbz x14, 1f
-    ldr x15, [x14, #XL_BLOCK_KEY]
-    eor x15, x15, x12
-    cbnz x15, 1f
-    add x14, x14, #XL_BLOCK_POS
+3:  add x15, x14, #XL_TABLE_SLOTS   // x14 = table, x13 = slot index
+    add x15, x15, x13, lsl #3
+    ldar x15, [x15]
+    cbz x15, 1f
+    str x13, [x10, #G_SCRATCH]
+    ldr x13, [x15, #XL_BLOCK_KEY]
+    eor x13, x13, x12
+    cbz x13, 4f
+    ldr x13, [x10, #G_SCRATCH]
+    add x13, x13, #1
+    ldr w15, [x14, #XL_TABLE_BITS]
+    lsr x15, x13, x15                // nonzero only past the last slot
+    cbz x15, 3b
+    mov x13, #0
+    b 3b
+4:  add x14, x15, #XL_BLOCK_POS
     ldar w14, [x14]
     cbz w14, 1f
     sub w14, w14, #1

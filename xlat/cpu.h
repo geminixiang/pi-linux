@@ -24,6 +24,7 @@
 #define G_CACHE (G_IC_MISSES + 16)
 #define G_INDIRECT (G_CACHE + 8)
 #define G_SEEN_PUBLICATION (G_INDIRECT + 16)
+#define G_SCRATCH (G_SEEN_PUBLICATION + 8)
 #define G_TLB 960
 #define XL_TLB_BITS 11
 #define TLB_ENTRY 32 // a read half and a write half, each a tag and an addend
@@ -31,7 +32,7 @@
 #define G_IC (G_TLB + (TLB_ENTRY << XL_TLB_BITS))
 #define IC_BITS 9
 
-/* One read-only first-slot probe from the indirect exit. */
+/* The read-only table probe of the indirect exit (entry.S). */
 #define XL_CACHE_TABLE 0
 #define XL_CACHE_EXEC 8
 #define XL_CACHE_PUBLICATION 16
@@ -80,7 +81,7 @@ typedef struct {
     const uint64_t *root;
     XlCache *cache;
     void (*indirect)(void);
-    uint64_t generation, seen_publication;
+    uint64_t generation, seen_publication, scratch; // scratch: xl_indirect's spill
     _Alignas(64) TlbEntry tlb[1 << TLB_BITS];
     IcEntry ic[1 << IC_BITS];
     uintptr_t pool;
@@ -115,6 +116,7 @@ OFFSET(Cpu, ic_misses, G_IC_MISSES);
 OFFSET(Cpu, cache, G_CACHE);
 OFFSET(Cpu, indirect, G_INDIRECT);
 OFFSET(Cpu, seen_publication, G_SEEN_PUBLICATION);
+OFFSET(Cpu, scratch, G_SCRATCH);
 OFFSET(Cpu, poll, G_POLL);
 #undef OFFSET
 
