@@ -98,7 +98,6 @@ fn finish_poll<'a>(mm: &mut Mm, ready: u64, limit: u64, deadline: Option<Instant
     Ok((ready, io::copy_outputs(mm, buffers.iter().copied())?))
 }
 
-#[cfg(feature = "xlat")]
 pub(crate) fn poll_mask(mm: &mut Mm, nr: u64, args: [u64; 6]) -> Result<Option<u64>, i32> {
     let mut wire = [0; 16];
     if nr == crate::abi::RT_SIGTIMEDWAIT { return Ok(None); } // waits with the mask it has

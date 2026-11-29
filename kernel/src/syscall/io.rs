@@ -50,7 +50,6 @@ pub(crate) struct Prefetch { key: (u64, u64), start: u64, data: Vec<u8>, opened:
 impl ReadPlan {
     pub(crate) fn read(self) -> Option<Prefetch> {
         use std::os::unix::fs::FileExt;
-        #[cfg(feature = "xlat")]
         let _phase = crate::profile::scope(crate::profile::STORE);
         let (file, opened) = match self.file {
             crate::fs::Reader::Open(file) => (file, None),

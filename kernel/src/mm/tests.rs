@@ -1,6 +1,5 @@
 use super::{Change, Code, EXEC, FLAGS, FLOOR, FileReader, FileSource, MAP_ANON, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, Mm, PAGE, READ, WRITE, errno};
 
-#[cfg(feature = "xlat")]
 #[test]
 fn additive_vm_changes_preserve_ptes_and_shared_arena_rules() {
     let mut mm = Mm::new(64 * PAGE as usize).unwrap();
@@ -162,7 +161,6 @@ fn pages(start: u64, end: u64) -> Code {
 }
 
 /// Six pages with CODE at 0, 1, 3 and 5; W is still allowed by the mapping.
-#[cfg(feature = "xlat")]
 fn code_pages() -> (Mm, u64) {
     let mut mm = Mm::new(64 * PAGE as usize).unwrap();
     let (a, _) = mm.mmap(0, 6 * PAGE, READ | WRITE | EXEC, MAP_ANON | MAP_PRIVATE).unwrap();
@@ -173,7 +171,6 @@ fn code_pages() -> (Mm, u64) {
     (mm, a)
 }
 
-#[cfg(feature = "xlat")]
 #[test]
 fn a_sole_space_names_the_pages_whose_code_is_gone() {
     // A write fault names its page; the other marks survive.

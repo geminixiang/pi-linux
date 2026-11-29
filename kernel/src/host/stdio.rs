@@ -29,7 +29,6 @@ impl Drop for Stdio {
 }
 
 impl Stdio {
-    #[cfg(any(feature = "xlat", test))]
     pub(crate) fn dev_null(write: bool) -> Result<Self, i32> {
         let file = std::fs::OpenOptions::new().read(!write).write(write)
             .open("/dev/null").map_err(super::map_error)?;

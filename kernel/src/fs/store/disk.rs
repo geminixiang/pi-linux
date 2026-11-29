@@ -35,7 +35,6 @@ pub(super) fn options() -> OpenOptions {
 
 impl Disk {
     pub fn open(root: &Path, initial: impl FnOnce() -> Table) -> Result<(Self, Table, Recovery, bool), i32> {
-        #[cfg(feature = "xlat")]
         let _phase = crate::profile::scope(crate::profile::STORE);
         let lock = options().read(true).write(true).create(true).open(root.join("lock")).map_err(map_error)?;
         // SAFETY: flock only borrows this descriptor; the lock lives until Disk is dropped.
@@ -139,7 +138,6 @@ impl Disk {
     }
 
     pub fn append(&mut self, edits: &[Edit]) -> Result<(), i32> {
-        #[cfg(feature = "xlat")]
         let _phase = crate::profile::scope(crate::profile::STORE);
         if self.broken { return Err(abi::EIO); }
         let seq = self.seq.checked_add(1).ok_or(abi::EOVERFLOW)?;
@@ -178,7 +176,6 @@ impl Disk {
     }
 
     pub fn sync_journal(&self) -> Result<(), i32> {
-        #[cfg(feature = "xlat")]
         let _phase = crate::profile::scope(crate::profile::STORE);
         if self.broken { return Err(abi::EIO); }
         // The directory sync also covers the journal entry when first created.
@@ -188,7 +185,6 @@ impl Disk {
     // The snapshot watermark allows a crash at any point after rename, before
     // journal truncation. The old snapshot must remain until the new one is durable.
     pub fn checkpoint(&mut self, table: &Table) -> Result<(), i32> {
-        #[cfg(feature = "xlat")]
         let _phase = crate::profile::scope(crate::profile::STORE);
         self.sync_journal()?;
         self.sealed = false;

@@ -59,7 +59,6 @@ fn cached_readers_follow_writes_truncation_and_removal() {
     assert!(!tmp.0.join(format!("obj/{:02x}/{last:016x}", last & 255)).exists());
 }
 
-#[cfg(feature = "xlat")]
 #[test]
 fn unchanged_resolver_config_keeps_a_clean_store() {
     let tmp = Temp::new();

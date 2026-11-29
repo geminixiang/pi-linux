@@ -11,10 +11,6 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [[bin]]
 name = "pilinux"
 path = "../cli/main.rs"
-required-features = ["xlat"]
-
-[features]
-xlat = []
 
 [dependencies]
 libc = "0.2"

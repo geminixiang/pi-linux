@@ -60,7 +60,6 @@ impl FileSource {
         match &self.reader {
             Reader::Host(f) => f.read_at(data, off),
             Reader::Store { file, .. } => {
-                #[cfg(feature = "xlat")]
                 let _phase = crate::profile::scope(crate::profile::STORE);
                 file.read_at(data, off).map_err(map_error)
             }

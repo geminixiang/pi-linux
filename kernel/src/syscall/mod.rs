@@ -11,7 +11,6 @@ mod event;
 mod timerfd;
 mod epoll;
 mod rlimit;
-#[cfg(feature = "xlat")]
 pub(crate) use timerfd::Timer;
 mod io;
 mod locks;
@@ -20,7 +19,6 @@ pub(crate) use pipe::FifoWait;
 mod transfer;
 mod path;
 mod poll;
-#[cfg(feature = "xlat")]
 pub(crate) use poll::{deadline, poll_mask};
 mod procfd;
 mod socket;
@@ -61,7 +59,6 @@ impl Syscalls {
         Ok((syscalls, files))
     }
 
-    #[cfg(any(feature = "xlat", test))]
     pub(crate) fn with_stdio(files: &mut Files, fds: [i32; 3], strict: bool) -> Result<Self, i32> {
         // Do not publish any descriptors to the instance until all three are ready.
         let stdio = fds.into_iter().enumerate().map(|(i, fd)| {

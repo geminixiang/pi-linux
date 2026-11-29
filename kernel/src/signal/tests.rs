@@ -55,7 +55,6 @@ fn exec_resets_caught_dispositions_and_keeps_ignores_and_mask() {
     assert!(matches!(s.next_action(&actions), Some((_, _, Disposition::Terminate))));
 }
 
-#[cfg(feature = "xlat")]
 #[test]
 fn aarch64_frame_round_trip_restores_guest_edits_and_syscall_restart_pc() {
     use crate::xl;

@@ -52,7 +52,6 @@ fn live_frame_identity_fork_split_remap_and_last_unmap() {
     assert_eq!(idle.pt.audit_idle(None), Ok(1));
 }
 
-#[cfg(feature = "xlat")]
 #[test]
 fn live_profile_counts_distinct_store_and_tmp_frames_and_releases_aliases() {
     let idle = Mm::new(32 * PAGE as usize).unwrap();

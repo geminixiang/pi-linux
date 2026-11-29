@@ -68,7 +68,6 @@ fn pipe_fixture() -> (Syscalls, Files, Vfs, Mm, u64) {
     (sys, Files::default(), fs, mm, base)
 }
 
-#[cfg(feature = "xlat")]
 #[test]
 fn deferred_multi_output_leaves_the_first_destination_untouched() {
     let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();

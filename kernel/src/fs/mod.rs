@@ -5,7 +5,6 @@ use crate::mm::{FileReader, FileSource, LiveFile, PoolFrames};
 use std::{collections::{BTreeMap, VecDeque}, path::Path, sync::Arc};
 
 mod dev;
-#[cfg(feature = "xlat")]
 pub(crate) mod dns;
 mod hostfs;
 mod mount;

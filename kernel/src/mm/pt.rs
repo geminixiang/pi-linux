@@ -155,14 +155,12 @@ impl PageTable {
         Ok(child)
     }
 
-    #[cfg(feature = "xlat")]
     pub(super) fn peak_pool_bytes(&self) -> usize {
         // alloc grows refs only when the free heap is empty, so every index
         // was simultaneously owned at least once, including tables and cache.
         self.pool.lock().unwrap().refs.len() * PAGE as usize
     }
 
-    #[cfg(any(test, feature = "xlat"))]
     pub(super) fn audit_idle(&self, pinned: Option<(u64, u32)>) -> Result<usize, i32> {
         let pool = self.pool.lock().unwrap();
         if !pool.live.is_empty() || pool.live_profile.as_ref().is_some_and(|p| !p.idle()) { return Err(errno::EIO); }
@@ -183,7 +181,6 @@ impl PageTable {
 
     pub(super) fn root(&self) -> *mut u64 { self.root as *mut u64 }
 
-    #[cfg(feature = "xlat")]
     pub(super) fn free_bytes(&self) -> usize { self.pool.lock().unwrap().available() * PAGE as usize }
 
     pub(super) fn bounds(&self) -> (*mut u8, usize) {
@@ -215,7 +212,6 @@ impl PageTable {
     pub(super) fn ensure(&mut self, va: u64, perms: u8) -> Result<u64, i32> {
         let old = self.get(va);
         if old != 0 { return Ok(old); }
-        #[cfg(feature = "xlat")]
         let _phase = crate::profile::fault(crate::profile::Fault::Anon);
         let mut pool = self.pool.lock().unwrap();
         let l2 = path(self.root, va, &mut pool)?;
@@ -237,7 +233,6 @@ impl PageTable {
     pub(super) fn ensure_file(&mut self, va: u64, perms: u8, backing: &Backing, delta: u64) -> Result<u64, i32> {
         let old = self.get(va);
         if old != 0 { return Ok(old); }
-        #[cfg(feature = "xlat")]
         let _phase = crate::profile::fault(crate::profile::Fault::File);
         let key = backing.page(delta).ok_or(errno::EFAULT)?;
         // Read outside the allocator lock: a TmpFs source may own pool frames.
@@ -293,7 +288,6 @@ impl PageTable {
         }
         visit(self.root, start, end, |_, pte, old| {
             if old & SHARED == 0 && pool.shared(old) {
-                #[cfg(feature = "xlat")]
                 let _phase = crate::profile::fault(crate::profile::Fault::Cow);
                 pte.store(pool.copy_frame(old)?, Relaxed);
             }
@@ -303,7 +297,6 @@ impl PageTable {
 
     /// The mm is stopped and no block survives in its bound arena. This
     /// changes no frame or guest permission, so it needs no TLB flush.
-    #[cfg(feature = "xlat")]
     pub(super) fn retire_code(&mut self) {
         visit(self.root, 0, LIMIT, |_, pte, old| {
             if old & CODE != 0 { pte.store(old & !CODE, Relaxed); }

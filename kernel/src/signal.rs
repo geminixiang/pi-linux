@@ -5,9 +5,7 @@ use std::collections::VecDeque;
 mod altstack;
 use altstack::AltStack;
 
-#[cfg(feature = "xlat")]
 mod frame;
-#[cfg(feature = "xlat")]
 pub(crate) use frame::{Delivery, map_trampoline, siginfo};
 #[cfg(test)]
 mod tests;
@@ -114,7 +112,6 @@ impl Actions {
         handler == SIG_IGN || handler == 0 && matches!(signo, SIGCHLD | SIGCONT | SIGURG | SIGWINCH)
     }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn disposition_masks(&self) -> (u64, u64) {
         self.0.iter().enumerate().fold((0, 0), |(ignore, caught), (n, a)| match a.handler {
             0 => (ignore, caught),

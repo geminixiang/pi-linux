@@ -4,7 +4,6 @@ mod stdio;
 pub(crate) mod socket;
 pub(crate) mod pool;
 pub(crate) use stdio::{HostWait, Stdio};
-#[cfg(feature = "xlat")]
 pub(crate) use stdio::WakeFd;
 pub(crate) use fs::{DirStream, HostDirent, HostFile, open_at, open_root, read_link_at, stat_at, search_at};
 
@@ -68,7 +67,6 @@ pub(crate) fn map_error(err: io::Error) -> i32 {
     }
 }
 
-#[cfg(feature = "xlat")]
 pub(crate) fn thread_cpu_ns() -> Option<u64> {
     let mut ts = std::mem::MaybeUninit::<libc::timespec>::uninit();
     if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, ts.as_mut_ptr()) } != 0 {
@@ -121,7 +119,6 @@ impl CpuClock {
     }
 }
 
-#[cfg(feature = "xlat")]
 pub(crate) fn block_sigpipe() {
     // Guest writes turn EPIPE into a guest signal; never signal the embedder.
     unsafe {
@@ -132,7 +129,6 @@ pub(crate) fn block_sigpipe() {
     }
 }
 
-#[cfg(feature = "xlat")]
 pub(crate) fn dup_file(fd: i32) -> Result<std::fs::File, i32> {
     use std::os::fd::FromRawFd;
     let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };

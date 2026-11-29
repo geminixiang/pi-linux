@@ -1,6 +1,5 @@
 mod change;
 mod file;
-#[cfg(feature = "xlat")]
 pub(crate) mod futex;
 pub(crate) mod leases;
 mod live;
@@ -10,7 +9,6 @@ mod remap;
 mod shared;
 mod tmp;
 mod vma;
-#[cfg(feature = "xlat")]
 mod vvar;
 #[cfg(test)]
 mod tests;
@@ -19,7 +17,6 @@ pub(crate) use change::{Change, Code};
 pub(crate) use file::{FileId, FileSource, Reader as FileReader};
 pub(crate) use owned::PoolFrames;
 pub(crate) use live::LiveFile;
-#[cfg(feature = "xlat")]
 pub(crate) use live::profile::LiveStats;
 pub(crate) use owned::OwnedPage;
 pub(crate) use tmp::TmpObject;
@@ -101,39 +98,31 @@ impl Mm {
 
     /// Called with no run lease. Success revokes writable entries in the
     /// parent, so its TLB must be flushed before the next `xl_run`.
-    #[allow(dead_code)] // Used by the step 2b process loop.
     pub(crate) fn fork(&mut self) -> Result<Self, i32> {
         Ok(Self { pt: self.pt.fork()?, vmas: self.vmas.clone(), code_shared: false, try_copy_out: false, brk_start: self.brk_start, brk: self.brk })
     }
 
     /// Build an exec image in the same pool without touching this mm.
-    #[allow(dead_code)] // Used by the step 2b loader.
     pub(crate) fn empty_peer(&self) -> Result<Self, i32> {
         Ok(Self { pt: self.pt.empty_peer()?, vmas: Vmas::default(), code_shared: false, try_copy_out: false, brk_start: 0, brk: 0 })
     }
 
     pub(crate) fn share_code(&mut self, active: bool) { self.code_shared = active; }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn code_shared(&self) -> bool { self.code_shared }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn audit_idle_pool(&self, vvar: Option<&OwnedPage>) -> Result<usize, i32> {
         self.pt.audit_idle(vvar.map(|page| (page.addr(), 2)))
     }
-    #[cfg(feature = "xlat")]
     pub(crate) fn peak_pool_bytes(&self) -> usize { self.pt.peak_pool_bytes() }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn enable_live_profile(&self) { self.pt.pool.lock().unwrap().live_profile = Some(Default::default()); }
-    #[cfg(feature = "xlat")]
     pub(crate) fn live_stats(&self) -> LiveStats {
         self.pt.pool.lock().unwrap().live_profile.as_ref().map_or_else(LiveStats::default, |p| p.stats)
     }
 
     pub(crate) fn root(&self) -> *mut u64 { self.pt.root() }
     pub(crate) fn pool_bounds(&self) -> (*mut u8, usize) { self.pt.bounds() }
-    #[cfg(feature = "xlat")]
     pub(crate) fn pool_free(&self) -> usize { self.pt.free_bytes() }
 
     pub(crate) fn set_brk_start(&mut self, start: u64) -> Result<(), i32> {
@@ -148,19 +137,16 @@ impl Mm {
     #[cfg(test)]
     pub(crate) fn brk(&mut self, addr: u64) -> (u64, Change) { self.brk_limited(addr, u64::MAX) }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn brk_preserves_access(&self, addr: u64) -> bool {
         self.brk_start == 0 || !(self.brk_start..MMAP_TOP).contains(&addr)
             || page_down(addr + PAGE - 1) >= page_down(self.brk + PAGE - 1)
     }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn mmap_preserves_access(&self, addr: u64, len: u64, prot: u8, fixed: bool) -> bool {
         if self.code_shared && prot & EXEC != 0 { return false; }
         !fixed || page_up(len).and_then(|n| range(addr, n).ok()).is_some_and(|end| self.vmas.free(addr, end))
     }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn mprotect_preserves_access(&self, addr: u64, len: u64, prot: u8) -> bool {
         let Some(end) = page_up(len).and_then(|n| range(addr, n).ok()) else { return len == 0; };
         let mut pos = addr;
@@ -354,25 +340,21 @@ impl Mm {
 }
 
 impl Mm {
-    #[cfg(feature = "xlat")]
     pub(crate) fn code_file_location(&self, pc: u64) -> Option<(FileId, u64)> {
         let (base, vma) = self.vmas.get(pc)?;
         let backing = vma.file.as_ref()?;
         Some((backing.file.identity(), backing.offset.checked_add(pc - base)?))
     }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn retire_code(&mut self) {
         self.code_shared = false;
         self.pt.retire_code();
     }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn code_write_fault(&self, addr: u64, access: u8) -> bool {
         access == WRITE && self.pt.get(addr) & CODE != 0 && self.check(addr, WRITE).is_ok()
     }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn fault_needs_stop(&self, addr: u64, access: u8) -> bool {
         if access != WRITE { return false; }
         let Some(prot) = self.vmas.prot(addr) else { return false; };
@@ -388,7 +370,6 @@ impl Mm {
     /// was done; the task loop takes the kernel lock and handles it as before,
     /// including a fault that fails and becomes a signal. A returned change is
     /// not expected; the caller flushes it under a stop if there is one.
-    #[cfg(feature = "xlat")]
     pub(crate) fn fault_alone(&mut self, addr: u64, access: u8) -> Option<Change> {
         if !matches!(access, READ | WRITE | EXEC) || self.fault_needs_stop(addr, access) || self.code_write_fault(addr, access) {
             return None;
@@ -430,7 +411,6 @@ impl Mm {
             if let Some(backing) = &v.live {
                 let pte = self.pt.get(addr);
                 if pte != 0 { return Ok(pte); }
-                #[cfg(feature = "xlat")]
                 let _phase = crate::profile::fault(crate::profile::Fault::File);
                 let frame = backing.file.frame(backing.offset + addr - start)?;
                 return self.pt.ensure_shared(addr, prot, frame.addr(), Some(backing.file.is_tmp()));
@@ -438,7 +418,6 @@ impl Mm {
             if let Some(backing) = &v.shared {
                 let pte = self.pt.get(addr);
                 if pte != 0 { return Ok(pte); }
-                #[cfg(feature = "xlat")]
                 let _phase = crate::profile::fault(crate::profile::Fault::Anon);
                 let frame = backing.frame(&self.pool_frames(), addr - start)?;
                 return self.pt.ensure_shared(addr, prot, frame, None);
@@ -498,7 +477,6 @@ impl Mm {
         if code { change.code.pages(page_down(addr), page_down(addr) + PAGE); }
     }
 
-    #[cfg(feature = "xlat")]
     pub(crate) fn set_try_copy_out(&mut self, active: bool) { self.try_copy_out = active; }
 
     // Decide under the kernel lock, before any output bytes are written or an

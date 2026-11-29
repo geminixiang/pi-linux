@@ -1,5 +1,4 @@
 mod stack;
-#[cfg(feature = "xlat")]
 pub(crate) mod vdso;
 
 use crate::abi::{ENOEXEC, PATH_MAX};
@@ -22,19 +21,13 @@ pub(crate) struct Image<M = Mm> {
     pub main: Mapped,
     pub interpreter: Option<Mapped>,
     pub interpreter_path: Option<Vec<u8>>,
-    #[cfg(feature = "xlat")]
     pub path: Vec<u8>,
-    #[cfg(feature = "xlat")]
     pub key: crate::mm::FileId,
-    #[cfg(feature = "xlat")]
     pub interp_key: Option<crate::mm::FileId>,
-    #[cfg(feature = "xlat")]
     pub cmdline: Arc<[u8]>,
-    #[cfg(feature = "xlat")]
     pub auxv: Arc<[u8]>,
 }
 
-#[cfg(feature = "xlat")]
 impl<M> Image<M> {
     pub(crate) fn map_mm<N>(self, f: impl FnOnce(M) -> N) -> Image<N> {
         Image { mm: f(self.mm), pc: self.pc, sp: self.sp, main: self.main,
@@ -193,34 +186,24 @@ pub(crate) fn load_in(mut mm: Mm, fs: &Vfs, exec: Exec<'_>) -> Result<Image, i32
     // Tiny freestanding ELFs may omit mapped program headers; musl cannot.
     if elf.interp.is_some() && main.phdr.is_none() { return Err(ENOEXEC); }
     mm.set_brk_start(main.end).map_err(|_| ENOEXEC)?;
-    #[cfg(feature = "xlat")]
     let mut interp_key = None;
     let interpreter = if let Some(path) = elf.interp {
         let (bytes, source) = fs.read_elf(cwd, interpreter.unwrap_or(path))?;
-        #[cfg(feature = "xlat")]
         { interp_key = Some(source.identity()); }
         let interp = Elf::parse(&bytes)?;
         if interp.kind != ET_DYN || interp.interp.is_some() { return Err(ENOEXEC); }
         Some(interp.map(&mut mm, INTERP_BASE, Some(&source))?)
     } else { None };
-    #[cfg(feature = "xlat")]
     let vdso = if let Some(page) = vvar { mm.map_vdso(page, vdso::ELF)? } else { None };
-    #[cfg(not(feature = "xlat"))]
-    let vdso = { let _ = vvar; None };
     let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
     let aux = stack::Aux { interp_base: interpreter.as_ref().map_or(0, |i| i.bias), ids, vdso };
-    let (sp, _auxv) = stack::build(&mut mm, &main, path, &args, env, aux)?;
+    let (sp, auxv) = stack::build(&mut mm, &main, path, &args, env, aux)?;
     let pc = interpreter.as_ref().unwrap_or(&main).entry;
     Ok(Image { mm, pc, sp, main, interpreter, interpreter_path: elf.interp.map(<[u8]>::to_vec),
-        #[cfg(feature = "xlat")]
         path: resolved,
-        #[cfg(feature = "xlat")]
         key: source.identity(),
-        #[cfg(feature = "xlat")]
         interp_key,
-        #[cfg(feature = "xlat")]
-        auxv: _auxv.into(),
-        #[cfg(feature = "xlat")]
+        auxv: auxv.into(),
         cmdline: args.iter().flat_map(|arg| arg.iter().copied().chain([0])).collect() })
 }
 

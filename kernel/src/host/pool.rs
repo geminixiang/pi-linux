@@ -38,14 +38,14 @@ pub(crate) fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
     File::open("/dev/urandom")?.read_exact(buf)
 }
 
-#[cfg(all(feature = "xlat", any(target_os = "android", target_os = "linux")))]
+#[cfg(any(target_os = "android", target_os = "linux"))]
 pub(crate) fn mem_total() -> Option<u64> {
     let input = std::fs::read_to_string("/proc/meminfo").ok()?;
     let line = input.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
     line.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024)
 }
 
-#[cfg(all(feature = "xlat", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn mem_total() -> Option<u64> {
     let mut bytes = 0u64;
     let mut n = std::mem::size_of_val(&bytes);
