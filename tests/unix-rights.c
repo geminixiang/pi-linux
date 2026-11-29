@@ -53,7 +53,7 @@ struct cmsg { u64 len; int level, type; int fds[256]; };
 // Sends bytes with descriptors (none if count is 0).
 static long send_fds(long sock, const char *data, int len, const int *fds, int count) {
     struct cmsg c;
-    struct iovec iov = {(void *)data, (u64)len};
+    struct iovec iov = {(void *)(u64)data, (u64)len}; // sendmsg only reads it
     struct msghdr m = {0, 0, &iov, 1, 0, 0, 0};
     if (count) {
         c.len = CMSG_LEN(count); c.level = SOL_SOCKET; c.type = SCM_RIGHTS;

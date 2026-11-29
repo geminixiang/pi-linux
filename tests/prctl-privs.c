@@ -52,7 +52,7 @@ int guest_main(long argc, char **argv) {
     CHECK(child >= 0);
     if (child == 0) {
         if (PR(PR_GET_NO_NEW_PRIVS,0) != 1 || PR(PR_GET_DUMPABLE,0) != 0 || PR(PR_GET_KEEPCAPS,0) != 1) finish(3);
-        char *args[] = {argv[0], "child", 0}, *env[] = {0};
+        const char *args[] = {argv[0], "child", 0}, *env[] = {0};
         SYS(221,argv[0],args,env,0);
         finish(4);
     }

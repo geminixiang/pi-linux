@@ -24,6 +24,7 @@ static __thread char message[1024];
 
 const char *pe_last_error(void) { return message; }
 
+__attribute__((format(printf, 2, 3)))
 static int fail(int rc, const char *format, ...) {
     va_list args;
     va_start(args, format);

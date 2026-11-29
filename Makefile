@@ -1,7 +1,14 @@
 NDK ?= $(HOME)/Library/Android/sdk/ndk/30.0.16248370
 TOOLCHAIN := $(firstword $(wildcard $(NDK)/toolchains/llvm/prebuilt/*))/bin
 CLANG := $(TOOLCHAIN)/clang
-WARN := -Wall -Wextra -Werror
+# Beyond -Wall -Wextra, one flag per mistake that costs here: a shadowed variable is a wrong
+# register in an emitter; an undefined macro in #if is silently 0 (XL_TEST_HOOKS, __APPLE__);
+# guest tasks run on 512 KiB stacks, so no VLAs; printf-style helpers get their formats
+# checked; the code arena's executable view and guest frames are reached through qualified
+# pointers. -Wconversion (with -Wsign-conversion) was tried on 2026-11-29: 191 warnings over
+# the builds of xlat, probe and tests, none of them a bug, so it stays off.
+WARN := -Wall -Wextra -Werror -Wshadow -Wundef -Wvla -Wformat=2 -Wstrict-prototypes \
+        -Wpointer-arith -Wwrite-strings -Wcast-qual -Wnull-dereference
 PROBE_FLAGS := --target=aarch64-linux-android26 -O2 -std=c11 $(WARN)
 GUEST_FLAGS := --target=aarch64-linux-gnu -O2 -ffreestanding -nostdlib -static \
                -fuse-ld=lld -fno-pic -mgeneral-regs-only $(WARN)
@@ -300,10 +307,12 @@ XLAT_FLAGS := -O2 -std=c11 $(WARN) -Ixlat/include
 MAC_CC := $(CC) -arch arm64 -D_DARWIN_C_SOURCE
 ANDROID_CC := $(CLANG) --target=aarch64-linux-android26 -D_GNU_SOURCE
 
+# kernel/src/xl.rs mirrors xlat.h by hand: every external function of the library is
+# declared in a header, so a definition cannot change without the declaration.
 build/mac/%.o: xlat/%.c $(XLAT_DEPS) | build/mac
-	$(MAC_CC) $(XLAT_FLAGS) $(if $(filter mmu,$*),-mgeneral-regs-only) -c $< -o $@
+	$(MAC_CC) $(XLAT_FLAGS) -Wmissing-prototypes $(if $(filter mmu,$*),-mgeneral-regs-only) -c $< -o $@
 build/android/%.o: xlat/%.c $(XLAT_DEPS) | build/android
-	$(ANDROID_CC) $(XLAT_FLAGS) $(if $(filter mmu,$*),-mgeneral-regs-only) -c $< -o $@
+	$(ANDROID_CC) $(XLAT_FLAGS) -Wmissing-prototypes $(if $(filter mmu,$*),-mgeneral-regs-only) -c $< -o $@
 build/mac/entry.o: xlat/entry.S $(XLAT_DEPS) | build/mac
 	$(MAC_CC) -c $< -o $@
 build/android/entry.o: xlat/entry.S $(XLAT_DEPS) | build/android
