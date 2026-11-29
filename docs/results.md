@@ -179,6 +179,27 @@ Default pool formula: `clamp(MemTotal / 8, 256 MiB, 1 GiB)` → **889 MiB** on S
 - **Orphan reclamation (ext4 model):** Without live reclamation, 100 install/uninstall cycles of Python+Git+curl grew the store from 63.6 MiB to **6.32 GiB** (140,523 objects). With durable orphan records and inode pinning, 100 cycles stayed flat on emulator and S24 (**122 objects, 36.6 MiB payload, 37–39 MiB allocated**, retained pool flat at 2.82 MiB).
 - **Clean reopen and sealed journal (`meta/clean`):** Skipping the full object scan on clean reopen and sealing short journals at close instead of rewriting the full snapshot cut Mac `go version` open/close from **163 / 225 ms** to **21.5 / 1.3 ms** (read-only) or **15.6 ms** (after a 1-byte write), and removed a 765 ms background flush that previously slowed the second `python3` start on the emulator from 551 ms to 1,053 ms.
 
+### Parallel file reads: store reads without the kernel lock (Mac, 2026-11-29)
+
+ripgrep over the Linux v6.12 tree (86,680 files) in a store, the boundary probe that was 49× native ([boundary.md](boundary.md#concurrency-and-duration-run-mac-host)). Wall profile with hold times ([kernel-lock.md](kernel-lock.md)) of main at `d6377e2`: with one thread, 59% of the sampled wall was store I/O inside `read` (2.66 of 4.52 s), done under the kernel lock: each read opened the object file, read it and closed it. With eight threads the threads took turns: the lock was held 4.03 of 5.31 s, 3.33 s of it by `read`, and the threads waited 35 thread-seconds for it; translated code was 0.11 s.
+
+Two commits: the store keeps read handles of the last 64 objects it read (`4403dab`); a `read`/`pread64` of a store file plans under the lock, opens and reads the object without it, and the syscall uses the bytes only if the open file still names that inode at that offset (`3460229`, [design.md](design.md) store rules unchanged: reads change nothing on disk). Quiet A/B of frozen runners, five rounds alternating, the tree read once just before each run so the host page cache holds it; no other worker running, 1-minute load at most 4.3. Seconds, medians; native is the same Alpine binaries in the Linux VM, same session.
+
+| Workload | Before | After | Change | Native | After / native |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `rg -c 'static inline' -j1` | 4.63 | 3.56 | −23% | 0.65 | 5.5× |
+| `rg … -j2` | 5.14 | 2.51 | −51% | 0.42 | 6.0× |
+| `rg … -j4` | 5.47 | 2.54 | −54% | 0.24 | 10.6× |
+| `rg … -j8` | 5.51 | 3.00 | −46% | 0.25 | 12× |
+| Python walk reading every file (`os.walk`, `read()`) | 4.81 | 4.70 | −2% | 1.19 | 3.9× |
+| `fd -e c` (three rounds) | 0.56 | 0.53 | — | 0.09 | 5.9× |
+| `git status` of the tree (three rounds) | 0.64 | 0.63 | — | 0.14 | 4.5× |
+| cold `go build` / `go test` of Step 8 (three rounds) | 21.68 / 24.74 | 21.59 / 24.61 | −0.4% / −0.5% | | |
+
+A few runs took 6–12 s because the host page cache had dropped part of the tree (in the before column of `rg -j4`, `rg -j8` and the Python walk); the medians outvote them. An earlier session that overlapped another worker's gates is not used. The handle cache alone gave −21 to −23% at every thread count; reads without the lock gave nothing until the object's open also moved out of the lock (the first read of each file held the lock 8–33 µs for that open), then −33 to −42% more with two or more threads.
+
+**What is left.** With eight threads the lock is still held 1.40 of 2.87 s of a profiled run, by about one million acquisitions (`openat`, `close`, `fcntl`, `readlinkat` and the two short holds of each `read`), and the threads wait 17 thread-seconds for it: past two threads the cost is handing the one lock around, not holding it. One thread still spends most of its time opening and reading object files on the host. The Python walk and `git status` are bound by the per-syscall cost and `stat`, which this does not touch.
+
 ---
 
 ## Network and crypto
