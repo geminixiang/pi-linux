@@ -53,7 +53,7 @@ Six freestanding integer benchmarks (`arith`, `sieve`, `copy`, `chase`, `hash`, 
 
 ### Cheaper inline check, larger TLB, and a chain-walking indirect exit (Mac, 2026-11-29)
 
-[translation-cost.md](translation-cost.md) §4.1, §4.3 and §4.5(a), one commit each; counts and profile shares in its §7. Quiet runs of frozen runners alternating (A-B, B-A, A-B), Mac M4, 889 MiB pool, the Step 8 Go store (cold `go build`, `go test` of the Step 8 package), the `bc | bc | md5sum` pipeline, a Python loop (`s+=i*i%7`, 12 M iterations) and a `node -e` loop (10^8 iterations) in a store with Python and Node. Seconds, three runs each, change of the medians. **Mac only; S24 numbers come later.**
+[translation-cost.md](translation-cost.md) §4.1, §4.3 and §4.5(a), one commit each; counts and profile shares in its §7. Quiet runs of frozen runners alternating (A-B, B-A, A-B), Mac M4, 889 MiB pool, the Step 8 Go store (cold `go build`, `go test` of the Step 8 package), the `bc | bc | md5sum` pipeline, a Python loop (`s+=i*i%7`, 12 M iterations) and a `node -e` loop (10^8 iterations) in a store with Python and Node. Seconds, three runs each, change of the medians. **Mac; the S24 follows in the next section.**
 
 | Workload | Before | 4.1: one compare per access | Change |
 | --- | ---: | ---: | ---: |
@@ -72,6 +72,19 @@ Six freestanding integer benchmarks (`arith`, `sieve`, `copy`, `chase`, `hash`, 
 | `node -e` loop | 9.20, 8.49, 8.48 | 8.39, 8.45, 8.29 | 8.42, 9.17, 8.31 | −1% |
 
 The first round of the second table ran while another agent's gates loaded the Mac (load 7–10); the second and third were quiet (load below 4). By step, the Python loop gained from 4.3 (528 M TLB refills to 0.1 M: its heap spans more than the old TLB's 1 MiB) and from 4.5 (24 M full exits to none); Go gained from both in the profile (translated code 17.2 → 14.4 → 13.7 s) but its wall medians moved +3% and −13% in this noise. `bc` and `node -e` were already inside the old TLB and the first probed slot. Gates at each step: `make check` (T1 now sweeps 4,968 accesses around a page end with the next page writable, read-only and absent, and has fixtures for TLB neighbours and a colliding block-table slot), BusyBox 13 = 13 failures, libc-test 12 = 12, the Step 7 tree equal, the ten-minute stress and the 300 s fault race with the pool audit.
+
+### Larger TLB and probe chain on the S24 (2026-11-29)
+
+4.3 and 4.5(a) of the section above, on the phone: v0.1.2 (`1bc9fbb`, which already has 4.1) against v0.1.3 (`c99c08e`); the kernel commits between them changed no hot path. Two APKs of the test app that differ only in `libpilinux.so` (the release builds, `e0695a68…` and `5727d087…`), swapped with `install -r` so one store serves both, every command in the `:linux` foreground service, which holds a partial wake lock while it runs (`scripts/check-s24-speed.sh`). S24 SM-S9210, Android 17, 4 KiB pages, 889 MiB pool (MemTotal / 8); on battery (92 → 85%), 32–34 °C, thermal status 0, screen off and untouched for every run, `:linux` in the `/foreground` cpuset each time. Pairs v0.1.2/v0.1.3, v0.1.3/v0.1.2, v0.1.2/v0.1.3; every workload ran once untimed first, so none read its files from flash while timed, and every output was checked. The Mac columns are the same workloads with frozen runners of the two releases, the same day.
+
+| Workload | S24 v0.1.2 | S24 v0.1.3 | S24 change | Mac change |
+| --- | ---: | ---: | ---: | ---: |
+| Cold `go build` (a program importing `os`, empty cache) | 51.57, 87.58, 52.77 | 46.96, 34.94, 46.96 | −11% | −13% |
+| `go test` of a small package, cache primed | 3.74, 4.42, 3.07 | 4.33, 2.27, 3.00 | none measurable | −2% |
+| `bc \| bc \| md5sum` at bound 4096 | 17.27, 16.01, 16.76 | 17.29, 11.83 | none measurable | −1% |
+| Python loop (`s+=i*i%7`, 2 M iterations) | 5.88, 6.07, 5.98 | 2.49, 2.51 | −58% | −41% |
+
+Seconds; the change is of the medians. The second pair ran fast in v0.1.3 and slow in v0.1.2's `go build` (87.58 s) across the board; without it the cold build moved −8.9% and −11.0% in its pairs. adb dropped during the third pair's v0.1.3 `bc`, so `bc` and Python have two v0.1.3 runs. As on the Mac, the Python loop gains most (its heap no longer misses the TLB and its indirect branches no longer leave through full exits), Go gains about a tenth, and `bc` and a warm `go test` stay where they were. Staging the 127 MB of Alpine packages over wireless adb took 8 of the session's 23 minutes. On a cold `go test` the guest pool peaked 1–3% higher in v0.1.3 (348 against 337–343 MB, Mac, two runs each), which matters only for a pool as small as an emulator's (312 MiB, where it was killed).
 
 ---
 
