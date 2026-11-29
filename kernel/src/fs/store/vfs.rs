@@ -67,6 +67,7 @@ impl Fs for StoreFs {
     fn maintain(&mut self, periodic: bool) -> Result<(), i32> { self.maintain(periodic) }
     fn close(&mut self, reliable: bool) -> Result<(), i32> {
         let result = if reliable { self.seal_close() } else { Ok(()) };
+        self.readers.get_mut().clear();
         self.disk.lock = None;
         result
     }

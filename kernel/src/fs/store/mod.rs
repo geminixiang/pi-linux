@@ -36,6 +36,7 @@ pub(crate) struct StoreFs {
     // reference may drop, but an orphan cannot acquire a new first reference.
     pins: RefCell<BTreeMap<u64, Weak<u64>>>,
     live: RefCell<BTreeMap<u64, Weak<LiveFile>>>,
+    readers: RefCell<data::Readers>,
     failed: bool,
     pruned: bool,
 }
@@ -67,7 +68,7 @@ impl StoreFs {
     fn open_mode(path: &Path, scrub: bool) -> Result<(Self, Recovery), i32> {
         let (disk, table, mut report, clean) = Disk::open(path, || Table::new(now()))?;
         table.validate()?;
-        let mut this = Self { disk, table, dirty: BTreeSet::new(), pins: RefCell::default(), live: RefCell::default(), failed: false, pruned: false };
+        let mut this = Self { disk, table, dirty: BTreeSet::new(), pins: RefCell::default(), live: RefCell::default(), readers: RefCell::default(), failed: false, pruned: false };
         if clean && !scrub {
             report.garbage += this.reap_orphans()?;
         } else {

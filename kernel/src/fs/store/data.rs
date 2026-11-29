@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[cfg(target_os = "android")]
 fn reserve(f: &File, off: u64, end: u64, _: u64) -> io::Result<()> {
@@ -28,6 +29,32 @@ fn reserve(f: &File, mut off: u64, end: u64, old: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Read-only handles of recently read objects, so that a read is one `pread`
+/// rather than an open, a `pread` and a close. Bounded: the host's descriptors
+/// are shared with everything else. An object leaves when it is removed.
+#[derive(Default)]
+pub(super) struct Readers(Vec<(u64, Arc<File>)>);
+pub(super) const READERS: usize = 64;
+
+impl Readers {
+    fn get(&mut self, ino: u64, open: impl FnOnce() -> io::Result<File>) -> io::Result<Arc<File>> {
+        if let Some(i) = self.0.iter().position(|(i, _)| *i == ino) {
+            let entry = self.0.remove(i);
+            let file = entry.1.clone();
+            self.0.insert(0, entry);
+            return Ok(file);
+        }
+        let file = Arc::new(open()?);
+        self.0.truncate(READERS - 1);
+        self.0.insert(0, (ino, file.clone()));
+        Ok(file)
+    }
+    fn forget(&mut self, ino: u64) { self.0.retain(|(i, _)| *i != ino); }
+    pub(super) fn clear(&mut self) { self.0.clear(); }
+    #[cfg(test)]
+    pub(super) fn cached(&self) -> Vec<u64> { self.0.iter().map(|(i, _)| *i).collect() }
+}
+
 impl StoreFs {
     pub(super) fn bucket(&self, ino: u64) -> PathBuf { self.disk.obj.join(format!("{:02x}", ino & 255)) }
     pub(super) fn object_path(&self, ino: u64) -> PathBuf { self.bucket(ino).join(format!("{ino:016x}")) }
@@ -39,7 +66,15 @@ impl StoreFs {
         options().read(true).write(true).create_new(true).open(self.object_path(ino))
     }
 
-    pub(super) fn rm_object(&self, ino: u64) -> io::Result<()> { fs::remove_file(self.object_path(ino)) }
+    pub(super) fn rm_object(&self, ino: u64) -> io::Result<()> {
+        self.readers.borrow_mut().forget(ino);
+        fs::remove_file(self.object_path(ino))
+    }
+
+    /// A shared read-only handle of a regular file's object.
+    pub(super) fn reader(&self, ino: u64) -> io::Result<Arc<File>> {
+        self.readers.borrow_mut().get(ino, || self.object(ino, false))
+    }
 
     pub(super) fn object(&self, ino: u64, write: bool) -> io::Result<File> {
         options().read(true).write(write).open(self.object_path(ino))
@@ -60,7 +95,7 @@ impl StoreFs {
         let size = self.regular(ino)?.size;
         let n = size.saturating_sub(off).min(out.len() as u64) as usize;
         if n == 0 { return Ok(0); }
-        self.object(ino, false).and_then(|f| f.read_at(&mut out[..n], off)).map_err(map_error)
+        self.reader(ino).and_then(|f| f.read_at(&mut out[..n], off)).map_err(map_error)
     }
 
     pub(crate) fn write_at(&mut self, ino: u64, data: &[u8], off: u64) -> Result<usize, i32> {
