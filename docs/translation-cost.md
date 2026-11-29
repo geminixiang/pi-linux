@@ -185,7 +185,7 @@ Each step: counted and sampled runs on the Mac before and after, the gates of 4.
 | U1 | Approve 4.1 as the first translator change? | Approved 2026-11-29, built |
 | U2 | Then 4.3 and 4.5, or 4.4 first (it helps `bc` too)? | 4.3 and 4.5, built |
 | U3 | Run the counted mix once on the S24, to confirm the counts are host-independent and to get a phone baseline? | Yes, in the S24 slot that measures §7 |
-| U4 | Build 4.2 (one check per shared base) next, or look at translation and its mutex first (§7)? | — |
+| U4 | Build 4.2 (one check per shared base) next, or translation and its mutex first ([§7](#42-or-translation-u4))? | 4.2 not now (2026-11-29); comparison in §7 |
 
 ## 7. After 4.1, 4.3 and 4.5(a) (Mac, 2026-11-29)
 
@@ -208,7 +208,19 @@ Mac M4, frozen runners of main plus each step, the Step 8 Go store and the `bc` 
 
 **What is left.** The check is still 40% of Go's translated code (5.5 of 13.7 s), the share it had before, because the other costs fell as much. The largest cost outside translated code is now translation and its mutex: 8.7 s of the 24.6 s sampled wall of a cold `go build`, more than the check.
 
-**Is 4.2 worth it now?** 39% of Go's accesses follow one with the same unchanged base in their block (an upper bound: offsets are not compared). Sharing a check would save about 8 of their 11.1 words, a quarter of the check's words. If time follows words, that is about −1.0 to −1.5 s of the 13.7 s on the Mac (4–6% of the wall), and about −6 to −9 s on the S24, an estimate that assumes the phone's translated code fell like the Mac's (110.8 × 13.7 / 20.9 ≈ 73 s, of which 40% is the check). It costs one to two weeks and a design (the addend between accesses, the fallback that keeps faults exact). Translation (4.1 s of work plus 4.6 s of waiting for the mutex in this profile) is a comparable or larger target for cold builds and has not been designed; for long-running CPU work 4.2 is the larger one.
+**Is 4.2 worth it now?** 39% of Go's accesses follow one with the same unchanged base in their block (an upper bound: offsets are not compared). Sharing a check would save about 8 of their 11.1 words, a quarter of the check's words. If time follows words, that is about −1.0 to −1.5 s of the 13.7 s on the Mac (4–6% of the wall), and about −6 to −9 s on the S24, an estimate that assumes the phone's translated code fell like the Mac's (110.8 × 13.7 / 20.9 ≈ 73 s, of which 40% is the check). It costs one to two weeks and a design (the addend between accesses, the fallback that keeps faults exact).
+
+### 4.2 or translation (U4)
+
+Translation is now the larger cost of a cold build. Counted on the Mac (main at `7475f1f`, `PL_XLAT_PROFILE` with block rows, one cold `go build`): 258 processes translated 13.36 M blocks; **96% of those blocks (97% of the translation time) repeat a block that another process had already translated from the same bytes of the same file**, nearly all of them in the 25 MB `compile` binary (13.09 M blocks); repeats inside one process are 0.3 M. In the profile of the same build, translation is 4.1 s and waiting for a process's translator mutex 4.6 s of the 24.6 s sampled wall. (An earlier measurement put cross-process reuse at an 8.6% translation-only ceiling, [results.md](results.md#memory-and-caches); since then translated code shrank by a third and the mutex wait was not counted.)
+
+| | What it removes | Expected, Mac cold `go build` (24.6 s sampled) | Effort and risk |
+| --- | --- | ---: | --- |
+| 4.2: one check per shared base | about a quarter of the check's words, in every program | −1.0 to −1.5 s (estimate); S24 −6 to −9 s | one to two weeks and a design; fault precision |
+| Translate outside the translator mutex (decode and emit into a private buffer, publish under the mutex) | the 4.6 s of waiting, at most; the 4.1 s of work stays | −2 to −4 s (estimate: how much of the wait is behind another thread's translation is not measured) | about a week; publication and linking rules of `xlat-shared` |
+| Reuse translations across processes of one file | up to 97% of the 4.1 s and most of the waiting it causes | up to −8 s (ceiling); nothing for a single long process or a one-shot command | weeks and a design: arenas are per address space, blocks embed guest addresses (the same only for the same load address) and arena-relative links |
+
+So for cold builds and tests (Go, Cargo) translation is the bigger target, and translating outside the mutex the cheaper first step; for long-running CPU work (Python, `bc`, servers) 4.2 is, since those translate once. Measuring how much of the mutex wait is behind another thread's translation would size that step before building it.
 
 ## Reproduce
 
