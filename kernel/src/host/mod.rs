@@ -78,6 +78,49 @@ pub(crate) fn thread_cpu_ns() -> Option<u64> {
     (ts.tv_sec as u64).checked_mul(1_000_000_000)?.checked_add(ts.tv_nsec as u64)
 }
 
+/// The CPU clock of a host thread: user and system time, readable from any
+/// thread while that thread lives. Each guest task runs on its own host thread,
+/// so this is the task's CPU time (translated code and kernel work).
+#[derive(Clone, Copy)]
+pub(crate) struct CpuClock(#[cfg(target_os = "macos")] libc::mach_port_t, #[cfg(not(target_os = "macos"))] libc::clockid_t);
+
+#[cfg(not(target_os = "macos"))]
+unsafe extern "C" {
+    fn pthread_getcpuclockid(thread: libc::pthread_t, clock: *mut libc::clockid_t) -> libc::c_int;
+}
+
+impl CpuClock {
+    /// The calling thread's clock.
+    pub(crate) fn current() -> Option<Self> {
+        #[cfg(target_os = "macos")]
+        return Some(Self(unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) }));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut id = 0;
+            (unsafe { pthread_getcpuclockid(libc::pthread_self(), &mut id) } == 0).then_some(Self(id))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn ns(self) -> Option<u64> {
+        let mut info = std::mem::MaybeUninit::<libc::thread_basic_info>::zeroed();
+        let mut count = libc::THREAD_BASIC_INFO_COUNT;
+        let r = unsafe { libc::thread_info(self.0, libc::THREAD_BASIC_INFO as libc::thread_flavor_t, info.as_mut_ptr().cast(), &mut count) };
+        if r != 0 { return None; }
+        let info = unsafe { info.assume_init() };
+        let us = |t: libc::time_value_t| t.seconds as u64 * 1_000_000 + t.microseconds as u64;
+        Some((us(info.user_time) + us(info.system_time)) * 1000)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn ns(self) -> Option<u64> {
+        let mut ts = std::mem::MaybeUninit::<libc::timespec>::uninit();
+        if unsafe { libc::clock_gettime(self.0, ts.as_mut_ptr()) } != 0 { return None; }
+        let ts = unsafe { ts.assume_init() };
+        Some(ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
+    }
+}
+
 #[cfg(feature = "xlat")]
 pub(crate) fn block_sigpipe() {
     // Guest writes turn EPIPE into a guest signal; never signal the embedder.

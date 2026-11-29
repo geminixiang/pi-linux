@@ -130,6 +130,7 @@ impl Files {
             Fd::Event(e) => e.poll() & events,
             Fd::Timer(t) => u16::from(t.timer.expirations != 0) & events,
             Fd::Epoll(e) => u16::from(e.readable()) & events,
+            Fd::Pidfd { exited, .. } => if exited.load(std::sync::atomic::Ordering::Relaxed) { 0x41 & events } else { 0 },
         };
         Ok((ready, fd.host_polled()))
     }

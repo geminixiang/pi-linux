@@ -81,6 +81,13 @@ impl Instance {
                 result(r)
             }
             EXIT => Call::ThreadExit(a[0] as u8),
+            TIMES | GETRUSAGE => match k.cpu_call(pid, task.image.mm, nr, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => ret(neg(e)) },
+            CLOCK_GETTIME if a[0] == 2 || (a[0] as i32) < 0 => match k.cpu_call(pid, task.image.mm, nr, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => ret(neg(e)) },
+            CLOCK_GETRES if (a[0] as i32) < 0 => match k.cpu_call(pid, task.image.mm, nr, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => ret(neg(e)) },
+            // The guest may not set the host's clocks: Linux without CAP_SYS_TIME,
+            // which refuses before it looks at the clock id.
+            CLOCK_SETTIME => ret(neg(EPERM)),
+            PIDFD_OPEN => ret(k.pidfd_open(tgid, a).unwrap_or_else(neg)),
             GETPPID => ret(i64::from(k.procs[&tgid].ppid)),
             GETPGID | GETSID | SETPGID | SETSID | KILL => {
                 let n = k.groups(tgid, nr, a[0] as i32, a[1] as i32);
@@ -332,6 +339,7 @@ impl Instance {
             return;
         }
         process.vfork_parent = None;
+        if let Some(flag) = &process.exit_flag { flag.store(true, Relaxed); }
         { let _files = self.step(Step::ExitFiles); process.syscalls.close_all(&mut k.files); }
         k.procs.retain(|_, p| {
             if p.ppid != pid { return true; }
@@ -488,7 +496,8 @@ impl Kernel {
                 else { Call::Io(Outcome::Block) };
         };
         let status_bytes = code.to_le_bytes();
-        let outputs = [(status, status_bytes.as_slice()), (usage, &[0u8; 144])];
+        let usage_bytes = self.child_usage(child);
+        let outputs = [(status, status_bytes.as_slice()), (usage, usage_bytes.as_slice())];
         let mut mm = self.spaces[space].mm.lock();
         for (addr, data) in outputs.into_iter().filter(|(addr, _)| *addr != 0) {
             if let Err(e) = mm.check_copy_out(addr, data.len()) { return ret(neg(e)); }
@@ -502,6 +511,7 @@ impl Kernel {
             }
         }
         drop(mm);
+        self.reap_cpu(pid, child);
         self.procs.remove(&child);
         self.update_proc(child);
         Call::Io(Outcome::Return(i64::from(child), change))
@@ -540,7 +550,8 @@ impl Kernel {
             si[20..24].copy_from_slice(&uid.to_le_bytes());
             si[24..28].copy_from_slice(&status.to_le_bytes());
         }
-        let outputs = [(info, si.as_slice()), (usage, &[0u8; 144])];
+        let usage_bytes = zombie.map_or([0; 144], |(child, ..)| self.child_usage(child));
+        let outputs = [(info, si.as_slice()), (usage, usage_bytes.as_slice())];
         let mut mm = self.spaces[space].mm.lock();
         for (addr, data) in outputs.into_iter().filter(|(addr, _)| *addr != 0) {
             if let Err(e) = mm.check_copy_out(addr, data.len()) { return ret(neg(e)); }
@@ -555,6 +566,7 @@ impl Kernel {
         }
         drop(mm);
         if let Some((child, ..)) = zombie.filter(|_| options & WNOWAIT == 0) {
+            self.reap_cpu(pid, child);
             self.procs.remove(&child);
             self.update_proc(child);
         }

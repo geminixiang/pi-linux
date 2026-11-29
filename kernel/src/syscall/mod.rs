@@ -297,6 +297,7 @@ pub(crate) fn name(nr: u64) -> &'static str {
         FALLOCATE => "fallocate", MREMAP => "mremap", MADVISE => "madvise", MSYNC => "msync", PPOLL => "ppoll", PSELECT6 => "pselect6", UNAME => "uname",
         NANOSLEEP => "nanosleep", CLOCK_NANOSLEEP => "clock_nanosleep", CLOCK_GETTIME => "clock_gettime",
         CLOCK_GETRES => "clock_getres",
+        TIMES => "times", CLOCK_SETTIME => "clock_settime", GETRUSAGE => "getrusage", PIDFD_OPEN => "pidfd_open",
         GETTIMEOFDAY => "gettimeofday", GETRANDOM => "getrandom", SCHED_YIELD => "sched_yield",
         SOCKET => "socket", SOCKETPAIR => "socketpair", BIND => "bind", LISTEN => "listen", ACCEPT => "accept", ACCEPT4 => "accept4",
         CONNECT => "connect", GETSOCKNAME => "getsockname", GETPEERNAME => "getpeername",

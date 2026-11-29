@@ -19,6 +19,8 @@ pub(super) enum Fd {
     Event(event::EventFd),
     Timer(timerfd::TimerFd),
     Epoll(epoll::Epoll),
+    /// pidfd_open: ready once the process has exited.
+    Pidfd { exited: Arc<std::sync::atomic::AtomicBool>, nonblock: bool },
 }
 
 impl Fd {
@@ -225,7 +227,7 @@ impl Syscalls {
                 Some(f) => f.node.stat(fs),
                 None => Ok(Stat { ino: *id as u64 + 1, mode: 0o010600, nlink: 1, blksize: PAGE as i32, ..Stat::default() }),
             },
-            Fd::Event(_) | Fd::Timer(_) | Fd::Epoll(_) => Ok(Stat { mode: 0o600, ..Stat::default() }),
+            Fd::Event(_) | Fd::Timer(_) | Fd::Epoll(_) | Fd::Pidfd { .. } => Ok(Stat { mode: 0o600, ..Stat::default() }),
         }
     }
 
@@ -257,6 +259,7 @@ impl Syscalls {
                 Fd::Inet(s) => 2 | if s.nonblock { O_NONBLOCK } else { 0 },
                 Fd::Local(s) => 2 | if s.nonblock { O_NONBLOCK } else { 0 },
                 Fd::Event(e) => 2 | if e.nonblock { O_NONBLOCK } else { 0 },
+                Fd::Pidfd { nonblock, .. } => 2 | if *nonblock { O_NONBLOCK } else { 0 },
                 Fd::Timer(t) => 2 | if t.nonblock { O_NONBLOCK } else { 0 },
                 Fd::Epoll(_) => 2,
             })),
@@ -267,6 +270,7 @@ impl Syscalls {
                     Fd::Inet(s) => s.nonblock = arg as u32 & O_NONBLOCK != 0,
                     Fd::Local(s) => s.nonblock = arg as u32 & O_NONBLOCK != 0,
                     Fd::Event(e) => e.nonblock = arg as u32 & O_NONBLOCK != 0,
+                    Fd::Pidfd { nonblock, .. } => *nonblock = arg as u32 & O_NONBLOCK != 0,
                     Fd::Timer(t) => t.nonblock = arg as u32 & O_NONBLOCK != 0,
                     Fd::Host(..) | Fd::Epoll(_) => {},
                 }

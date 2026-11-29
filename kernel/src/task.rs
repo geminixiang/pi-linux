@@ -20,6 +20,7 @@ mod futex;
 mod clone;
 mod control;
 mod timers;
+mod cputime;
 mod waker;
 pub(crate) use instance::{Config, FAILED, Proc, panic_message};
 
@@ -86,6 +87,9 @@ struct Process {
     group_exit: Option<i32>,
     leader_exit: Option<i32>,
     started: std::time::Instant, // fork or spawn; execve keeps it
+    cpu: cputime::Cpu,
+    /// Watched by pidfds; set when the last thread exits.
+    exit_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Where a new process sits: its parent, process group and session.
@@ -99,7 +103,7 @@ impl Process {
         Self { ppid, group, session, execed: false, comm, exe, cmdline, auxv, completion, syscalls,
             actions: Actions::default(), pending: VecDeque::new(), timers: timers::IntervalTimers::default(),
             tids: BTreeSet::from([pid]), vfork_parent: None, zombie: None, group_exit: None, leader_exit: None,
-            started: std::time::Instant::now() }
+            started: std::time::Instant::now(), cpu: cputime::Cpu::default(), exit_flag: None }
     }
 }
 
@@ -113,12 +117,15 @@ struct Thread {
     starting: Option<Task>,
     running: Option<Lease>,
     host_wait: Option<Arc<WakeFd>>,
+    /// The host thread running this task, from its start until it banks its
+    /// time at exit (task/cputime.rs).
+    cpu: Option<crate::host::CpuClock>,
 }
 
 impl Thread {
     fn new(pid: u32, tid: u32, task: Task, signals: Signals, comm: [u8; 16]) -> Self {
         Self { pid, visible_tid: tid, dying: false, signals, comm, sched: control::Schedule::default(),
-            starting: Some(task), running: None, host_wait: None }
+            starting: Some(task), running: None, host_wait: None, cpu: None }
     }
 
     fn kick(&self) {
@@ -202,6 +209,7 @@ impl Instance {
         let tgid = thread.pid;
         let mut counted = self.xlat_trace.as_ref().map(|t| t.worker(tgid));
         let mut task = thread.starting.take().unwrap();
+        thread.cpu = crate::host::CpuClock::current();
         let cpu = task.state.cpu.as_ptr();
         let completion = (pid == tgid).then(|| k.procs[&tgid].completion.clone()).flatten();
         let clock = completion.as_ref().and_then(|c| c.cpu_ns.as_ref());
@@ -500,6 +508,7 @@ impl Instance {
             unused_arena = released.publish(&mut k, &task);
         }
         drop(task);
+        k.bank_cpu(pid);
         self.finish(&mut k, pid, status);
         self.discard_failed_files(&mut k);
         let log = if self.trace || self.log_fd.lock().unwrap().is_some() {

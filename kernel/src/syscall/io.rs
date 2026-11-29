@@ -101,6 +101,7 @@ impl Syscalls {
                 if result.is_ok() && empty && bytes != 0 { files.wake_pipe(id); }
                 result
             }
+            Fd::Pidfd { .. } => Err(EINVAL.into()), // no write operation, as on Linux
             _ => Err(EBADF.into()),
         }
     }
@@ -168,6 +169,7 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
             pending.drain(..n);
             Ok((n as u64, change))
         }
+        Fd::Pidfd { .. } => Err(EINVAL.into()), // no read operation, as on Linux
         _ => Err(EBADF.into()),
     }
 }

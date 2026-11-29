@@ -49,7 +49,7 @@ lint: build/linux-vdso.so.1
 .PHONY: check check-local
 check: lint
 check: build/step8-shared-map build/vdso-counter build/vdso-clock build/hwcap-absent build/counter-android
-check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages build/read-full build/nofile build/proc-times build/sigsuspend build/epoll-edge build/sock-timeout build/waitid build/statx build/tcp-cork build/udp-options build/sendmsg build/sock-info build/ioctl-unknown build/msync build/fchmodat2 build/sched-yield build/prctl-privs build/statfs-space build/proc-mounts build/sigtimedwait build/unix-socket build/unix-rights build/futex-shared-file build/fifo build/embed-host build/embed-open build/embed-fake-tar build/libpilinux_embed.so
+check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages build/read-full build/nofile build/proc-times build/sigsuspend build/epoll-edge build/sock-timeout build/waitid build/statx build/tcp-cork build/udp-options build/sendmsg build/sock-info build/ioctl-unknown build/msync build/fchmodat2 build/sched-yield build/prctl-privs build/statfs-space build/proc-mounts build/sigtimedwait build/unix-socket build/unix-rights build/futex-shared-file build/fifo build/cpu-times build/embed-host build/embed-open build/embed-fake-tar build/libpilinux_embed.so
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
 	NDK="$(NDK)" python3 scripts/simd-sweep.py --rest 2000000
@@ -106,6 +106,7 @@ check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-s
 		./build/store-embed --copy "$$store" /fifo build/fifo && \
 		./build/pilinux-mac run --store "$$store" /fifo /tmp && ./build/pilinux-mac run --store "$$store" /fifo /dev/shm && \
 		./build/pilinux-mac run --store "$$store" /fifo /
+	./build/pilinux-mac run --root . /build/cpu-times
 	./build/pilinux-mac run --root . /build/waitid
 	./build/pilinux-mac run --root . /build/tcp-cork
 	./build/pilinux-mac run --root . /build/udp-options
@@ -246,6 +247,9 @@ build/unix-socket: tests/unix-socket.c | build
 build/fifo: tests/fifo.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
+build/cpu-times: tests/cpu-times.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
+
 build/futex-shared-file: tests/futex-shared-file.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
@@ -260,11 +264,15 @@ build/unix-bench: tests/unix-bench.c | build
 build/boundary-args: tests/boundary-args.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
-# Not part of check: pipe and FIFO timings (d82b849), futex round trips and wakes (091b588).
+# Not part of check: pipe and FIFO timings (d82b849), futex round trips and wakes (091b588),
+# CPU-time calls and fork+exit (cpu-bench).
 build/fifo-bench: tests/fifo-bench.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
 build/futex-bench: tests/futex-bench.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
+
+build/cpu-bench: tests/cpu-bench.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
 build/sock-timeout: tests/sock-timeout.c | build

@@ -58,6 +58,13 @@ impl Files {
 }
 
 impl Syscalls {
+    /// A pidfd (task/cputime.rs): always close-on-exec, as on Linux.
+    pub(crate) fn pidfd(&mut self, files: &mut Files, exited: Arc<std::sync::atomic::AtomicBool>, nonblock: bool) -> Result<u64, i32> {
+        let [slot] = self.slots()?;
+        self.set(slot, files.new_open(Fd::Pidfd { exited, nonblock }, true));
+        Ok(slot as u64)
+    }
+
     pub(super) fn timerfd(&mut self, files: &mut Files, mm: &mut Mm, nr: u64, [fd, flags, new, old, ..]: [u64; 6]) -> Result<(u64, Change), i32> {
         if nr == TIMERFD_CREATE {
             if !matches!(fd, 0 | 1 | 7) || flags & !u64::from(O_NONBLOCK | O_CLOEXEC) != 0 { return Err(EINVAL); }

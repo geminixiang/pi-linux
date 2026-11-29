@@ -48,6 +48,7 @@ impl Syscalls {
             Fd::Pipe { id, .. } => format!("pipe:[{}]", id + 1).into_bytes(),
             Fd::Host(..) => format!("/dev/fd/{fd}").into_bytes(),
             Fd::Event(_) => b"anon_inode:[eventfd]".to_vec(),
+            Fd::Pidfd { .. } => b"anon_inode:[pidfd]".to_vec(),
             Fd::Timer(_) => b"anon_inode:[timerfd]".to_vec(),
             Fd::Epoll(_) => b"anon_inode:[eventpoll]".to_vec(),
             Fd::Inet(_) | Fd::Local(_) => format!("socket:[{}]", d.open + 1).into_bytes(),

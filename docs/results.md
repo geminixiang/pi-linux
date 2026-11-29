@@ -95,6 +95,22 @@ D21; fixture `tests/fifo.c` (in `make check`, on TmpFs and StoreFs). It passes n
 - **Cold `go build cmd/gofmt`:** six alternating pairs on a loaded host (load 6–17); median pair difference about +0.05 s, no measurable change.
 - **Gates:** BusyBox 13 and 13; libc-test 12 and 12; step 7 Python SUCCESS on both sides.
 
+### Pipe copy, CPU time and `pidfd_open` (2026-11-29)
+
+D22 and A4 of [kernel-lock.md](kernel-lock.md#3-rejected-and-deferred-alternatives). Fixture `tests/cpu-times.c` (in `make check`) passes natively in `alpine:3.24` and failed before; `tests/cpu-bench.c` times the calls. Mac; native is the colima VM, same session; medians of 5 alternating runs.
+- **Pipe copy by slices:** pipe throughput 877 → 3,371 MiB/s (native 2,436 that session, 3,182 the session before), FIFO 921 → 3,401 MiB/s. Round trip 8.15 → 8.24 µs and FIFO opens 426k → 424k/s, unchanged. BusyBox `bc | bc | md5sum`, three alternating pairs: 57.7 → 56.1 s (−3%), same output.
+- **Cost of the calls:** `getrusage(RUSAGE_SELF)` 527 ns with one thread and 3.35 µs with eight (native 192 and 260 ns); each live thread is one host clock read (`thread_info` on macOS). `times` 542 ns, `CLOCK_PROCESS_CPUTIME_ID` 519 ns. Task exit adds one clock read: fork + exit + wait 29.0 → 28.2 µs (noise).
+- **Real programs, before → after (native the same as after):**
+  - ImageMagick 7.1.2 `-bench` printed `3553570.02u` or `-2001599.94u`, now `2.07u`.
+  - The ash `times` builtin printed `51584040m58.360s`, now `0m1.290s`.
+  - `/usr/bin/time` printed `user 0.00`, now `user 1.34` for a 1.35 s loop.
+  - Python `resource.getrusage` raised `ENOSYS`; now it reports the child's 1.35 s, and `time.process_time` leaves out the child.
+  - asyncio picks the pidfd child watcher.
+  - CPython suites now match native: `test_resource` (failed before), `test_time` (3 errors before: `clock_settime`, `pthread_getcpuclockid`), `test_asyncio.test_subprocess` (41 skipped before, none now), and the `pidfd`, `times` and `wait` tests of `test_posix`, `test_os` and `test_subprocess`.
+  - `cargo test` passes, as before; its `getrusage` calls no longer print `ENOSYS`.
+- **Cold `go build cmd/gofmt`:** three alternating pairs on a loaded host (load 11–17): after minus before −2.1, −0.3, −0.7 s; no regression.
+- **Gates:** BusyBox 13 and 13; libc-test 12 and 12; step 7 Python SUCCESS on both sides.
+
 ---
 
 ## Memory and caches

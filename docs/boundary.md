@@ -25,7 +25,7 @@ measurements.
 | SQLite 100 MB (1 M rows, index, query, integrity check), rollback journal | 24.1 s | 2.5 s | ok, identical | 9.6× |
 | SQLite WAL in the store (`/srv`) | fails | ok | `disk I/O error`: see below | — |
 | PDF: 50-page PDF, `pdftotext`, `pdfinfo`, `pdftoppm` | 26.0 s | 3.5 s | ok, identical | 7.5× |
-| ImageMagick: 4000×3000 plasma, resize to JPEG and WebP | 12.6 s | 2.2 s | ok, identical bytes; CPU time printed as garbage (`times` ENOSYS) | 5.7× |
+| ImageMagick: 4000×3000 plasma, resize to JPEG and WebP | 12.6 s | 2.2 s | ok, identical bytes; CPU time printed as garbage (`times` ENOSYS; fixed since 2026-11-29, D22) | 5.7× |
 | ffmpeg: 30 s 720p x264+AAC, 360p transcode, GIF | 11.8 s | 2.5 s | ok, identical sizes | 4.7× |
 | jq on 45 MB JSON (filter, sum) | ok | ok | identical | — |
 | yq on the same 45 MB JSON | killed | 2.6 s | pool OOM at 889 MiB: yq itself needs 2.6 GB RSS natively | — |
@@ -50,7 +50,7 @@ measurements.
 
 ### Unimplemented calls these workloads made (fallbacks worked)
 
-`pwritev`/`pwritev2` (70/287: SQLite, npm), `times` (153: ImageMagick prints garbage CPU), `getrusage` (165), `mincore` (232), `mbind`/`get_mempolicy` (235/236), `fadvise64` (223), `capget` (90), `io_uring_setup` (425, libuv), `pidfd_open` (434), `timer_create` (107), and `prctl` operations beyond `PR_GET/SET_NAME`, `PR_GET/SET_DUMPABLE`, `PR_GET/SET_NO_NEW_PRIVS`, and `PR_GET/SET_KEEPCAPS` (the latter three were added in `aaa3dd1`, fixing `timeout`'s core-dump warning; `sched_yield` was added in `3f6c3c7`).
+`pwritev`/`pwritev2` (70/287: SQLite, npm), `mincore` (232), `mbind`/`get_mempolicy` (235/236), `fadvise64` (223), `capget` (90), `io_uring_setup` (425, libuv), `timer_create` (107), and `prctl` operations beyond `PR_GET/SET_NAME`, `PR_GET/SET_DUMPABLE`, `PR_GET/SET_NO_NEW_PRIVS`, and `PR_GET/SET_KEEPCAPS` (the latter three were added in `aaa3dd1`, fixing `timeout`'s core-dump warning; `sched_yield` was added in `3f6c3c7`). `times`, `getrusage`, `pidfd_open` and `clock_settime` were added on 2026-11-29 (D22).
 
 ## Syscall and kernel coverage (run)
 
@@ -101,7 +101,7 @@ Counts below are from the `b41165a` sweep for the causes that remain open:
 | Ancillary data beyond `SCM_RIGHTS`: `SCM_CREDENTIALS` delivery/validation, RFC 3542 IPv6 cmsgs, `IP_PKTINFO` | ~5 | `syscall` `SCMCredentials` | medium |
 | Named FIFOs: no open rendezvous or data (`ENXIO`). **Fixed since 2026-11-29** (D21) | 2 | `os` `FifoEOF` | medium |
 | `/dev/ptmx` and ptys (`posix_openpt`, `pty.fork`, termios on a pty) | 3 + termios/tty files | `os/signal` `TerminalSignal` | medium (excluded by the 2026-11-20 decision) |
-| `pidfd` (`clone` with `CLONE_PIDFD` is `EINVAL`, `pidfd_open` ENOSYS) | in `subprocess`/`os` | `syscall` `PidFD` | small to medium |
+| `pidfd` (`clone` with `CLONE_PIDFD` is `EINVAL`; `pidfd_open` works since 2026-11-29, D22) | in `subprocess`/`os` | `syscall` `PidFD` | small to medium |
 | `ptrace` | remote exec (8) | `syscall` `ExecPtrace` | large; not planned |
 | `if_nameindex` (netlink route socket `AF_NETLINK` unsupported; musl surfaces `ENOBUFS`) | 4 | — | medium |
 | `readv` on non-sockets returns after the first non-empty iovec (sockets scatter across iovecs) | 1 | — | small |
