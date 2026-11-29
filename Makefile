@@ -5,10 +5,12 @@ CLANG := $(TOOLCHAIN)/clang
 # register in an emitter; an undefined macro in #if is silently 0 (XL_TEST_HOOKS, __APPLE__);
 # guest tasks run on 512 KiB stacks, so no VLAs; printf-style helpers get their formats
 # checked; the code arena's executable view and guest frames are reached through qualified
-# pointers. -Wconversion (with -Wsign-conversion) was tried on 2026-11-29: 191 warnings over
-# the builds of xlat, probe and tests, none of them a bug, so it stays off.
+# pointers; a decoder is switch upon switch, where a forgotten break accepts or emits the
+# wrong encoding, so a fall-through is written out (__attribute__((fallthrough))).
+# -Wconversion (with -Wsign-conversion) was tried on 2026-11-29: 191 warnings over the
+# builds of xlat, probe and tests, none of them a bug, so it stays off.
 WARN := -Wall -Wextra -Werror -Wshadow -Wundef -Wvla -Wformat=2 -Wstrict-prototypes \
-        -Wpointer-arith -Wwrite-strings -Wcast-qual -Wnull-dereference
+        -Wpointer-arith -Wwrite-strings -Wcast-qual -Wnull-dereference -Wimplicit-fallthrough
 PROBE_FLAGS := --target=aarch64-linux-android26 -O2 -std=c11 $(WARN)
 GUEST_FLAGS := --target=aarch64-linux-gnu -O2 -ffreestanding -nostdlib -static \
                -fuse-ld=lld -fno-pic -mgeneral-regs-only $(WARN)

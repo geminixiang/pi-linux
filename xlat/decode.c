@@ -128,7 +128,7 @@ unsigned xl_struct_bytes(uint32_t w) {
         switch (opcode) {
         case 0: case 4: case 8:
             if (!q && size == 3) return 0;
-            /* fall through */
+            __attribute__((fallthrough));
         case 2: case 6: case 7: case 10: {
             static const unsigned nregs[] = {4,0,4,0,3,0,3,1,2,0,2};
             return nregs[opcode] * (q ? 16 : 8);
@@ -168,7 +168,7 @@ static int valid(const Leaf *l, uint32_t w) {
     case BITFIELD: return opc != 3 && n == sf && (sf || !((imms | immr) & 32));
     case EXTRACT: return n == sf && (sf || imms < 32);
     case EXTEND: return bits(w,10,3) <= 4;
-    case SHIFT: if (type == 3) return 0; /* fall through */
+    case SHIFT: if (type == 3) return 0; __attribute__((fallthrough));
     case LOGSHIFT: return sf || imms < 32;
     case ONE: return bits(w,5,5) != 31;
     case FP_TYPE: return type < 2;
