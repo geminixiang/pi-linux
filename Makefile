@@ -256,6 +256,10 @@ build/unix-rights: tests/unix-rights.c | build
 build/unix-bench: tests/unix-bench.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
+# Not part of check: scripts/check-boundary.sh compares its output with the native run.
+build/boundary-args: tests/boundary-args.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
+
 # Not part of check: pipe and FIFO timings (d82b849), futex round trips and wakes (091b588).
 build/fifo-bench: tests/fifo-bench.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@

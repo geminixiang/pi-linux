@@ -37,7 +37,7 @@ A change here needs counted and sampled runs before and after (`PL_WALL_PROFILE`
 
 - `make check` at every commit (`make lint`: clippy for both hosts and `scripts/check-repo.py`; Rust tests, the decoder sweep against LLVM, T1 on the Mac, xlat tests plain and under ThreadSanitizer, guest fixtures, the Android cross-build).
 - Anything touching threads, memory or leases: the ten-minute eight-thread stress and the fault race with `PL_CHECK_POOL=1` (the pool audit).
-- Anything guest-visible: parity with the VM, not golden files: BusyBox suite (the same 13 failures), scoped libc-test (12 and 12), the step 7 Python suite and tree hash, `go build`, `go test`, `cargo build` output equal (`build/kernel-lock/b-gates.sh` runs them all).
+- Anything guest-visible: parity with the VM, not golden files: BusyBox suite (the same 13 failures), scoped libc-test (12 and 12), the step 7 Python suite and tree hash, `go build`, `go test`, `cargo build` output equal. `scripts/gates.sh` runs the first three and writes one line each to `build/gates-NAME/gates.log`; it also runs the fixtures on native Linux (`fixtures`) and the boundary probes (`boundary`).
 - The store: kill tests with `fsck`, and the 100 install/uninstall cycles staying flat.
 - Hand back only after reviewing your own diff as an adversary would: what input breaks it, which invariant it leans on.
 
