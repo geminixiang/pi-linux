@@ -21,6 +21,15 @@ pi-linux-embed.json                      format, revision, dirty flag, ABI, JNI 
 - The script downloads the pinned archive once, checks its SHA-256, and installs the assets with the same code on the Mac before writing the manifest. `"dirty": true` means the tree had uncommitted changes when it was built.
 - A Gradle build with `PI_LINUX_DIR` set should copy `jniLibs/` and `assets/` and fail when the manifest or any file is missing or its hash differs.
 
+## Releases
+
+A tag `v*` runs `.github/workflows/embed-release.yml`. It builds the artifact with `scripts/build-embed-artifact.sh` on macOS, with rustc 1.98.0 and NDK r30 (30.0.16248370) pinned. It publishes two release assets:
+
+- `pi-linux-embed-<tag>.tar.gz`: the tree above under a `pi-linux-embed-<tag>/` prefix, packed reproducibly by `scripts/pack-embed-artifact.py`.
+- `pi-linux-embed-<tag>.json`: the manifest, with the toolchain versions added.
+
+The build is meant to be reproducible: the same tag built locally with the same toolchains gives the same `.so` bytes. The script fails if a `.so` contains a host path. A consumer should check the asset's SHA-256 against the manifest and pin both to the tag.
+
 ## JNI
 
 Kotlin declaration (the C names follow it; `@JvmStatic` is optional, the C side accepts either):
