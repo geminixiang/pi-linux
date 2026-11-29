@@ -36,7 +36,7 @@ Six freestanding integer benchmarks (`arith`, `sieve`, `copy`, `chase`, `hash`, 
 ### Indirect-target cache and shallow probe (2026-11-21)
 
 - **512-entry XOR-folded indirect cache:** The BusyBox `bc | bc | md5sum` pipeline suffered severe indirect-cache aliasing in the 64-entry low-bit cache (76% of 171 M misses were `RET` colliding with PLT entries at slot 13). Expanding the per-task cache to 512 entries with XOR folding cut misses by **80%** and cut Mac full `bc` wall time from 110.5 to **77.6 s** (−30%).
-- **Shallow first-slot probe (`xl_indirect`):** Probing the block table's first hash slot in assembly avoided **71%** of full indirect exits in a cold Go build on the Mac (303.7 M → 89.0 M) and cut dispatcher C time from 1.52 to 0.48 s, **without moving wall time** (38.72 vs 38.76 s profiled) because the probe cost moved into the generated-code bucket. Lesson: fewer exits is not a speedup by itself. Walking the full probe chain is part of [translation-cost.md](translation-cost.md) §4.5.
+- **Shallow first-slot probe (`xl_indirect`):** Probing the block table's first hash slot in assembly avoided **71%** of full indirect exits in a cold Go build on the Mac (303.7 M → 89.0 M) and cut dispatcher C time from 1.52 to 0.48 s, **without moving wall time** (38.72 vs 38.76 s profiled) because the probe cost moved into the generated-code bucket. Lesson: fewer exits is not a speedup by itself. Walking the full probe chain ([translation-cost.md](translation-cost.md) §4.5) was built on 2026-11-29 (below).
 
 ### Page-granular code invalidation (2026-11-21)
 
@@ -49,7 +49,29 @@ Six freestanding integer benchmarks (`arith`, `sieve`, `copy`, `chase`, `hash`, 
 - **T1 oracle:** Passes on Mac, 16 KiB emulator, and S24 (app process and `:linux`) across integer, FP, SIMD, memory, structure, AES, PMULL, SHA-1/2/512, CRC32, and LSE classes. Guest `AT_HWCAP` on the S24 equals `0x2001fb` (matching tested classes); unadvertised SHA3, SM4, and SVE instructions deliver guest `SIGILL` without harming the host.
 - **Whole-space SIMD/FP sweep:** Sweeping all 2.6 M Armv8.0-A SIMD/FP encodings against `llvm-objdump --mcpu=cortex-a53` eliminated all 83,469 missing encodings (including 21,621 in `libvips`) and fixed 8,165 over-accepted `TBL`/`TBX` encodings (`op2 != 0`). Only 124 `FCMP`/`FCMPE #0.0` forms with nonzero SBZ `Rm` remain rejected on purpose.
 - **Decoder dispatch table:** Replacing linear leaf scan with a 256-entry lookup by bits 28..21 cut decoding of `libpython` from 126 ns/word to **26 ns/word** with identical classification over 30.9 M words.
-- **Where translated code time goes now:** 69% of executed host words (39% of Go time, 52% of `bc` time on Mac) are the inline software-MMU check (~15.7 host words per access). See [translation-cost.md](translation-cost.md).
+- **Where translated code time goes:** 69% of executed host words (39% of Go time, 52% of `bc` time on Mac) were the inline software-MMU check (~15.7 host words per access) before the changes below. See [translation-cost.md](translation-cost.md).
+
+### Cheaper inline check, larger TLB, and a chain-walking indirect exit (Mac, 2026-11-29)
+
+[translation-cost.md](translation-cost.md) §4.1, §4.3 and §4.5(a), one commit each; counts and profile shares in its §7. Quiet runs of frozen runners alternating (A-B, B-A, A-B), Mac M4, 889 MiB pool, the Step 8 Go store (cold `go build`, `go test` of the Step 8 package), the `bc | bc | md5sum` pipeline, a Python loop (`s+=i*i%7`, 12 M iterations) and a `node -e` loop (10^8 iterations) in a store with Python and Node. Seconds, three runs each, change of the medians. **Mac only; S24 numbers come later.**
+
+| Workload | Before | 4.1: one compare per access | Change |
+| --- | ---: | ---: | ---: |
+| `go build` | 29.84, 30.00, 36.71 | 24.77, 27.25, 31.82 | −9% |
+| `go test` | 35.21, 34.44, 34.96 | 32.08, 30.23, 30.38 | −13% |
+| `bc` pipeline | 58.13, 68.15, 67.62 | 52.32, 47.91, 50.24 | −26% |
+| Python loop | 10.65, 11.45, 10.46 | 8.65, 10.24, 8.64 | −19% |
+| `node -e` loop | 9.35, 10.04, 9.15 | 8.69, 9.32, 8.63 | −7% |
+
+| Workload | 4.1 | + 4.3: 2,048 TLB slots | + 4.5(a): probe chain | 4.1 → all |
+| --- | ---: | ---: | ---: | ---: |
+| `go build` | 32.23, 24.14, 24.23 | 24.93, 25.15, 22.52 | 24.26, 21.59, 21.79 | −10% |
+| `go test` | 37.19, 28.26, 29.20 | 26.35, 28.45, 27.30 | 26.37, 26.06, 25.11 | −11% |
+| `bc` pipeline | 49.77, 47.92, 48.47 | 48.58, 48.94, 48.52 | 48.87, 48.93, 47.93 | +1% |
+| Python loop | 8.68, 8.61, 8.65 | 6.04, 5.97, 5.94 | 5.27, 5.06, 5.01 | −42% |
+| `node -e` loop | 9.20, 8.49, 8.48 | 8.39, 8.45, 8.29 | 8.42, 9.17, 8.31 | −1% |
+
+The first round of the second table ran while another agent's gates loaded the Mac (load 7–10); the second and third were quiet (load below 4). By step, the Python loop gained from 4.3 (528 M TLB refills to 0.1 M: its heap spans more than the old TLB's 1 MiB) and from 4.5 (24 M full exits to none); Go gained from both in the profile (translated code 17.2 → 14.4 → 13.7 s) but its wall medians moved +3% and −13% in this noise. `bc` and `node -e` were already inside the old TLB and the first probed slot. Gates at each step: `make check` (T1 now sweeps 4,968 accesses around a page end with the next page writable, read-only and absent, and has fixtures for TLB neighbours and a colliding block-table slot), BusyBox 13 = 13 failures, libc-test 12 = 12, the Step 7 tree equal, the ten-minute stress and the 300 s fault race with the pool audit.
 
 ---
 

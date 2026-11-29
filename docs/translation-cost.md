@@ -2,6 +2,8 @@
 
 **Diagnosis of 2026-11-27, Mac only; no translator behaviour changed.** On the S24 a cold `go build` spends 110–130 s in translated code and `go test` 126–142 s ([kernel-lock.md](kernel-lock.md#2-per-address-space-lock-and-fast-page-faults-option-b-built-2026-11-27)), against 10–20 s natively. On the Mac the same code runs 7.4 host instructions per guest instruction, and **69% of those host instructions are the address check of the software MMU**: 15.7 host words for every guest load or store, of which 13.6 only decide whether the access may go ahead. In the PC samples that check is 39% of Go's translated-code time (52% of `bc`'s); with the TLB refills and atomics it sends to a C helper, it is half of the time. The rest is spread: direct branches and polls 12%, full exits to the dispatcher 9%, indirect branches 6%, spills 4%. The guest's own instructions are about 6%.
 
+**Built on 2026-11-29: 4.1, 4.3 and 4.5(a)** (§7). On the Mac they took the sampled translated code of a cold `go build` from 20.9 to 13.7 s; its quiet wall time fell 9% with 4.1 and another 10% with 4.3 and 4.5 (two A/B sessions). S24 numbers are still to come.
+
 **Recommendation (§5):** first make the inline check cheaper (fold the page-crossing and permission tests into the tag compare, about 15.7 → 10.5 words per access); then, as two small commits, a larger TLB and an indirect-miss probe that walks the whole hash chain with a light exit. Expected together on the S24: about −20 to −31 s of the 110 s of translated code in `go build`. Sharing one check among accesses off the same base (39% of Go's accesses qualify) is the next large step after that and needs its own design, as decided on 2026-11-20.
 
 ## 1. How it was measured
@@ -120,6 +122,7 @@ Every change below keeps the generated code's contract with the rest of the syst
 - **Expected.** 15.7 → about 10.5 host words per access (−33%), most of it on the dependent chain. Gain −25 to −40% of row 1: **−2.0 to −3.2 s Mac, −11 to −17 s S24 `go build`** (−12 to −20 s `go test`, −18 to −29 s `bc`).
 - **Effort, risk.** Two to four days: `memory_insn`, `cold_paths` and the refill in `mmu.c`, the TLB layout and `xl_tlb_flush_range`. Low to medium risk: what can go wrong is a crossing or a permission that is not caught, and both have tests.
 - **Proven by.** T1's memory classes (128 memory, 80 vector memory, 152 structure cases) plus a new T1 case for every access size at every offset within 64 bytes of a page end, read and write, with the second page absent and read-only; `tests/check.sh` (`BAD_SPLIT`, `BAD_WRITE`, `TLB_COLLISION`); the BusyBox suite, libc-test, the ten-minute stress, `go build` and `go test` against the VM.
+- **Built** (`2361a8c`, §7). The refill never caches a page in its lower neighbour's slot (2 pages in 2^(2 × `TLB_BITS`)), else a crossing access would hit the next page's entry; T1 has a fixture for that pair and the page-end sweep. Measured 15.7 → 11.1 words per access; translated code of the profiled cold `go build` 20.9 → 17.2 s (−3.7 s Mac, above the estimate).
 - **Similar.** dynarmic's page-table fast path can route page-crossing accesses to its slow path from the same lookup (`detect_misaligned_access_via_page_table` with `only_detect_misalignment_via_page_table_on_page_boundary`, 0BSD). Tong, Koju, Kawahito and Moshovos measured QEMU's software TLB at 38% of emulation time and gained 24% by shortening lookup and refill (TACO 2015). [References](references.md#translation-cost).
 
 ### 4.2 One check for accesses off the same base (cost 1, after 4.1)
@@ -136,6 +139,7 @@ Every change below keeps the generated code's contract with the rest of the syst
 - **Expected.** Refills are 64% of Go's helper calls. If they fall by half to three quarters, and the helper's time follows its calls: **−0.7 to −1.1 s Mac, −4 to −6 s S24.** Nothing for `bc`.
 - **Effort, risk.** Hours. Low: flushing a task's TLB clears 8 times more memory, which happens at bind and on revocation (thousands of times per build, not millions); `xl_tlb_flush_range` walks every entry and may want a page-indexed loop.
 - **Proven by.** `TLB_COLLISION` and the refill tests rewritten for the new index, T1, the stress with revocations, Go against the VM. Count refills before and after with `PL_XLAT_MIX`.
+- **Built** (§7): refills of `go build` 482 → 72–95 M (−80 to −85%), of the Python loop 528 → 0.1 M; the memory helper and its cold paths 1.9 → 0.7 s of the profiled `go build`. The generated-code fields of `Cpu` now come before the 64 KiB TLB, so every one stays within one immediate.
 
 ### 4.4 Atomics without the C helper (cost 3, part)
 
@@ -150,6 +154,7 @@ Every change below keeps the generated code's contract with the rest of the syst
 - **Expected.** Most of row 4 and of the 0.4 s dispatcher bucket: **−1.0 to −1.5 s Mac, −5 to −8 s S24 `go build`.** Little for `bc` (7.5 M full exits).
 - **Effort, risk.** One to three days. Low to medium: the probe reads a table that a translator may grow; the rules for that exist and are tested.
 - **Proven by.** The publication pauses and table growth of `xlat-shared`, `xlat-inval` plain and under ThreadSanitizer, the T1 indirect test, the B patch stress, Go against the VM; full exits counted before and after.
+- **Built: (a) only** (§7). Full exits of `go build` 91 → 3.2 M, its dispatcher C 0.37 → 0.05 s and the exit code 1.47 → 0.03 s, while the longer probe went 0.33 → 0.62 s. (b) is not worth building now: what still leaves is the 10.4 M direct exits and 13.8 M table misses, which translate, and about 2 M lookups that hit.
 - **Similar.** FEX-Emu's dispatcher does its second-level lookup inline in assembly and calls into C only when that misses (`LookupCache.h`, MIT).
 
 ### 4.6 Returns predicted (cost 5)
@@ -177,9 +182,33 @@ Each step: counted and sampled runs on the Mac before and after, the gates of 4.
 
 | | Question | Default |
 | --- | --- | --- |
-| U1 | Approve 4.1 as the first translator change? | — |
-| U2 | Then 4.3 and 4.5, or 4.4 first (it helps `bc` too)? | 4.3 and 4.5 |
-| U3 | Run the counted mix once on the S24 before 4.1, to confirm the counts are host-independent and to get a phone baseline? | Yes, when the phone is lent; it needs no other change |
+| U1 | Approve 4.1 as the first translator change? | Approved 2026-11-29, built |
+| U2 | Then 4.3 and 4.5, or 4.4 first (it helps `bc` too)? | 4.3 and 4.5, built |
+| U3 | Run the counted mix once on the S24, to confirm the counts are host-independent and to get a phone baseline? | Yes, in the S24 slot that measures §7 |
+| U4 | Build 4.2 (one check per shared base) next, or look at translation and its mutex first (§7)? | — |
+
+## 7. After 4.1, 4.3 and 4.5(a) (Mac, 2026-11-29)
+
+Mac M4, frozen runners of main plus each step, the Step 8 Go store and the `bc` store cloned, 889 MiB pool. Counted runs are exact; each profiled number is one sampled run, the runs taken in different hours. Evidence in `build/speed/` of the worktree (not in git); timings in [results.md](results.md#cheaper-inline-check-larger-tlb-and-a-chain-walking-indirect-exit-mac-2026-11-29).
+
+| Cold `go build` | Before | 4.1 | + 4.3 | + 4.5(a) |
+| --- | ---: | ---: | ---: | ---: |
+| Host words per load or store (counted) | 15.7 | 11.1 | 11.1 | 11.1 |
+| Host words per guest instruction (counted) | 7.39 | 5.66 | 5.65 | 5.67 |
+| TLB refills (counted) | 488 M | 482 M | 72 M | 95 M |
+| Full exits (counted) | 86.4 M | 94.9 M | 91.2 M | 3.2 M |
+| Translated code, sampled | 20.9 s | 17.2 s | 14.4 s | 13.7 s |
+| … address check (`mem_addr`, `mem_split`, `mem_tlb`) | 7.5 s | 5.4 s | 5.1 s | 5.5 s |
+| … memory helper and its cold paths | 1.9 s | 1.9 s | 0.7 s | 0.7 s |
+| … full exits (`xl_enter`/`xl_leave`) and the assembly probe | 1.9 s | 1.9 s | 1.8 s | 0.7 s |
+| Dispatcher C, sampled | 0.40 s | 0.43 s | 0.37 s | 0.05 s |
+| Translation and waiting for its mutex, sampled | 8.9 s | 8.8 s | 8.7 s | 8.7 s |
+
+`go test` moved the same way (translated code 21.9 → 17.1 s; refills 640 → 92 M; full exits 107 → 3.8 M). In `bc` only 4.1 matters (6.31 → 5.08 words per guest instruction); its full exits fell from 6.3 M to none.
+
+**What is left.** The check is still 40% of Go's translated code (5.5 of 13.7 s), the share it had before, because the other costs fell as much. The largest cost outside translated code is now translation and its mutex: 8.7 s of the 24.6 s sampled wall of a cold `go build`, more than the check.
+
+**Is 4.2 worth it now?** 39% of Go's accesses follow one with the same unchanged base in their block (an upper bound: offsets are not compared). Sharing a check would save about 8 of their 11.1 words, a quarter of the check's words. If time follows words, that is about −1.0 to −1.5 s of the 13.7 s on the Mac (4–6% of the wall), and about −6 to −9 s on the S24, an estimate that assumes the phone's translated code fell like the Mac's (110.8 × 13.7 / 20.9 ≈ 73 s, of which 40% is the check). It costs one to two weeks and a design (the addend between accesses, the fallback that keeps faults exact). Translation (4.1 s of work plus 4.6 s of waiting for the mutex in this profile) is a comparable or larger target for cold builds and has not been designed; for long-running CPU work 4.2 is the larger one.
 
 ## Reproduce
 
