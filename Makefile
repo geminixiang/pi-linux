@@ -41,7 +41,7 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 CLIPPY = CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo clippy --locked --manifest-path kernel/Cargo.toml --features xlat --all-targets
 # scripts/check-repo.py holds the checks for mistakes made here more than once.
 .PHONY: lint
-lint:
+lint: build/linux-vdso.so.1
 	python3 scripts/check-repo.py
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" $(CLIPPY) -- -D warnings
 	XLAT_LIB_DIR="$(CURDIR)/build/android" $(CLIPPY) --target aarch64-linux-android -- -D warnings

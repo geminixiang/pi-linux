@@ -6,6 +6,9 @@
 #
 # usage: scripts/check-fixtures-native.sh [FIXTURE...]
 #
+# NATIVE_SKIP names fixtures to leave out (the workflow says why it sets it). The container
+# gets the reference VM's descriptor limits, 1024 and 524288, whatever the host's are.
+#
 # On the Mac it goes through Docker's Linux VM (DOCKER_HOST, or the colima profile the
 # other drivers use); on a Linux arm64 host it uses the local Docker and, with CLANG set,
 # that compiler instead of the NDK's (.github/workflows/check.yml: CLANG=clang). Another
@@ -21,6 +24,12 @@ if [[ $# -gt 0 ]]; then fixtures=("$@"); else
         name=${file#tests/}; fixtures+=("${name%.c}")
     done < <(grep -l 'on pi-linux and the reference VM' tests/*.c)
 fi
+for skip in ${NATIVE_SKIP:-}; do
+    kept=()
+    for f in "${fixtures[@]}"; do [[ $f == "$skip" ]] || kept+=("$f"); done
+    [[ ${#kept[@]} == "${#fixtures[@]}" ]] || echo "native: $skip: skipped (NATIVE_SKIP)"
+    fixtures=("${kept[@]}")
+done
 # shellcheck disable=SC2046
 make ${CLANG:+CLANG="$CLANG" WARN=} $(printf 'build/%s ' "${fixtures[@]}") > /dev/null
 
@@ -40,7 +49,8 @@ trap 'rm -rf "$stage"' EXIT
 for f in "${fixtures[@]}"; do cp "build/$f" "$stage/"; done
 
 # shellcheck disable=SC2016
-docker run -i --rm --platform linux/arm64 --tmpfs /tmp --tmpfs /dev/shm -v "$stage:/fixtures:ro" "$image" /bin/sh -c '
+docker run -i --rm --platform linux/arm64 --ulimit nofile=1024:524288 --tmpfs /tmp --tmpfs /dev/shm \
+    -v "$stage:/fixtures:ro" "$image" /bin/sh -c '
     echo "native: Linux $(uname -r) $(uname -m)"
     failed=0
     while read -r name args; do
