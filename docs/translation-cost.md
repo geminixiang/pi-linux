@@ -1,6 +1,6 @@
 # Where translated code spends its time
 
-**Diagnosis of 2026-11-27, Mac only; no translator behaviour changed.** On the S24 a cold `go build` spends 110–130 s in translated code and `go test` 126–142 s ([kernel-lock.md](kernel-lock.md) §1), against 10–20 s natively. On the Mac the same code runs 7.4 host instructions per guest instruction, and **69% of those host instructions are the address check of the software MMU**: 15.7 host words for every guest load or store, of which 13.6 only decide whether the access may go ahead. In the PC samples that check is 39% of Go's translated-code time (52% of `bc`'s); with the TLB refills and atomics it sends to a C helper, it is half of the time. The rest is spread: direct branches and polls 12%, full exits to the dispatcher 9%, indirect branches 6%, spills 4%. The guest's own instructions are about 6%.
+**Diagnosis of 2026-11-27, Mac only; no translator behaviour changed.** On the S24 a cold `go build` spends 110–130 s in translated code and `go test` 126–142 s ([kernel-lock.md](kernel-lock.md#2-per-address-space-lock-and-fast-page-faults-option-b-built-2026-11-27)), against 10–20 s natively. On the Mac the same code runs 7.4 host instructions per guest instruction, and **69% of those host instructions are the address check of the software MMU**: 15.7 host words for every guest load or store, of which 13.6 only decide whether the access may go ahead. In the PC samples that check is 39% of Go's translated-code time (52% of `bc`'s); with the TLB refills and atomics it sends to a C helper, it is half of the time. The rest is spread: direct branches and polls 12%, full exits to the dispatcher 9%, indirect branches 6%, spills 4%. The guest's own instructions are about 6%.
 
 **Recommendation (§5):** first make the inline check cheaper (fold the page-crossing and permission tests into the tag compare, about 15.7 → 10.5 words per access); then, as two small commits, a larger TLB and an indirect-miss probe that walks the whole hash chain with a light exit. Expected together on the S24: about −20 to −31 s of the 110 s of translated code in `go build`. Sharing one check among accesses off the same base (39% of Go's accesses qualify) is the next large step after that and needs its own design, as decided on 2026-11-20.
 
@@ -13,7 +13,7 @@ Measuring-only additions, off unless an environment variable asks for them (comm
 - **PC samples** (`PL_WALL_PROFILE` with `PL_WALL_PCS=1`, macOS): the existing 1 ms wall sampler, for each worker whose phase is translated code, reads that thread's PC with `thread_get_state` and maps it to an arena tag and block, or to a host symbol (`xl_enter`, `xl_mmu_access`, …). A sample whose worker has left translated code by the time its PC is read counts as *moved* and is left out (8.6% of Go's samples, 31% of `bc`'s, which switches between processes constantly).
 - `scripts/xlat-cost.py` adds the raw files up.
 
-Mac, Apple M4, frozen runner of this branch (main at `356a5f0` plus the counters), 889 MiB pool for Go, the stores of [perf-results.md](perf-results.md) cloned. One counted and one sampled run per workload. **Not quiet:** the other agent's Go builds were running in the main tree; the sampled `go build` started at a load of 7, `go test` at 7, `bc` at 3. The shares below are of the sampled translated-code time, which contention stretches but does not redistribute much; no wall time from these runs is compared with anything. Evidence: `build/xlat/{m1,m2}-counts/`, `m1-profile/` in the worktree (not in git).
+Mac, Apple M4, frozen runner of this branch (main at `356a5f0` plus the counters), 889 MiB pool for Go, the Step 8 stores cloned. One counted and one sampled run per workload. **Not quiet:** the other agent's Go builds were running in the main tree; the sampled `go build` started at a load of 7, `go test` at 7, `bc` at 3. The shares below are of the sampled translated-code time, which contention stretches but does not redistribute much; no wall time from these runs is compared with anything.
 
 ## 2. The breakdown
 
@@ -66,7 +66,7 @@ ldr  xT, [x14]                the access itself
 
 Example, the hot block at guest `0x1000373904` of the Go compiler (a frame-clearing loop: four `stp xzr, xzr, [x0], #16`, `sub`, `cbnz`): 6 guest instructions, 73 host words on the hit path, 17 per store. The 400 hottest blocks of `go build` hold only 26% of its samples at a time-weighted 8.8 host words per guest instruction: there is no hot loop to special-case; the cost is the per-access sequence everywhere.
 
-**Not costs here.** NZCV is the host's own register inside translated code, so flags cost nothing on the hit path (they are saved only on helper calls and exits). Code-cache misses and invalidation are not in translated code: `go build` had no write to code and 10 full-arena flushes; translation and its mutex are separate buckets (8.8 s and 8.6 s in this loaded profile, 3.5 and 3.1 s in the quiet baseline of perf-results.md). Page-crossing accesses are rare (5 M in `go build`), but the test for them runs on every access.
+**Not costs here.** NZCV is the host's own register inside translated code, so flags cost nothing on the hit path (they are saved only on helper calls and exits). Code-cache misses and invalidation are not in translated code: `go build` had no write to code and 10 full-arena flushes; translation and its mutex are separate buckets (8.8 s and 8.6 s in this loaded profile, 3.5 and 3.1 s in the earlier baseline). Page-crossing accesses are rare (5 M in `go build`), but the test for them runs on every access.
 
 ### Where the time goes
 
@@ -86,12 +86,12 @@ PC samples of translated code, grouped. "Mac" is the share times the sampled tra
 
 - **Time follows instructions only loosely on the Mac.** The check is 69% of Go's host words but 39% of its time: the M4 runs the independent split test beside the TLB load (`mem_split` is 18% of words and 2% of samples). The dependent chain `eor → ubfx → add → add → ldp → eor → lsr → cbnz → add → ldr` is what the samples land on.
 - **The memory helper** costs Go 2.2–2.7 s for 750 M–1,050 M calls: every TLB refill and every `LDAR`, `STLR`, `LDADD`, `CAS`, `SWP` saves 18 registers and NZCV, calls C and walks the three-level page table (atomics do not use the TLB at all).
-- **Full exits** are mostly indirect-cache misses that the assembly probe of [perf-results.md](perf-results.md#follow-up-experiment-shallow-indirect-miss) does not resolve: 85 M of them in `go build`, while the C dispatcher behind them misses its table only 13.8 M times. Each one saves and restores all general and 32 vector registers.
+- **Full exits** are mostly indirect-cache misses that the shallow first-slot assembly probe ([results.md](results.md#indirect-target-cache-and-shallow-probe-2026-11-21)) does not resolve: 85 M of them in `go build`, while the C dispatcher behind them misses its table only 13.8 M times. Each one saves and restores all general and 32 vector registers.
 - The 2.5 s of branches include skid: a sample on the `B` that ends a block is often waiting for the check before it. Blocks are short (4.6 guest instructions), so every block pays its end branch, and every backward branch two poll words.
 
 ## 3. The costs, ranked
 
-On the S24 translated code took 110.8 s of a cold `go build`, 126.0 s of `go test` and 139.9 s of the `bc` pipeline in the hold-timer profiles of [kernel-lock.md](kernel-lock.md) §1, 5.5, 4.6 and 4.7 times the Mac's sampled translated code here. The S24 column applies the Mac shares to those totals; it is an estimate, not a measurement.
+On the S24 translated code took 110.8 s of a cold `go build`, 126.0 s of `go test` and 139.9 s of the `bc` pipeline in the hold-timer profiles ([kernel-lock.md](kernel-lock.md#2-per-address-space-lock-and-fast-page-faults-option-b-built-2026-11-27)), 5.5, 4.6 and 4.7 times the Mac's sampled translated code here. The S24 column applies the Mac shares to those totals; it is an estimate, not a measurement.
 
 | # | Cost | Mac `go build` | S24 `go build` / `go test` / `bc`, estimated |
 | --- | --- | ---: | ---: |
@@ -105,8 +105,8 @@ On the S24 translated code took 110.8 s of a cold `go build`, 126.0 s of `go tes
 
 **How this should scale to the phone.** Two effects pull the check up there, so row 1 is more likely low than high:
 
-- The share of time is not the share of instructions: on the Mac the check is 69% of Go's host words and 39% of its time, because a wide core overlaps much of it. `:linux` runs on the S24's cores 0–6 ([s24-results.md](s24-results.md#scheduling-of-the-two-processes)), Cortex-A720 and A520, not the prime core; narrower cores overlap less, so their time follows the instruction count more closely.
-- The phone's probe already showed it at the start: the memory-heavy `copy` and `sieve` benchmarks ran at 5.1× and 2.3× native on the S24 with this inline check, the arithmetic ones at 1.0× ([probe-results.md](probe-results.md)).
+- The share of time is not the share of instructions: on the Mac the check is 69% of Go's host words and 39% of its time, because a wide core overlaps much of it. `:linux` runs on the S24's cores 0–6 ([results.md](results.md#s24-production-findings-that-revised-hosting-assumptions-2026-11-2327)), Cortex-A720 and A520, not the prime core; narrower cores overlap less, so their time follows the instruction count more closely.
+- The phone's probe already showed it at the start: the memory-heavy `copy` and `sieve` benchmarks ran at 5.1× and 2.3× native on the S24 with this inline check, the arithmetic ones at 1.0× ([results.md](results.md#feasibility-probe-s24-2026-11-18)).
 
 Rows 3–5 involve memory traffic (register saves, page-table walks, hash tables) and likely scale with the phone's memory latency rather than its issue width; I have no measurement that separates them. Counted runs are host-independent: `PL_XLAT_MIX` on the S24 would give the same counts, and the time shares there need a sampler Android allows (`simpleperf` in a debuggable test app), not `thread_get_state`.
 
@@ -155,7 +155,7 @@ Every change below keeps the generated code's contract with the rest of the syst
 ### 4.6 Returns predicted (cost 5)
 
 - **What.** A per-task stack of (guest return address, host entry) pushed by `BL`/`BLR` and checked by `RET`; a mismatch takes today's lookup. The host address is a block's first word, so a retired block is still reached through its entry stub (variant B of [code-invalidation.md](code-invalidation.md) needs no new rule); a flush or rebind clears the stack like the indirect cache.
-- **Expected.** Half of row 5: −0.3 to −0.6 s Mac, −3 s S24 `go build`, −6 s S24 `bc` (76% of `bc`'s inline misses were returns before the cache was enlarged, [bc-translator-results.md](bc-translator-results.md)).
+- **Expected.** Half of row 5: −0.3 to −0.6 s Mac, −3 s S24 `go build`, −6 s S24 `bc` (76% of `bc`'s inline misses were returns before the cache was enlarged, [results.md](results.md#indirect-target-cache-and-shallow-probe-2026-11-21)).
 - **Effort, risk.** About a week. Medium: a stale or forged guest return must fall back, never jump to a wrong block.
 - **Proven by.** T1 call/return cases, a T2 program that returns to a modified, an unmapped and a non-call address, `bc` and Go against the VM.
 - **Similar.** Box64's `BOX64_DYNAREC_CALLRET` skips its jump table on suitable returns (MIT); Hiser et al. compare return and indirect-branch mechanisms in software dynamic translators (CGO 2007).
@@ -171,7 +171,7 @@ Every change below keeps the generated code's contract with the rest of the syst
 2. **Then 4.3 (larger TLB) and 4.5 (light exits) as two small commits**, each measured with the counters of this branch: −9 to −14 s more on the S24.
 3. **Design 4.2 next**, the shared check, which decisions.md already made its own performance step; 4.1 lowers its gain per access and should land first. 4.4 and 4.6 after that, in the order the counters then show.
 
-Each step: counted and sampled runs on the Mac before and after, the gates of 4.1, then the S24 (`go build`, `go test`, `bc`, alternating as in kernel-lock.md step 3). Translation and waiting for its mutex (15.3 and 12.9 s of a cold Go build on the S24, [s24-results.md](s24-results.md#6-step-8-the-users-tools)) are a separate subject ([perf-results.md](perf-results.md), per-file reuse).
+Each step: counted and sampled runs on the Mac before and after, the gates of 4.1, then the S24 (`go build`, `go test`, `bc`, alternating as in [kernel-lock.md](kernel-lock.md#measured-impact-1)). Translation and waiting for its mutex (15.3 and 12.9 s of a cold Go build on the S24, [results.md](results.md#android-hosting-and-s24)) are a separate subject ([results.md](results.md#shared-file-mappings-and-caches), per-file reuse).
 
 ## 6. Open questions
 

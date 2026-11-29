@@ -11,7 +11,9 @@ Updated 2026-11-20 at the user's request: design decisions may refer to how othe
 
 The code of pi-linux is MIT-licensed and must stay that way.
 
-## Threads and the code cache ([design.md](design.md#code-arenas-and-threads), 2026-11-20)
+## Threads and the code cache
+
+For [design.md](design.md#code-arenas-and-threads) (2026-11-20).
 
 | Project | Licence | What it does | Source |
 | --- | --- | --- | --- |
@@ -29,9 +31,9 @@ The code of pi-linux is MIT-licensed and must stay that way.
 - **Guest clock vDSO:** Linux [`vdso(7)`](https://man7.org/linux/man-pages/man7/vdso.7.html) (`AT_SYSINFO_EHDR`, `LINUX_2.6.39` symbols), [seqlock documentation](https://docs.kernel.org/locking/seqlock.html), Darwin [`clock_gettime(3)`](https://www.manpagez.com/man/3/clock_gettime/) (`CLOCK_UPTIME_RAW` vs `CLOCK_MONOTONIC`), and gVisor's Apache-2.0 [`vdso/`](https://github.com/google/gvisor/blob/15ac6a3f089f52a0d28b04c494f3dd3b6efed6cd/vdso/BUILD) (freestanding versioned SO with a kernel-managed parameter page; no code copied).
 - **Guest JITs and Go preemption:** FEX-Emu (MIT) [FEX-2206](https://fex-emu.com/FEX-2206/), [FEX-2207](https://fex-emu.com/FEX-2207/), [FEX-2501](https://fex-emu.com/FEX-2501/) (self-modifying blocks) and [issue #5901](https://github.com/FEX-Emu/FEX/issues/5901); Box64 (MIT) [`custommem.c`](https://github.com/ptitSeb/box64/blob/main/src/custommem.c), [`signals.c`](https://github.com/ptitSeb/box64/blob/main/src/libtools/signals.c), [`BOX64_DYNAREC_DIRTY`](https://github.com/ptitSeb/box64/blob/main/docs/USAGE.md); Go [`doSigPreempt`](https://go.dev/src/runtime/signal_unix.go).
 
-## Shared file mappings ([page-cache.md](page-cache.md), 2026-11-21)
+## Shared file mappings
 
-Read through documentation and search summaries of the linked files; no code was copied.
+For [page-cache.md](page-cache.md) (2026-11-21). Read through documentation and search summaries of the linked files; no code was copied.
 
 | Project | Licence | What it does | What page-cache.md takes, and what it does not |
 | --- | --- | --- | --- |
@@ -46,9 +48,9 @@ Read through documentation and search summaries of the linked files; no code was
 - **FEX-Emu (MIT):** [`SyscallsSMCTracking.cpp`](https://github.com/FEX-Emu/FEX/blob/b4ab98290341630c8dd10b878f7fb51393815d6d/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp#L586) and [`CodeCache.cpp`](https://github.com/FEX-Emu/FEX/blob/b4ab98290341630c8dd10b878f7fb51393815d6d/FEXCore/Source/Interface/Core/CodeCache.cpp#L297) key file-relative blocks by file + ELF build ID and apply relocations on load.
 - **Box64 (MIT):** [DynaCache](https://github.com/ptitSeb/box64/blob/3e5a0b5988435843a9a28534c08e97a2d34ed698/docs/USAGE.md#box64_dynacache) and [`dynacache.c`](https://github.com/ptitSeb/box64/blob/3e5a0b5988435843a9a28534c08e97a2d34ed698/src/tools/dynacache.c#L643) validate format, CPU features, page size, path and length, and relocate by mapping delta (checksums cover the cache file, not source content).
 
-## Page-granular code invalidation ([code-invalidation.md](code-invalidation.md), 2026-11-21)
+## Page-granular code invalidation
 
-Read through documentation and search summaries; no code was copied.
+For [code-invalidation.md](code-invalidation.md) (2026-11-21). Read through documentation and search summaries; no code was copied.
 
 | Project | Licence | What it does | What code-invalidation.md takes, and what it does not |
 | --- | --- | --- | --- |
@@ -57,14 +59,18 @@ Read through documentation and search summaries; no code was copied.
 | Box64 | MIT | [`dynablock.c`](https://github.com/ptitSeb/box64/blob/main/src/dynarec/dynablock.c): invalidation redirects at one place per block (jump-table entry) rather than searching every incoming branch; optional source-hash check on re-entry; deferred freeing. | Taken (variant B): redirect at the block's single entry word instead of unpatching incoming edges. Not taken: source-hash revalidation on entry and deferred freeing. |
 | dynarmic | 0BSD | [`a32_interface.cpp`](https://github.com/yuzu-mirror/dynarmic/blob/master/src/dynarec/backend/x64/a32_interface.cpp) / [`emit_x64.cpp`](https://github.com/yuzu-mirror/dynarmic/blob/master/src/dynarec/backend/x64/emit_x64.cpp): halt core, invalidate overlapping ranges, do not reclaim piecemeal, full flush when nearly full. | Taken: invalidate while stopped, bound unreclaimed space with full flush instead of piecemeal reuse. Not taken: byte-range tracking (software MMU reports writes by 4 KiB page). |
 
-## Per-address-space lock ([kernel-lock.md](kernel-lock.md), 2026-11-27)
+## Per-address-space lock
+
+For [kernel-lock.md](kernel-lock.md) (2026-11-27).
 
 | Project | Licence | What it does | What kernel-lock.md takes, and what it does not |
 | --- | --- | --- | --- |
 | Linux | GPL (docs only) | [Process addresses](https://docs.kernel.org/mm/process_addrs.html): `lock_vma_under_rcu()` fast fault path falling back to `mmap_read_lock()`. | Shape: take the narrowest lock (per-space) for simple anonymous/upgrade faults and fall back to the kernel lock for everything else. |
 | gVisor | Apache-2.0 | [`pkg/sentry/mm/mm.go`](https://github.com/google/gvisor/blob/master/pkg/sentry/mm/mm.go): `MemoryManager` keeps its own mapping and page-mapping locks separate from the task set's lock in a documented order. | Separate address-space lock with one enforced order (here: kernel lock → space lock → pool/backing). Not its two-level split. |
 
-## Translation cost ([translation-cost.md](translation-cost.md), 2026-11-27)
+## Translation cost
+
+For [translation-cost.md](translation-cost.md) (2026-11-27).
 
 | Source | Licence | What it does | What translation-cost.md takes |
 | --- | --- | --- | --- |
