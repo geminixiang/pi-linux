@@ -1,0 +1,173 @@
+# Measurements, findings, and limits
+
+Consolidated summary of what was measured across the build-up of pi-linux, what each measurement decided, and which limits still hold. Deep-dive designs and ongoing work live in [design.md](design.md), [kernel-lock.md](kernel-lock.md), [page-cache.md](page-cache.md), [code-invalidation.md](code-invalidation.md), and [translation-cost.md](translation-cost.md). Current capability edges live in [boundary.md](boundary.md) and JNI startup timings in [embedding.md](embedding.md).
+
+Hosts referenced below:
+- **S24**: Samsung Galaxy S24 (Snapdragon 8 Gen 3, 4 KiB host pages, 39-bit user VA, `MemTotal` 6.95 GiB, default pool 889 MiB, Android 16/17).
+- **Mac**: Apple M4 (macOS, 16 KiB host pages); native reference is `alpine:3.24` (Alpine 3.24.4 aarch64) in a local Linux aarch64 VM.
+- **16 KiB emulator**: Android 36.1 arm64 16 KiB AVD (`MemTotal` 2.44 GiB, default pool 312 MiB). Emulator timings do not predict S24 timings.
+
+---
+
+## Translator
+
+### Feasibility probe (S24, 2026-11-18)
+
+Six freestanding integer benchmarks (`arith`, `sieve`, `copy`, `chase`, `hash`, `qsort`) ran natively and under `probe/` on the S24 (minimum of 5 runs per mode; gate: geometric mean ≤ 3× native).
+
+| Stage / change | Geomean vs native (S24) | Key finding |
+| --- | ---: | --- |
+| Stage 1 (exit every block) → Stage 2 (direct chaining) → Stage 3 (inline TLB) → Stage 4 (indirect cache) | 8.85× → 5.09× → 2.62× → 2.61× | `copy` ran 15.69× native because `src`/`dst` were 4 MiB (1,024 pages) apart and collided in the 256-entry direct-mapped TLB (48.5% hit rate). |
+| + TLB index XOR (`(vpn ^ (vpn >> 8)) & 255`) | 2.24× | `copy` TLB hit rate jumped to 99.93% (1.51 B → 1.97 M misses), cutting `copy` from 15.69× to 5.15×. |
+| + Hot register remap | **1.80×** | Moving hot registers out of spill cut `arith` from 3.18× to 1.01×. Passed the ≤ 3× gate; `copy` (5.07×) remained dominated by the inline software-MMU check. |
+
+### Register map, safe-point poll, and conditional chaining (S24, 2026-11-18)
+
+- **Static vs dynamic register use:** The pre-step-2 static register map spilled `x10–x15, x18` (1.6% of static BusyBox+musl instructions), but dynamic profiling of `bench/` showed `arith` repeatedly spilling `x15` and `hash` spilling `x10–x12`. Remapping guest `x10–x12, x15` to host `x25–x28` (spilling `x13, x14, x18, x25–x28`) cut the S24 benchmark geomean from 2.77× to 2.08×. Later dynamic counts ([translation-cost.md](translation-cost.md)) showed Go heavily uses `x27` and `x28` (both spilled), costing ~4% of translated-code time.
+- **Safe-point poll and direct conditional chaining:** Adding the safe-point poll at backward direct and indirect branches stayed within noise on the S24 benchmarks; directly chaining in-range conditional branches brought the full translator to **1.804×** native on the S24 (meeting the ≤ 2.0× gate).
+- **Exec arena reuse:** 1,000 × `busybox true` initially ran at **12.63×** native on the S24 without cache reuse (crossing the 10× trigger). Validated reuse of an idle arena brought it to **4.71×** (and **2.56×** with the revised register map and conditional chaining).
+
+### Dual-view code arenas and conditional entry `ISB` (2026-11-20)
+
+- **Dual views:** Android `memfd_create` (S24 and 16 KiB emulator, both app process and `:linux`) and Darwin `mach_vm_remap` both map separate RW and RX views of one arena; POSIX `shm_open` on macOS maps `PROT_EXEC` but faults on execution. RW→RX `mprotect` switching was deleted: before deletion, whole-arena `mprotect` was 43% of BusyBox suite wall time on the Mac (321.6 → 182.3 s after scoping `mprotect`).
+- **Concurrent `B` patch stress:** 1,000,000 live `B` rewrites with concurrent readers passed on Mac, 16 KiB emulator, and S24 (app process and `:linux`), as did publication-pause tests under ThreadSanitizer.
+- **Conditional entry `ISB`:** Executing `ISB` unconditionally on `xl_enter` regressed the Mac BusyBox suite from 5.85× to 6.95× native (+65.6 s in `xl_enter`). Gating `ISB` on an arena publication generation recovered it to 5.34× (within 1.0 s of omitting `ISB`).
+
+### Indirect-target cache and shallow probe (2026-11-21)
+
+- **512-entry XOR-folded indirect cache:** The BusyBox `bc | bc | md5sum` pipeline suffered severe indirect-cache aliasing in the 64-entry low-bit cache (76% of 171 M misses were `RET` colliding with PLT entries at slot 13). Expanding the per-task cache to 512 entries with XOR folding cut misses by **80%** and cut Mac full `bc` wall time from 110.5 to **77.6 s** (−30%).
+- **Shallow first-slot probe (`xl_indirect`):** Probing the block table's first hash slot in assembly avoided **71%** of full indirect exits in a cold Go build on the Mac (303.7 M → 89.0 M) and cut dispatcher C time from 1.52 to 0.48 s, **without moving wall time** (38.72 vs 38.76 s profiled) because the probe cost moved into the generated-code bucket. Lesson: fewer exits is not a speedup by itself. Walking the full probe chain is part of [translation-cost.md](translation-cost.md) §4.5.
+
+### Page-granular code invalidation (2026-11-21)
+
+- On the Mac, whole-arena flushes on V8 JIT writes caused 226 flushes and 89% byte-identical file-block repeats in `npm install`. Switching to page-granular retirement (variant B, [code-invalidation.md](code-invalidation.md)) cut Mac `npm install` from **8.07 to 2.96 s** (22.2× → 8.3× VM), whole flushes from 226 to 9, and `node -e` from 0.31 to 0.24 s.
+- **Still-open limit (32 MiB arena cap):** All 9 remaining flushes in `npm install` (8 on S24) were from filling the 32 MiB arena reservation, leaving 65% same-process repeats. An uncommitted 128 MiB experiment eliminated flushes (0.3% repeats, 2.9 → 2.2 s) at the cost of 78.5 MiB code + 47.6 MiB metadata in `node`. Raising the cap remains open.
+- No workload reached the `retired > max(live, 1 MiB)` bound, so hole reuse stays unbuilt.
+
+### Instruction oracle and complete baseline SIMD/FP decoder (2026-11-27)
+
+- **T1 oracle:** Passes on Mac, 16 KiB emulator, and S24 (app process and `:linux`) across integer, FP, SIMD, memory, structure, AES, PMULL, SHA-1/2/512, CRC32, and LSE classes. Guest `AT_HWCAP` on the S24 equals `0x2001fb` (matching tested classes); unadvertised SHA3, SM4, and SVE instructions deliver guest `SIGILL` without harming the host.
+- **Whole-space SIMD/FP sweep:** Sweeping all 2.6 M Armv8.0-A SIMD/FP encodings against `llvm-objdump --mcpu=cortex-a53` eliminated all 83,469 missing encodings (including 21,621 in `libvips`) and fixed 8,165 over-accepted `TBL`/`TBX` encodings (`op2 != 0`). Only 124 `FCMP`/`FCMPE #0.0` forms with nonzero SBZ `Rm` remain rejected on purpose.
+- **Decoder dispatch table:** Replacing linear leaf scan with a 256-entry lookup by bits 28..21 cut decoding of `libpython` from 126 ns/word to **26 ns/word** with identical classification over 30.9 M words.
+- **Where translated code time goes now:** 69% of executed host words (39% of Go time, 52% of `bc` time on Mac) are the inline software-MMU check (~15.7 host words per access). See [translation-cost.md](translation-cost.md).
+
+---
+
+## Kernel and concurrency
+
+### Correctness parity gates (Mac vs Alpine VM)
+
+| Suite / check | Result | Notes / still-valid exclusions |
+| --- | --- | --- |
+| BusyBox 1.37.0 upstream suite | Exact parity: same 13 failures on guest and VM | 897 pass, 25 skip, 1 untested; Mac 3.07–3.11× VM (100–102 s vs 33 s); S24 653 s. |
+| musl `libc-test` (284 executables) | Scoped 266-case gate: exact parity (12 guest, 12 native) | Deferred exclusions in Step 5 (18 cases): robust/PI futexes, SysV IPC (`ipc_*`), plus `socket` and `sem_open`/`sem_close-unmap` which have since been implemented (`a7ea6a1`, `091b588`). |
+| CPython 3.14 seven-module suite | 1,183 tests, 117 skips, exact parity on Mac and emulator | Six named exclusions (`tests/step7-python-ignore.txt`): 3 PTY tests (no terminal/PTY by design) and 3 xattr tests (`EOPNOTSUPP`). On S24, `test_timerfd_ns_TFD_TIMER_ABSTIME` flakes ~1 in 10 cold runs on its 1 ms tolerance (warm median 3 µs). |
+| 10-minute 8-thread stress + `PL_CHECK_POOL=1` | Pass on Mac and S24 (`:linux`) | Mac: 4.73 B checked increments, 18.5 M map/unmap rounds, 577 k fork/wait pairs; S24: 607 M increments, 2.37 M rounds, 74 k fork/wait pairs; pool audit exact (root + vvar frames left). |
+| Fault-race stress + `PL_CHECK_POOL=1` | Pass on Mac (300 s + 60 s with 0.5 ms artificial fault hold) | 200.7 M checked writes, 2.16 M remaps, 336 k forks/vfork-execs; pool audit exact. |
+
+### Lease stops, copy-out, and signals (2026-11-21)
+
+- **Lease revocation overhead is small in real workloads:** In the Step 7 Python suite, lease drain summed to < 0.9% of wall time on Mac and 0.2% on S24 (0.55 s of 242 s). The grace-period TLB invalidation upgrade was therefore rejected.
+- **Direct copy-out fast path:** Checking that output pages are present, writable, private, and free of `CODE` (and fork-shared exec) before stopping siblings cut Mac mm stops by **98–99%** (`npm test`: 925 k → 16 k, drain 5.84 → 0.03 s; `go build`: 465 k → 2.1 k, drain 9.50 → 0.06 s) and cut staged `npm test` from 16.9 to 4.7 s and `cargo test` from 4.2 to 2.2 s.
+- **Direct signal-frame copy:** Applying the same check before stopping siblings on signal delivery cut Go signal stops from 11,148 to 805 (drain 1.06 → 0.065 s).
+
+### Guest clock vDSO (2026-11-21..23)
+
+- `clock_gettime` accounted for 48% of Mac Go kernel-lock wait before the vDSO. Exporting `__kernel_clock_gettime`, `__kernel_gettimeofday`, and `__kernel_clock_getres` via `AT_SYSINFO_EHDR` cut contended `clock_gettime` acquisitions in Go from ~700 k to ≤ 12 and sped up cold Mac `go build` by **7.0%** (34.13 → 31.76 s).
+- Confirmed on S24 (`CNTFRQ_EL0` = 19.2 MHz, 52 ns step, monotonic across all reachable cores within 1.7 µs of `CLOCK_MONOTONIC` over 10 ms sleeps); advertised on both macOS and Android (`2f171d1`).
+
+### Kernel lock and wake-ups (2026-11-23..27)
+
+Measured and built in [kernel-lock.md](kernel-lock.md):
+- **Narrow waiters** eliminated 93–94% of futile wake-ups in Go and ~100% in `bc`, cutting S24 cold `go build` **−12%** (228 → 200 s), `go test` **−13%** (267 → 232 s), and `bc` **−24%** (366 → 278 s).
+- **Per-address-space lock + fast faults (option B)** handled 92% of Go page faults without the kernel lock, halving remaining S24 Go lock wait (**−47 to −51%**; share 13–17% → 7–9%).
+- **Unlocked exit teardown (A1/A2)** cut Mac Go task-exit lock holds by ~80%.
+- **Per-pipe lock (option C) rejected:** `bc` remains ~27–30% lock wait on two pipes; bulk pipe copy and narrow `Proc::wait` (A4) are deferred.
+
+---
+
+## Memory and caches
+
+### Peak guest pool and code memory
+
+Default pool formula: `clamp(MemTotal / 8, 256 MiB, 1 GiB)` → **889 MiB** on S24, **312 MiB** on the 16 KiB emulator.
+
+| Workload | Guest pool peak | Largest PID code | Notes / limits |
+| --- | ---: | ---: | --- |
+| Offline `apk add python3 git curl` | 49.2 MiB | 3.5 MiB | Same across Mac, emulator, S24. |
+| CPython 7-module suite | 61.7–71.4 MiB | 24.2 MiB | Kept the 256 MiB floor and 1/8 rule. |
+| `npm install` (3 packages) | 65–73 MiB | 32.0 MiB (fills cap) | 8–9 full-arena flushes at 32 MiB cap. |
+| `cargo build` / `cargo test` / cold crate | 120 / 132 / 134 MiB | ~47 MiB (instance) | Fits both 312 MiB and 889 MiB caps. |
+| Cold `go build` / `go test` | **331–349 / 345–395 MiB** | — | **Fails OOM at 312 MiB** (2.4 GiB device); fits 889 MiB (S24) with 18.5–20.2 k mapped TmpFs pages (~72–79 MiB). |
+| Astro 7 / Svelte 5 / Tailwind 4 / sharp site build (42 pages, 40 images) | **1,095 MiB** (Mac) | — | **Fails OOM at 889 MiB and 1 GiB** (native peak 1.37 GB RSS); succeeded on S24 with a 1.5 GiB override. |
+
+### Shared file mappings and caches
+
+- **Live file pages ([page-cache.md](page-cache.md)):** Read-only `MAP_SHARED` on StoreFs unblocked Node/ICU (`icudt78l.dat`); read-only and writable `MAP_SHARED` plus mode-0 `fallocate` on TmpFs unblocked the Go compiler and linker (`/tmp/go-build/...`).
+- **Image-keyed arena reuse limit:** `python3 -c pass` translates 37 k slots (6.05 MiB) across 325 executable pages, but 280 of those pages belong to DSOs mapped later by `ld-musl` (`0x6fffbe9000+`), so whole-image reuse at `execve` misses. Per-file cross-process reuse was measured at an 8.6% translation-only ceiling for cold Go build (12.2% for Cargo, 0% for one-shot CLIs) and was **not built** because S24 Python startup (212–250 ms) beat the 1 s budget by 4× without it.
+- **Host memory return limit:** `FramePool` recycles frames internally (`BinaryHeap` lowest-first) but does not call `madvise(MADV_DONTNEED)`; host RSS is returned to the OS on `pl_close` (or `:linux` process exit).
+- **128 MiB ELF loader limit:** `FileSource::read_all` caps whole-file ELF reads at 128 MiB (`EOVERFLOW` on 265 MiB Chromium; see [boundary.md](boundary.md)).
+
+---
+
+## Files and storage
+
+- **Bootstrap parity:** Writing BusyBox, `ld-musl`, and the pinned Alpine 3.24.4 minirootfs via `pl_file_write` and unpacking with guest `busybox tar` produced the exact 515-entry VM tree hash on Mac, 16 KiB emulator, and S24 (0.50–0.79 s on S24).
+- **Crash consistency (`ext4 data=ordered`):** Passed 1,000/1,000 host `SIGKILL` + `pilinux fsck` trials on Mac for both offline `apk` fixture and Step 7 `apk add python3 git curl`, plus 300/300 each for orphan reclamation, shared-mapping orphans, and sealed-journal recovery, plus real `:linux` worker kills on emulator and S24. (Process-kill recovery, not power-loss testing.)
+- **Orphan reclamation (ext4 model):** Without live reclamation, 100 install/uninstall cycles of Python+Git+curl grew the store from 63.6 MiB to **6.32 GiB** (140,523 objects). With durable orphan records and inode pinning, 100 cycles stayed flat on emulator and S24 (**122 objects, 36.6 MiB payload, 37–39 MiB allocated**, retained pool flat at 2.82 MiB).
+- **Clean reopen and sealed journal (`meta/clean`):** Skipping the full object scan on clean reopen and sealing short journals at close instead of rewriting the full snapshot cut Mac `go version` open/close from **163 / 225 ms** to **21.5 / 1.3 ms** (read-only) or **15.6 ms** (after a 1-byte write), and removed a 765 ms background flush that previously slowed the second `python3` start on the emulator from 551 ms to 1,053 ms.
+
+---
+
+## Network and crypto
+
+- **Crypto budget (3× native):** Alpine `libcrypto.so.3` EVP benchmark (2 GiB SHA-256, 4 GiB AES-128-GCM, matching digests/tags):
+  - **Mac vs VM:** SHA-256 **1.00×**, AES-128-GCM **1.20×**.
+  - **S24 vs native S24:** SHA-256 **1.10×** (app) / **0.93×** (`:linux`); AES-128-GCM **1.28×** (app) / **1.79×** (`:linux`). Both well inside 3×.
+- **Platform quirks found by real workloads:**
+  - **Darwin `TCP_CORK`:** Mapping Linux `TCP_CORK` to macOS `TCP_NOPUSH` stalled reused HTTP connections by ~5 s per request (`apk add` took 5 s/package). On Darwin `TCP_CORK` is now remembered in the kernel without touching the host socket (`4a974fe`); Android passes `TCP_CORK` through.
+  - **`epoll` on INET sockets:** Go module downloads timed out on TLS because `epoll_pwait` omitted the bounded host-fd recheck for `Fd::Inet`. Fixing it brought cold `go mod download` from timeout to 1.00 s (Mac) vs 0.20 s (VM).
+  - **Android app network sandbox (S24 & emulator):** Direct UDP/53 to active-link DNS servers (including a VPN resolver over IPv4 and IPv6) and standard TCP options (`SO_ERROR`, `TCP_NODELAY`, `TCP_CORK`, keepalive) are allowed. `NETLINK_ROUTE` `bind` returns `EACCES` (expected on Android); no tested workload required netlink. Untested on S24: AAAA-only / TCP DNS truncation retry, mobile data, Private DNS on, and mid-command network switches.
+- **Static/musl vs glibc:** Alpine packages (`nodejs`, `go`, `rust`/`cargo`, `python3`, `git`, `curl`, `py3-django`) and static/musl releases (`gh`, `rg`, `uv`, `jq`) match VM outputs. Upstream glibc binaries fail identically on Alpine VM and pi-linux (`gcompat` lacks `__res_init` / `fcntl64`); v1 stays musl/Alpine-only.
+
+---
+
+## Android hosting and S24
+
+### Process hosting comparison (S24 Step 3 harness, 2026-11-20)
+
+| Metric (S24, n=5 medians) | In-process (main) | Separate `:linux` service |
+| --- | ---: | ---: |
+| Cold / warm `busybox true` | 52.6 / 7.5 ms | 119.9 / 18.2 ms |
+| 64 MiB stdout pipe throughput | 512 MB/s | 256 MB/s |
+| Extra PSS (idle / touching 200 MiB) | baseline | +14.2 / +16.4 MiB |
+| Guarded wild store or Rust panic | Main survives, instance fails | Both survive, instance fails |
+| Unguarded wild store | **Main dies** | **`:linux` dies, main survives** (recovers in 122 ms) |
+| Bundled rootfs assets in APK | +4.96 MB (+35% on host app); import + open 270 ms | same |
+
+This established the `:linux` service process, APK-bundled rootfs, and `clamp(MemTotal / 8, 256 MiB, 1 GiB)` decisions.
+
+### S24 production findings that revised hosting assumptions (2026-11-23..27)
+
+1. **Idle `:linux` dies in seconds, not minutes:** With normal user apps open (`MemAvailable` ~1.5 GiB), Android's LMK killed cached `:linux` and main processes within seconds after a foreground hold ended. The 2026-11-20 assumption of a 5-minute idle lifetime does not hold; `:linux` must stay a foreground service while any command or guest process runs, and apps must expect a cold reopen between idle periods (for JNI open timings see [embedding.md](embedding.md#s24-results-2026-11-28-run)).
+2. **Partial wake lock is mandatory:** Without a wake lock in `:linux`, the S24 suspended for 112 s inside a 450 s screen-off `bc` run on battery (and 9.8–51.6 s in Step 3 rechecks). Adding the partial wake lock (`628242f`) eliminated sleep across full runs.
+3. **Foreground-service scheduling (`:linux` runs on small cores):** Measured on S24:
+   - Eight-thread stress: `:linux` achieved 0.89–1.01 M inc/s (both behind a visible activity and as a foreground service) vs 3.5 M inc/s in the visible app process (~¼ rate).
+   - Cold `go build` (alternating A/B, 2026-11-27): **165.1 s** median in `:linux` foreground service vs **105.1 s** in the visible app process (1.6× slower). `:linux` threads ran 59% of samples on small cores 0–1 (2.27 GHz) and spent a third of samples in Samsung's `moderate` cpuset, while the visible app ran in `top-app` on big/prime cores 2–7. Whether a background app foreground service (no visible activity) differs from `:linux` was not measured.
+4. **Screen-off long-run survival:** Four starts totaled 74 minutes (longest single run 33.1 minutes, charger connected, main killed at minute 2): `:linux` held `oom_score_adj = 200` throughout, kept heartbeats within 2 s, and sustained 93% of one core. A full 60-minute battery-only screen-off run was not completed.
+
+### S24 workload timings (`:linux` foreground service, 889 MiB pool)
+
+| Workload | S24 time | Reference / notes |
+| --- | ---: | --- |
+| `python3 -c pass` (cold / 2nd start) | **212–250 / 193–228 ms** | **Met 1 s budget** (Mac 65 ms; emulator 586 ms). |
+| `jq` / `rg` / `uv` / `gh` | 0.06 / 0.07 / 0.18 / 0.81 s | Native S24: 0.01 / <0.01 / 0.01–0.02 / 0.07–0.12 s. |
+| `node -e` / V8 opt-deopt | 0.80 / 1.19 s | Mac guest: 0.24 / 0.51 s. |
+| `npm test` (staged) / `npm install` | 10.7 / 15.8 s | Mac guest: 4.7 / 2.96 s (`npm install` on S24 included slow network). |
+| `cargo build` / `cargo test` | 6.9 / 8.8 s | Mac guest: 1.6–2.2 / 2.2 s. |
+| `go build` cold (after narrow waiters + lock B) | **150.5 s** (median; 165 s in U3) | Down from 228 s baseline; 105 s in visible app process; Mac 28 s. |
+| `go test` cold (after narrow waiters + lock B) | **191.9 s** (median) | Down from 267 s baseline; Mac 32 s. |
+| `bc \| bc \| md5sum` (reduced / full) | 9.4 s (5.1×) / 278 s (after wakeups) | 10.1× native before wakeups; disproved emulator's 84× ratio. |
+| `1,000 × busybox true` | 5.07 s (0.85× native) | Same-session native S24 fork cost 6 ms/exec; guest absolute cost 5 ms/exec. |
+| Django 5.2.19 install + startproject + runserver | 12 s / 2.1 s / 3.5 s (0.12–0.17 s/req) | `manage.py migrate` previously hit `rev16` `SIGILL` (fixed in complete SIMD sweep) and `pwritev2` `ENOSYS`. |
+| Astro 7 / sharp / pagefind site build (1.5 GiB pool) | 324.7 s (`pnpm install` 160 s) | All 91 images and all JS/CSS byte-identical to VM; 4 HTML posts differed in first-theme syntax highlighting (likely slow-run highlighter timeout, unconfirmed). |
