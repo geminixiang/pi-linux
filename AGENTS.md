@@ -35,7 +35,7 @@ A change here needs counted and sampled runs before and after (`PL_WALL_PROFILE`
 
 ## Correctness gates before pushing
 
-- `make check` at every commit (Rust tests, T1 on the Mac, xlat tests plain and under ThreadSanitizer, guest fixtures, the Android cross-build).
+- `make check` at every commit (`make lint`: clippy for both hosts and `scripts/check-repo.py`; Rust tests, the decoder sweep against LLVM, T1 on the Mac, xlat tests plain and under ThreadSanitizer, guest fixtures, the Android cross-build).
 - Anything touching threads, memory or leases: the ten-minute eight-thread stress and the fault race with `PL_CHECK_POOL=1` (the pool audit).
 - Anything guest-visible: parity with the VM, not golden files: BusyBox suite (the same 13 failures), scoped libc-test (12 and 12), the step 7 Python suite and tree hash, `go build`, `go test`, `cargo build` output equal (`build/kernel-lock/b-gates.sh` runs them all).
 - The store: kill tests with `fsck`, and the 100 install/uninstall cycles staying flat.
@@ -46,7 +46,7 @@ A change here needs counted and sampled runs before and after (`PL_WALL_PROFILE`
 - Wait for quiet (the driver checks that the user is idle); mark and repeat any run the user overlapped. Send no key while the user's app is in front.
 - Never `monkey` (it turned auto-rotate on). Change no setting, touch no other package.
 - `:linux` holds a partial wake lock while a command runs; without it the phone slept 112 s inside one `bc` run (`628242f`). Record charger, battery and temperature per run.
-- Wireless adb ports change; find the new one. If adb stays lost past the brief's limit, stop and report what is left on the phone.
+- The S24's adb host is private and lives outside the repository: `PL_S24_HOST`, or the first line of `~/.config/pi-linux/s24-host` (`scripts/s24-host.sh`). Wireless adb ports change; find the new one. If adb stays lost past the brief's limit, stop and report what is left on the phone.
 - Clean up after every session: stop the service, clear the test app's data, remove `/data/local/tmp/pi-linux/s24`, and say what was left installed.
 - If a destructive command is refused, stop and ask; do not find another way to run it.
 

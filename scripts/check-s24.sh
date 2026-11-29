@@ -7,7 +7,9 @@ cd "$(dirname "$0")/.."
 SERIAL=${1:?usage: check-s24.sh SERIAL ARCHIVE PHASE}
 archive=${2:?usage: check-s24.sh SERIAL ARCHIVE PHASE}
 phase=${3:?usage: check-s24.sh SERIAL ARCHIVE PHASE}
-[[ $SERIAL == 100.118.232.66:* && $phase =~ ^[a-z0-9-]+$ ]]
+source scripts/s24-host.sh
+is_s24 "$SERIAL" || { echo 'not the S24 serial' >&2; exit 2; }
+[[ $phase =~ ^[a-z0-9-]+$ ]]
 reference=${S24_SUITE_REFERENCE:-build/step4/followup/scoped/run.PXkkxI}
 mkdir -p build/s24
 OUT=$(mktemp -d "$PWD/build/s24/$phase.XXXXXX")

@@ -4,10 +4,10 @@ cd "$(dirname "$0")/.."
 SERIAL=${1:?pass S24 adb serial}
 OUT=${2:?pass local evidence directory}
 phase=${3:?pass install, latency, throughput, memory, limit, or containment}
+source scripts/s24-host.sh
 case $SERIAL:$phase in
-    100.118.232.66:*) ;;
     emulator-5554:containment|emulator-5554:limit) ;;
-    *) exit 2 ;;
+    *) is_s24 "$SERIAL" || exit 2 ;;
 esac
 source scripts/step3-device.sh
 archive=${4:-/tmp/pi-linux-design-work/alpine-minirootfs-3.24.4-aarch64.tar.gz}
@@ -102,7 +102,7 @@ limit)
     app_stage build/step3-guest files/rootfs/step3/guest
     for host in in service; do
         "${adb[@]}" shell -T "am force-stop $pkg"
-        if [[ $SERIAL == 100.118.232.66:* ]]; then
+        if is_s24 "$SERIAL"; then
             "${adb[@]}" shell -T 'grep ^MemAvailable: /proc/meminfo' | tee "$OUT/$host-limit-start-ram.txt" |
                 awk '$2 >= 1572864 {ok=1} END {exit !ok}'
         fi

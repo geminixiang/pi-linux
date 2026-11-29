@@ -9,8 +9,18 @@ as a tool that says whether a word is allocated; nothing is copied from it.
 
 Prints, per mnemonic, words LLVM accepts that the decoder rejects ("missing")
 and words the decoder accepts that LLVM rejects ("extra"). Exit 1 on any.
-usage: simd-sweep.py [--filter REGEX] [--examples N]"""
-import argparse, collections, glob, os, re, struct, subprocess, sys, tempfile
+
+--rest N also draws N words (fixed seed) from the rest of the encoding space,
+with LSE added to the oracle. There only "extra" fails: a word the decoder
+would let run that no baseline CPU defines. What the decoder rejects there on
+purpose (128-bit exclusive pairs, writeback onto the base register, most
+system registers, HVC and SMC) is counted, not judged; a real program finds
+those gaps as a guest SIGILL. N = 2,000,000 meets a class of 8,000 words about
+four times.
+usage: simd-sweep.py [--filter REGEX] [--examples N] [--rest N]
+
+NDK names the Android NDK (default: the newest under ~/Library/Android/sdk/ndk)."""
+import argparse, collections, glob, os, random, re, struct, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOW = (0x041, 0x000, 0x008, 0x010, 0x018)  # Rd/Rn choices; FCMP keeps opc in Rd
@@ -26,13 +36,14 @@ def words():
             yield base | low
 
 
-def llvm(ws, tmp):
-    od = glob.glob(os.path.expanduser('~/Library/Android/sdk/ndk/*/toolchains/llvm/prebuilt/*/bin/llvm-objdump'))[0]
+def llvm(ws, tmp, attrs=()):
+    ndk = os.environ.get('NDK') or sorted(glob.glob(os.path.expanduser('~/Library/Android/sdk/ndk/*')))[-1]
+    tools = glob.glob(os.path.join(ndk, 'toolchains/llvm/prebuilt/*/bin'))[0]
     obj = os.path.join(tmp, 'w.o')
     # .inst keeps the words code (.incbin would mark them data for the disassembler).
-    subprocess.run(['clang', '-c', '-target', 'aarch64-linux-gnu', '-x', 'assembler', '-', '-o', obj],
+    subprocess.run([os.path.join(tools, 'clang'), '-c', '-target', 'aarch64-linux-gnu', '-x', 'assembler', '-', '-o', obj],
                    input=''.join(f'.inst {w:#x}\n' for w in ws), text=True, check=True)
-    out = subprocess.run([od, '-d', '--no-show-raw-insn', '--mcpu=cortex-a53', obj],
+    out = subprocess.run([os.path.join(tools, 'llvm-objdump'), '-d', '--no-show-raw-insn', '--mcpu=cortex-a53', *attrs, obj],
                          capture_output=True, text=True, check=True).stdout
     names = [l.split('\t', 2)[1] if '\t' in l else '<unknown>'
              for l in out.splitlines() if re.match(r'^\s+[0-9a-f]+:', l)]
@@ -45,20 +56,49 @@ def ours(ws, tmp):
     src = os.path.join(tmp, 'classify.c')
     with open(src, 'w') as f:
         f.write('#include "xlat.h"\n#include <stdio.h>\n#include <stdint.h>\n'
-                'int main(void){uint32_t w;while(fread(&w,4,1,stdin)==1)putchar(xl_classify(w)?\'1\':\'0\');}\n')
+                # XL_ILLEGAL is a word the decoder knows to be undefined (UDF): the guest gets its SIGILL.
+                'int main(void){uint32_t w;while(fread(&w,4,1,stdin)==1){int c=xl_classify(w);'
+                'putchar(c&&c!=XL_ILLEGAL?\'1\':\'0\');}}\n')
     subprocess.run(['cc', '-O2', '-I', f'{ROOT}/xlat/include', src, f'{ROOT}/build/mac/libxlat.a', '-o', exe], check=True)
     out = subprocess.run([exe], input=struct.pack(f'<{len(ws)}I', *ws), capture_output=True, check=True).stdout
     return [c == ord('1') for c in out]
+
+
+def rest(n, tmp, examples):
+    """Random words outside the SIMD and FP space: the decoder accepts none that LLVM rejects."""
+    rng = random.Random(0x4317848f27d76302)
+    ws = []
+    while len(ws) < n:
+        w = rng.getrandbits(32)
+        if (w >> 25) & 7 != 7:
+            ws.append(w)
+    names, have = llvm(ws, tmp, ['--mattr=+lse']), ours(ws, tmp)
+    extra, rejected = collections.defaultdict(list), collections.Counter()
+    for w, name, h in zip(ws, names, have):
+        m = name.split()[0] if name else '<unknown>'
+        if m in ('<unknown>', 'udf'):
+            if h:
+                extra[f'{w & 0xffe00000:08x}'].append(w)
+        elif not h:
+            rejected[m] += 1
+    print(f'rest: {n} words, {sum(have)} decoded; {sum(rejected.values())} that LLVM names are rejected '
+          f'({", ".join(f"{k} {v}" for k, v in rejected.most_common(6))}, ...)')
+    print(f'rest extra: {sum(len(v) for v in extra.values())} words, {len(extra)} forms')
+    for k, v in sorted(extra.items(), key=lambda kv: -len(kv[1])):
+        print(f'  rest extra {len(v):7d} {k:28s} ' + ' '.join(f'{w:08x}' for w in v[:examples]))
+    return sum(len(v) for v in extra.values())
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--filter', default='')
     p.add_argument('--examples', type=int, default=2)
+    p.add_argument('--rest', type=int, default=0, metavar='N')
     a = p.parse_args()
     ws = list(words())
     with tempfile.TemporaryDirectory() as tmp:
         names, have = llvm(ws, tmp), ours(ws, tmp)
+        outside = rest(a.rest, tmp, a.examples) if a.rest else 0
     missing, extra = collections.defaultdict(list), collections.defaultdict(list)
     for w, n, h in zip(ws, names, have):
         m = n.split()[0] if n else '<unknown>'
@@ -69,7 +109,7 @@ def main():
         elif m != '<unknown>' and not h and not SHA512.match(m):
             missing[f'{m} {n.split()[1].split(",")[0] if len(n.split()) > 1 else ""}'].append(w)
     flt = re.compile(a.filter)
-    total = 0
+    total = outside
     for kind, table in (('missing', missing), ('extra', extra)):
         rows = sorted(((k, v) for k, v in table.items() if flt.search(k)), key=lambda kv: -len(kv[1]))
         n = sum(len(v) for _, v in rows)

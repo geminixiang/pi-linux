@@ -2,7 +2,8 @@
 # Source from a measurement driver after taking exclusive ownership of a device.
 # Set SERIAL and OUT (local raw evidence directory) first.
 : "${SERIAL:?set adb serial}" "${OUT:?set local evidence directory}"
-[[ $SERIAL == 100.118.232.66:* || $SERIAL =~ ^emulator-[0-9]+$ ]] || return 2
+source scripts/s24-host.sh
+is_s24 "$SERIAL" || [[ $SERIAL =~ ^emulator-[0-9]+$ ]] || return 2
 adb=("${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb" -s "$SERIAL")
 pkg=dev.geminixiang.pilinux.test
 mkdir -p "$OUT"

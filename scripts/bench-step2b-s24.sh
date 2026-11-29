@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 serial=${1:?pass the S24 adb serial}
-[[ $serial == 100.118.232.66:* ]] || { echo 'not the S24 serial' >&2; exit 2; }
+source scripts/s24-host.sh
+is_s24 "$serial" || { echo 'not the S24 serial' >&2; exit 2; }
 out=${2:-build/step2b-s24/bench}
 runs=${RUNS:-5}
 [[ $runs =~ ^[0-9]+$ && $runs -ge 5 ]] || { echo 'RUNS must be at least 5' >&2; exit 2; }

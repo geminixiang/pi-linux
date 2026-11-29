@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 SERIAL=${1:?pass S24 adb serial}
 OUT=${2:?pass a fresh local evidence directory}
 phase=${3:?pass prepare, calibrate, or run}
-[[ $SERIAL == 100.118.232.66:* ]] || exit 2
+source scripts/s24-host.sh
+is_s24 "$SERIAL" || exit 2
 source scripts/step3-device.sh
 archive=${ALPINE_ARCHIVE:-/tmp/pi-linux-design-work/alpine-minirootfs-3.24.4-aarch64.tar.gz}
 

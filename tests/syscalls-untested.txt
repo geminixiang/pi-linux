@@ -1,0 +1,57 @@
+# System calls the kernel names (kernel/src/abi/mod.rs) that no fixture run by `make check`
+# calls and no kernel unit test names. scripts/check-repo.py reads this file: a call missing
+# from both its tests and this list fails `make lint`, and so does a line whose call has
+# gained a test. So a new call arrives with a fixture (tests/msync.c is the pattern: the
+# same ELF passes on the reference VM), and this list only shrinks.
+#
+# These were untested here on 2026-11-29. Most are made by every musl program, so the VM
+# gates (BusyBox, libc-test, CPython) exercise them, but no hosted runner runs those.
+SETXATTR            # 5
+FREMOVEXATTR        # 16
+GETCWD              # 17
+LINKAT              # 37
+RENAMEAT            # 38
+TRUNCATE            # 45
+FACCESSAT           # 48
+CHDIR               # 49
+FCHDIR              # 50
+FCHMOD              # 52
+FCHMODAT            # 53
+FCHOWNAT            # 54
+FCHOWN              # 55
+WRITEV              # 66
+FDATASYNC           # 83
+TIMERFD_GETTIME     # 87
+UTIMENSAT           # 88
+SET_TID_ADDRESS     # 96
+GETITIMER           # 102
+CLOCK_NANOSLEEP     # 115
+SCHED_SETAFFINITY   # 122
+SCHED_GETAFFINITY   # 123
+TKILL               # 130
+SIGALTSTACK         # 132
+SETPRIORITY         # 140
+GETPRIORITY         # 141
+SETREGID            # 143
+SETGID              # 144
+SETREUID            # 145
+SETRESUID           # 147
+SETRESGID           # 149
+GETRESGID           # 150
+SETSID              # 157
+UNAME               # 160
+GETRLIMIT           # 163
+SETRLIMIT           # 164
+UMASK               # 166
+GETPPID             # 173
+GETEUID             # 175
+GETGID              # 176
+GETEGID             # 177
+SYSINFO             # 179
+BRK                 # 214
+MREMAP              # 216
+MADVISE             # 233
+RENAMEAT2           # 276
+COPY_FILE_RANGE     # 285
+FACCESSAT2          # 439
+EPOLL_PWAIT2        # 441

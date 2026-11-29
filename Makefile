@@ -39,8 +39,10 @@ build/edge-%: tests/guest.S tests/guest.ld | build
 # The Rust lint set is pinned in kernel/Cargo.toml ([lints]) and kernel/clippy.toml.
 # Both hosts are linted: code behind cfg(target_os = "android") is seen by no Mac build.
 CLIPPY = CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo clippy --locked --manifest-path kernel/Cargo.toml --features xlat --all-targets
+# scripts/check-repo.py holds the checks for mistakes made here more than once.
 .PHONY: lint
 lint:
+	python3 scripts/check-repo.py
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" $(CLIPPY) -- -D warnings
 	XLAT_LIB_DIR="$(CURDIR)/build/android" $(CLIPPY) --target aarch64-linux-android -- -D warnings
 
@@ -50,6 +52,7 @@ check: build/step8-shared-map build/vdso-counter build/vdso-clock build/hwcap-ab
 check: check-local build/decode-check build/t1-mac build/t1-android build/xlat-shared-mac build/xlat-inval-mac build/xlat-inval-tsan build/pilinux-mac build/pilinux-android build/libpilinux.so build/embed-check build/store-embed build/embed-read build/write-stderr build/step2b-process build/step4-groups build/step4-memfd build/step4-fork-code build/step5-futex-keys build/fault-race build/step5-threads build/step5-notify build/step5-thread-exec build/step5-thread-code build/step6-network build/step8-copyout build/code-pages build/read-full build/nofile build/proc-times build/sigsuspend build/epoll-edge build/sock-timeout build/waitid build/statx build/tcp-cork build/udp-options build/sendmsg build/sock-info build/ioctl-unknown build/msync build/fchmodat2 build/sched-yield build/prctl-privs build/statfs-space build/proc-mounts build/sigtimedwait build/unix-socket build/unix-rights build/futex-shared-file build/fifo build/embed-host build/embed-open build/embed-fake-tar build/libpilinux_embed.so
 	XLAT_LIB_DIR="$(CURDIR)/build/mac" CARGO_TARGET_DIR="$(CURDIR)/build/cargo" cargo test --locked --manifest-path kernel/Cargo.toml --lib --features xlat
 	./build/decode-check
+	NDK="$(NDK)" python3 scripts/simd-sweep.py --rest 2000000
 	./build/t1-mac
 	./build/xlat-shared-mac
 	./build/xlat-inval-mac
@@ -251,6 +254,13 @@ build/unix-rights: tests/unix-rights.c | build
 
 # Not part of check: AF_UNIX, socketpair and pipe timings, natively and in the guest.
 build/unix-bench: tests/unix-bench.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
+
+# Not part of check: pipe and FIFO timings (d82b849), futex round trips and wakes (091b588).
+build/fifo-bench: tests/fifo-bench.c | build
+	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
+
+build/futex-bench: tests/futex-bench.c | build
 	$(CLANG) $(GUEST_FLAGS) -fno-builtin $< -o $@
 
 build/sock-timeout: tests/sock-timeout.c | build

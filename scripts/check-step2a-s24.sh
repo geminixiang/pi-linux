@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 serial=${1:?pass the S24 adb serial}
-[[ $serial == 100.118.232.66:* ]] || { echo "not the S24 serial" >&2; exit 2; }
+source scripts/s24-host.sh
+is_s24 "$serial" || { echo "not the S24 serial" >&2; exit 2; }
 work=${2:-/tmp/pi-linux-design-work}
 out=${3:-build/step2a-s24}
 mkdir -p "$out"

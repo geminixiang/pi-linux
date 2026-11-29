@@ -6,7 +6,8 @@ SERIAL=${1:?pass S24 adb serial}
 OUT=${2:?pass local evidence directory}
 host=${3:?pass in or service}
 pressure=${4:-normal}
-[[ $SERIAL == 100.118.232.66:* && ( $host == in || $host == service ) ]] || exit 2
+source scripts/s24-host.sh
+is_s24 "$SERIAL" && [[ $host == in || $host == service ]] || exit 2
 [[ $pressure == normal || $pressure == trim ]] || exit 2
 source scripts/step3-device.sh
 id=$host-background-$pressure
