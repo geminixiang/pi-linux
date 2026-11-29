@@ -171,7 +171,7 @@ Every change below keeps the generated code's contract with the rest of the syst
 2. **Then 4.3 (larger TLB) and 4.5 (light exits) as two small commits**, each measured with the counters of this branch: −9 to −14 s more on the S24.
 3. **Design 4.2 next**, the shared check, which decisions.md already made its own performance step; 4.1 lowers its gain per access and should land first. 4.4 and 4.6 after that, in the order the counters then show.
 
-Each step: counted and sampled runs on the Mac before and after, the gates of 4.1, then the S24 (`go build`, `go test`, `bc`, alternating as in [kernel-lock.md](kernel-lock.md#measured-impact-1)). Translation and waiting for its mutex (15.3 and 12.9 s of a cold Go build on the S24, [results.md](results.md#android-hosting-and-s24)) are a separate subject ([results.md](results.md#shared-file-mappings-and-caches), per-file reuse).
+Each step: counted and sampled runs on the Mac before and after, the gates of 4.1, then the S24 (`go build`, `go test`, `bc`, alternating as in [kernel-lock.md](kernel-lock.md#2-per-address-space-lock-and-fast-page-faults-option-b-built-2026-11-27)). Translation and waiting for its mutex (15.3 and 12.9 s of a cold Go build on the S24, [results.md](results.md#android-hosting-and-s24)) are a separate subject ([results.md](results.md#shared-file-mappings-and-caches), per-file reuse).
 
 ## 6. Open questions
 

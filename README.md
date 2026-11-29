@@ -131,4 +131,4 @@ See [docs/embedding.md](docs/embedding.md) for:
 pi-linux is a clean-room implementation: permissively licensed projects may be
 studied for design ideas and cited in [docs/references.md](docs/references.md),
 never copied; GPL projects are documentation-only. See
-[docs/probe.md#clean-room-rule](docs/probe.md#clean-room-rule).
+[docs/references.md](docs/references.md#clean-room-rule).

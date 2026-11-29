@@ -12,7 +12,7 @@ for the `apk` rows and `b41165a` for the CPython/Go suites; updated below for
 subsequent fixes through `091b588`), one pilinux instance per probe, guest pool
 889 MiB (matching a 12 GB phone's `MemTotal / 8`). Identical shell probes ran
 on both sides. Mac numbers are not phone numbers ([AGENTS.md](../AGENTS.md));
-see [s24-results.md](s24-results.md) and [embedding.md](embedding.md) for S24
+see [results.md](results.md#android-hosting-and-s24) and [embedding.md](embedding.md) for S24
 measurements.
 
 ## Workloads (run)
