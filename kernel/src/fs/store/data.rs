@@ -38,21 +38,27 @@ pub(super) const READERS: usize = 64;
 
 impl Readers {
     fn get(&mut self, ino: u64, open: impl FnOnce() -> io::Result<File>) -> io::Result<Arc<File>> {
-        if let Some(i) = self.0.iter().position(|(i, _)| *i == ino) {
-            let entry = self.0.remove(i);
-            let file = entry.1.clone();
-            self.0.insert(0, entry);
-            return Ok(file);
-        }
+        if let Some(file) = self.cached(ino) { return Ok(file); }
         let file = Arc::new(open()?);
-        self.0.truncate(READERS - 1);
-        self.0.insert(0, (ino, file.clone()));
+        self.keep(ino, file.clone());
         Ok(file)
+    }
+    fn cached(&mut self, ino: u64) -> Option<Arc<File>> {
+        let i = self.0.iter().position(|(i, _)| *i == ino)?;
+        let entry = self.0.remove(i);
+        let file = entry.1.clone();
+        self.0.insert(0, entry);
+        Some(file)
+    }
+    pub(super) fn keep(&mut self, ino: u64, file: Arc<File>) {
+        if self.0.iter().any(|(i, _)| *i == ino) { return; }
+        self.0.truncate(READERS - 1);
+        self.0.insert(0, (ino, file));
     }
     fn forget(&mut self, ino: u64) { self.0.retain(|(i, _)| *i != ino); }
     pub(super) fn clear(&mut self) { self.0.clear(); }
     #[cfg(test)]
-    pub(super) fn cached(&self) -> Vec<u64> { self.0.iter().map(|(i, _)| *i).collect() }
+    pub(super) fn inodes(&self) -> Vec<u64> { self.0.iter().map(|(i, _)| *i).collect() }
 }
 
 impl StoreFs {
@@ -69,6 +75,14 @@ impl StoreFs {
     pub(super) fn rm_object(&self, ino: u64) -> io::Result<()> {
         self.readers.borrow_mut().forget(ino);
         fs::remove_file(self.object_path(ino))
+    }
+
+    /// A cached handle of a regular file's object, or the path to open.
+    pub(super) fn unlocked_reader(&self, ino: u64) -> crate::fs::Reader {
+        match self.readers.borrow_mut().cached(ino) {
+            Some(file) => crate::fs::Reader::Open(file),
+            None => crate::fs::Reader::Path(self.object_path(ino)),
+        }
     }
 
     /// A shared read-only handle of a regular file's object.

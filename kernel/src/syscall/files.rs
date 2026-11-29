@@ -56,6 +56,8 @@ pub(crate) struct Files {
     /// dropped; their references are released by `reap_orphans`.
     pub(super) orphans: Arc<Orphans>,
     eventfd_count: usize,
+    /// Bytes this attempt's read took from the host without the lock.
+    pub(crate) prefetch: Option<super::io::Prefetch>,
 }
 
 impl Files {

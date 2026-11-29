@@ -30,6 +30,11 @@ pub(crate) const S_IFREG: u32 = 0o100000;
 pub(crate) enum Node { Host(HostNode), Inode(u64), Store(Arc<u64>), Attached(usize, Box<Node>) }
 pub(crate) type DirPath = Node;
 
+/// Where a read without the instance lock finds a node's bytes: an open
+/// handle, or a path to open (the open is the slow part, so it runs unlocked
+/// too; the node is open, so its file cannot go away).
+pub(crate) enum Reader { Open(Arc<std::fs::File>), Path(std::path::PathBuf) }
+
 trait Fs: Send {
     fn root(&self) -> Node;
     fn lookup(&self, dir: &Node, name: &[u8]) -> Result<Node, i32>;
@@ -59,6 +64,11 @@ trait Fs: Send {
     fn writable_shared_maps(&self) -> bool { false }
     fn map_live(&self, _: &Node, _: PoolFrames) -> Result<Arc<LiveFile>, i32> { Err(abi::ENOTSUP) }
     fn read_at(&self, _: &Node, _: &mut [u8], _: u64) -> Result<usize, i32> { Err(abi::EBADF) }
+    /// A host file whose bytes from offset 0 are this node's, to read without
+    /// the instance lock (`OpenNode::read_plan`); None if there is none.
+    fn reader(&self, _: &Node) -> Option<Reader> { None }
+    /// Keep a handle that a `Reader::Path` was opened to, for later reads.
+    fn keep_reader(&self, _: &Node, _: Arc<std::fs::File>) {}
     fn write_at(&mut self, _: &Node, _: &[u8], _: u64) -> Result<usize, i32> { Err(abi::EROFS) }
     fn truncate(&mut self, _: &Node, _: u64) -> Result<(), i32> { Err(abi::EROFS) }
     fn allocate(&mut self, _: &Node, _: u64, _: u64) -> Result<(), i32> { Err(abi::ENOTSUP) }

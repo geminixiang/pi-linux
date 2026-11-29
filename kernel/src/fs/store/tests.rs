@@ -38,7 +38,7 @@ fn cached_readers_follow_writes_truncation_and_removal() {
     let (mut s, _) = tmp.open();
     let a = add(&mut s, b"a", b"first");
     assert_eq!(body(&s, a), b"first");
-    assert_eq!(s.readers.borrow().cached(), [a]);
+    assert_eq!(s.readers.borrow().inodes(), [a]);
     s.write_at(a, b"second", 0).unwrap();
     assert_eq!(body(&s, a), b"second");
     s.truncate(a, 3).unwrap();
@@ -48,14 +48,14 @@ fn cached_readers_follow_writes_truncation_and_removal() {
     // Bounded: the oldest handles go first.
     let many: Vec<u64> = (0..data::READERS as u64 + 8).map(|n| add(&mut s, format!("f{n}").as_bytes(), &n.to_le_bytes())).collect();
     for (n, &i) in many.iter().enumerate() { assert_eq!(body(&s, i), (n as u64).to_le_bytes()); }
-    let cached = s.readers.borrow().cached();
+    let cached = s.readers.borrow().inodes();
     assert_eq!(cached.len(), data::READERS);
     assert!(!cached.contains(&a) && cached.contains(many.last().unwrap()));
     // A removed object leaves with its handle.
     let last = *many.last().unwrap();
     s.unlink(ROOT, format!("f{}", many.len() - 1).as_bytes(), false).unwrap();
     s.sync().unwrap();
-    assert!(!s.readers.borrow().cached().contains(&last));
+    assert!(!s.readers.borrow().inodes().contains(&last));
     assert!(!tmp.0.join(format!("obj/{:02x}/{last:016x}", last & 255)).exists());
 }
 

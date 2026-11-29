@@ -276,3 +276,59 @@ fn full_pipe_short_writes_nonblock_and_sigpipe() {
     assert_eq!(ret(call(CLOSE, [0, 0, 0, 0, 0, 0])), 0);
     assert!(matches!(call(SYS_WRITE, [1, a, 1, 0, 0, 0]), Outcome::Sigpipe));
 }
+
+// A read's host I/O can run without the kernel lock (task.rs): the bytes are
+// used only if the open file still names that inode at that offset, and are
+// cut to a truncation since.
+#[test]
+fn a_read_done_without_the_lock_applies_only_where_it_was_planned() {
+    let dir = std::env::temp_dir().join(format!("pilinux-prefetch-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let (mut fs, _) = Vfs::open_store(&dir).unwrap();
+        let (mut sys, mut files) = Syscalls::new().unwrap();
+        let mut mm = Mm::new(32 * PAGE as usize).unwrap();
+        let (a, _) = mm.mmap(0, 4 * PAGE, 3, 0x22).unwrap();
+        let out = a + 1024;
+        mm.copy_out(a, b"/one\0/two\0").unwrap();
+        mm.copy_out(a + 512, b"0123456789").unwrap();
+        let call = |sys: &mut Syscalls, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr, args| ret(sys.call(files, mm, fs, nr, args));
+        let open = u64::from(O_CREAT | O_RDWR);
+        let one = call(&mut sys, &mut files, &mut mm, &mut fs, OPENAT, [AT_FDCWD as u64, a, open, 0o644, 0, 0]) as u64;
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, SYS_WRITE, [one, a + 512, 10, 0, 0, 0]), 10);
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, LSEEK, [one, 0, 0, 0, 0, 0]), 0);
+        let got = |mm: &mut Mm, n: usize| { let mut v = vec![0; n]; mm.copy_in(out, &mut v).unwrap(); v };
+        let plan = |sys: &Syscalls, files: &Files, fs: &Vfs, fd, n| sys.plan_read(files, fs, SYS_READ, [fd, out, n, 0, 0, 0]).unwrap().read();
+
+        // Used: a write after the host read is not in what this read returns.
+        let early = plan(&sys, &files, &fs, one, 4);
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, PWRITE64, [one, a + 512 + 6, 1, 0, 0, 0]), 1); // '6' at 0
+        files.prefetch = early;
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, SYS_READ, [one, out, 4, 0, 0, 0]), 4);
+        assert_eq!(got(&mut mm, 4), b"0123");
+        // Not used: another read moved the offset since.
+        let stale = plan(&sys, &files, &fs, one, 2);
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, SYS_READ, [one, out, 2, 0, 0, 0]), 2);
+        files.prefetch = stale;
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, SYS_READ, [one, out, 2, 0, 0, 0]), 2);
+        assert_eq!(got(&mut mm, 2), b"67");
+        // Cut: the file was truncated since.
+        let long = plan(&sys, &files, &fs, one, 4);
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, FTRUNCATE, [one, 9, 0, 0, 0, 0]), 0);
+        files.prefetch = long;
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, SYS_READ, [one, out, 4, 0, 0, 0]), 1);
+        assert_eq!(got(&mut mm, 1), b"8");
+        // Not used: the descriptor now names another file.
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, LSEEK, [one, 0, 0, 0, 0, 0]), 0);
+        let other = plan(&sys, &files, &fs, one, 3);
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, CLOSE, [one, 0, 0, 0, 0, 0]), 0);
+        let two = call(&mut sys, &mut files, &mut mm, &mut fs, OPENAT, [AT_FDCWD as u64, a + 5, open, 0o644, 0, 0]) as u64;
+        assert_eq!(two, one);
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, PWRITE64, [two, a + 512 + 7, 3, 0, 0, 0]), 3);
+        files.prefetch = other;
+        assert_eq!(call(&mut sys, &mut files, &mut mm, &mut fs, SYS_READ, [two, out, 3, 0, 0, 0]), 3);
+        assert_eq!(got(&mut mm, 3), b"789");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    if let Err(error) = result { std::panic::resume_unwind(error); }
+}

@@ -60,6 +60,14 @@ impl Fs for StoreFs {
     }
     fn map_live(&self, n: &Node, pool: PoolFrames) -> Result<Arc<LiveFile>, i32> { self.live_file(n, pool) }
     fn read_at(&self, n: &Node, buf: &mut [u8], off: u64) -> Result<usize, i32> { self.read_at(ino(n)?, buf, off) }
+    fn reader(&self, n: &Node) -> Option<crate::fs::Reader> {
+        let ino = ino(n).ok()?;
+        self.regular(ino).ok()?;
+        Some(self.unlocked_reader(ino))
+    }
+    fn keep_reader(&self, n: &Node, file: Arc<std::fs::File>) {
+        if let Ok(ino) = ino(n) { self.readers.borrow_mut().keep(ino, file); }
+    }
     fn write_at(&mut self, n: &Node, buf: &[u8], off: u64) -> Result<usize, i32> { self.write_at(ino(n)?, buf, off) }
     fn truncate(&mut self, n: &Node, size: u64) -> Result<(), i32> { self.truncate(ino(n)?, size) }
     fn allocate(&mut self, n: &Node, off: u64, end: u64) -> Result<(), i32> { self.allocate(ino(n)?, off, end) }

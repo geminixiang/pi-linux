@@ -167,6 +167,17 @@ impl OpenNode {
             OpenData::Fifo => Ok(0),
         }
     }
+    /// For a read of up to `want` bytes at `off` that can run without the
+    /// instance lock: the host file and how many bytes the file has there now.
+    pub(crate) fn keep_reader(&self, fs: &Vfs, file: Arc<std::fs::File>) { fs.backend(&self.node).keep_reader(self.node.local(), file); }
+    pub(crate) fn read_plan(&self, fs: &Vfs, off: u64, want: usize) -> Option<(Reader, usize)> {
+        if self.flags & O_ACCMODE == O_WRONLY || self.flags & O_PATH != 0 || self.dir.is_some() { return None; }
+        if !matches!(self.data, OpenData::Virtual) { return None; }
+        let size = u64::try_from(fs.getattr(&self.node).ok()?.size).ok()?;
+        let len = size.saturating_sub(off).min(want as u64) as usize;
+        if len == 0 { return None; }
+        Some((fs.backend(&self.node).reader(self.node.local())?, len))
+    }
     pub(crate) fn write_at(&self, fs: &mut Vfs, data: &[u8], off: u64) -> Result<(usize, u64), i32> {
         if matches!(&self.data, OpenData::Host(..)) { return Err(EROFS); }
         if self.flags & O_PATH != 0 || self.flags & O_ACCMODE == O_RDONLY { return Err(EBADF); }

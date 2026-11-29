@@ -313,6 +313,15 @@ impl Instance {
                     k.take_process_signals(tgid, pid);
                 }
                 let retryable = process::retryable_copy_out(nr);
+                // A file read does its host I/O without the kernel lock
+                // (syscall::ReadPlan); the first attempt below uses the bytes.
+                let mut prefetch = None;
+                if matches!(nr, abi::SYS_READ | abi::PREAD64)
+                    && let Some(plan) = k.procs[&tgid].syscalls.plan_read(&k.files, &k.fs, nr, args) {
+                    drop(k);
+                    prefetch = plan.read();
+                    k = self.lock_at(|| Caller::Syscall(nr));
+                }
                 let mut stopped_for_copy = false;
                 let mut interrupted_poll = false;
                 let mut woken = false;
@@ -332,7 +341,9 @@ impl Instance {
                         let _phase = profile::scope(profile::SYSCALL + nr.min(512) as usize);
                         if direct { k.spaces[space_id].mm.lock().set_try_copy_out(true); }
                         let _ = k.files.blocked_pipe(); // only this attempt may name the pipe it blocks on
+                        k.files.prefetch = prefetch.take();
                         let outcome = self.syscall(&mut k, pid, &mut task, nr, args);
+                        k.files.prefetch = None;
                         if direct { k.spaces[space_id].mm.lock().set_try_copy_out(false); }
                         outcome
                     };

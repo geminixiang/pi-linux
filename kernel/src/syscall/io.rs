@@ -39,6 +39,54 @@ impl From<IoResult> for Outcome {
 const READ_CAP: usize = 64 * 1024;
 const WRITE_CAP: usize = 16 * 1024 * 1024;
 
+/// A file read whose host I/O runs without the instance lock: planned under
+/// the lock, read, then handed to the read syscall of the same attempt
+/// (`Files::prefetch`), which uses it only if the open file still names the
+/// same inode at the same offset. The bytes are the file's at an instant
+/// during the syscall, as when a read overlaps a write.
+pub(crate) struct ReadPlan { file: crate::fs::Reader, key: (u64, u64), start: u64, len: usize }
+pub(crate) struct Prefetch { key: (u64, u64), start: u64, data: Vec<u8>, opened: Option<Arc<std::fs::File>> }
+
+impl ReadPlan {
+    pub(crate) fn read(self) -> Option<Prefetch> {
+        use std::os::unix::fs::FileExt;
+        #[cfg(feature = "xlat")]
+        let _phase = crate::profile::scope(crate::profile::STORE);
+        let (file, opened) = match self.file {
+            crate::fs::Reader::Open(file) => (file, None),
+            crate::fs::Reader::Path(path) => {
+                let file = Arc::new(std::fs::File::open(path).ok()?);
+                (file.clone(), Some(file))
+            }
+        };
+        let mut data = Vec::new();
+        data.try_reserve_exact(self.len).ok()?;
+        data.resize(self.len, 0);
+        let mut have = 0;
+        while have < self.len {
+            match file.read_at(&mut data[have..], self.start + have as u64) {
+                Ok(0) => break,
+                Ok(n) => have += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+        data.truncate(have);
+        Some(Prefetch { key: self.key, start: self.start, data, opened })
+    }
+}
+
+impl Syscalls {
+    /// The plan for `read` or `pread64` of a regular file whose backend has
+    /// a host file (the store's objects); None for everything else.
+    pub(crate) fn plan_read(&self, files: &Files, fs: &Vfs, nr: u64, [fd, _, count, off, ..]: [u64; 6]) -> Option<ReadPlan> {
+        let Fd::File(f) = files.kind(self.fd(fd).ok()?) else { return None; };
+        let start = match nr { SYS_READ => f.offset, PREAD64 if off <= i64::MAX as u64 => off, _ => return None };
+        let (file, len) = f.read_plan(fs, start, count.min(WRITE_CAP as u64) as usize)?;
+        Some(ReadPlan { file, key: f.key, start, len })
+    }
+}
+
 impl Syscalls {
     pub(super) fn io_call(&self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, [fd, addr, count, off, ..]: [u64; 6]) -> IoResult {
         let desc = self.fd(fd)?;
@@ -112,6 +160,7 @@ impl Syscalls {
 
 fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, count: u64, positioned: Option<u64>) -> IoResult {
     let len = count.min(READ_CAP as u64) as usize;
+    let prefetch = files.prefetch.take();
     if let Fd::Pipe { id, read, nonblock, .. } = *files.kind(d) {
         if !read { return Err(EBADF.into()); }
         let pipe = files.pipes[id].as_mut().unwrap();
@@ -139,7 +188,18 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
             let start = positioned.unwrap_or(f.offset);
             file_range(start, count)?;
             let mut data = Vec::new();
-            while data.len() < want {
+            let mut prefetched = false;
+            if let Some(p) = prefetch.filter(|p| p.key == f.key) {
+                if let Some(file) = p.opened { f.keep_reader(fs, file); }
+                if p.start == start && p.data.len() <= want {
+                    // A truncation since the host read may have cut the file.
+                    let size = u64::try_from(f.stat(fs)?.size).unwrap_or(0);
+                    data = p.data;
+                    data.truncate(size.saturating_sub(start).min(data.len() as u64) as usize);
+                    prefetched = true;
+                }
+            }
+            while !prefetched && data.len() < want {
                 let have = data.len();
                 let chunk = (want - have).min(READ_CAP);
                 data.try_reserve_exact(chunk).map_err(|_| ENOMEM)?;
