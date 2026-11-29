@@ -45,6 +45,7 @@ impl Syscalls {
         let positioned = matches!(nr, PREAD64 | PWRITE64).then_some(off);
         if positioned.is_some_and(|p| p > i64::MAX as u64) { return Err(EINVAL.into()); }
         if positioned.is_some() && !matches!(files.kind(desc), Fd::File(_)) { return Err(ESPIPE.into()); }
+        if matches!(nr, SYS_READ | PREAD64 | SYS_WRITE | PWRITE64) { user_range(addr, count)?; }
         if matches!(nr, SYS_READ | PREAD64) { return read(files, mm, fs, desc, addr, count, positioned); }
         if nr == READV {
             if let Some(s) = socket::receiver(files.kind(desc)) {
@@ -59,7 +60,7 @@ impl Syscalls {
             // consuming pipe data for a destination that cannot be copied out.
             let iov = iovecs(mm, addr, count as i32)?;
             let (base, size) = iov.into_iter().find(|&(_, n)| n != 0).unwrap_or((0, 0));
-            return read(files, mm, fs, desc, base, size, None);
+            return read(files, mm, fs, desc, base, size.min(MAX_RW), None);
         }
         let iov = if nr == WRITEV { iovecs(mm, addr, count as i32)? } else { vec![(addr, count)] };
         let len = iov.iter().fold(0, |acc: u64, (_, n)| acc.saturating_add(*n)).min(WRITE_CAP as u64) as usize;
@@ -72,6 +73,8 @@ impl Syscalls {
             }
             Fd::Event(e) => e.write(mm, &iov, len),
             Fd::File(f) => {
+                let total = iov.iter().fold(0, |acc: u64, (_, n)| acc.saturating_add(*n));
+                file_range(positioned.unwrap_or(f.offset), if nr == WRITEV { total.min(MAX_RW) } else { total })?;
                 let mut data = write_buffers(mm, &iov, len)?;
                 let data = if data.len() == 1 { data.pop().unwrap() } else { data.concat() };
                 let (n, start) = f.write_at(fs, &data, positioned.unwrap_or(f.offset))?;
@@ -134,6 +137,7 @@ fn read(files: &mut Files, mm: &mut Mm, fs: &Vfs, d: Descriptor, addr: u64, coun
             // chunks, so a small file never costs a large buffer.
             let want = count.min(WRITE_CAP as u64) as usize;
             let start = positioned.unwrap_or(f.offset);
+            file_range(start, count)?;
             let mut data = Vec::new();
             while data.len() < want {
                 let have = data.len();
@@ -219,14 +223,39 @@ pub(super) fn write_buffers(mm: &mut Mm, iov: &[(u64, u64)], mut left: usize) ->
     Ok(data)
 }
 
+/// The most one read or write transfers on Linux (read(2), NOTES). Vector
+/// calls and sendfile check file offsets against the clamped count; plain
+/// read, write, pread and pwrite against the count asked for.
+pub(super) const MAX_RW: u64 = 0x7fff_f000;
+
+/// The top of the reference kernel's user address space (48-bit). The guest
+/// maps nothing above `mm::LIMIT`, but a count up to here is not a fault on
+/// Linux and only the bytes actually copied must be mapped.
+const USER_TOP: u64 = 1 << 48;
+
+/// A guest buffer must lie inside the user address space, as Linux checks
+/// before it reads or writes anything: `EFAULT` past it, whatever the file.
+pub(super) fn user_range(addr: u64, len: u64) -> Result<(), i32> {
+    if addr.checked_add(len).is_none_or(|end| end > USER_TOP) { return Err(EFAULT); }
+    Ok(())
+}
+
+/// A read or write of a file must end at or below the largest `off_t`:
+/// `EINVAL` otherwise, even for one byte (Linux, tests/boundary-args.c).
+pub(super) fn file_range(pos: u64, count: u64) -> Result<(), i32> {
+    if pos.checked_add(count).is_none_or(|end| end > i64::MAX as u64) { return Err(EINVAL); }
+    Ok(())
+}
+
 pub(super) fn iovecs(mm: &mut Mm, ptr: u64, count: i32) -> Result<Vec<(u64, u64)>, i32> {
     if !(0..=1024).contains(&count) { return Err(EINVAL); }
     let mut desc = buffer(count as usize * 16)?;
     mm.copy_in(ptr, &mut desc)?;
-    desc.chunks_exact(16).map(|d| {
-        let base = u64::from_le_bytes(d[..8].try_into().unwrap());
-        let size = u64::from_le_bytes(d[8..].try_into().unwrap());
-        if size > i64::MAX as u64 { return Err(EINVAL); }
-        Ok((base, size))
-    }).collect()
+    let iov: Vec<(u64, u64)> = desc.chunks_exact(16).map(|d| {
+        (u64::from_le_bytes(d[..8].try_into().unwrap()), u64::from_le_bytes(d[8..].try_into().unwrap()))
+    }).collect();
+    // Every length first (EINVAL), then every range (EFAULT), as Linux.
+    if iov.iter().any(|&(_, size)| size > i64::MAX as u64) { return Err(EINVAL); }
+    for &(base, size) in &iov { user_range(base, size)?; }
+    Ok(iov)
 }

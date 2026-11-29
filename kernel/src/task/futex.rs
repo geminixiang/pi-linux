@@ -84,9 +84,11 @@ impl Futexes {
                 Ok((until.map_or(Outcome::Block, Outcome::Until), false))
             }
             WAKE | WAKE_BITSET => {
-                if (val as i32) < 0 { return Err(EINVAL); }
+                // Linux reads the count as an int and wakes at least one waiter:
+                // 0 and negative counts wake one (tests/boundary-args.c).
+                let count = (val as i32).max(1) as usize;
                 let key = mm.futex_key(id, addr, private)?;
-                let woke = self.wake(key.key, val as u32 as usize, bits);
+                let woke = self.wake(key.key, count, bits);
                 Ok((ret(woke as i64), woke != 0))
             }
             REQUEUE | CMP_REQUEUE => {

@@ -91,7 +91,12 @@ impl Syscalls {
             files.refresh_epoll()?;
             return Ok((0, Change::default()));
         }
-        if mask != 0 || !(1..=i32::MAX as u64).contains(&num) { return Err(EINVAL.into()); }
+        // maxevents is an int, at most INT_MAX / 16 events of 16 bytes, and the
+        // whole buffer must lie in the address space before anything waits.
+        let num = num as i32;
+        if mask != 0 || !(1..=i32::MAX / 16).contains(&num) { return Err(EINVAL.into()); }
+        let num = num as u64;
+        io::user_range(arg, num * 16)?;
         let due = if nr == EPOLL_PWAIT2 {
             if timeout == 0 { None } else { Some(self.wait_deadline(mm, timeout, None)?) }
         } else if (timeout as i32) < 0 { None } else {

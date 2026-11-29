@@ -36,6 +36,7 @@ impl Syscalls {
             (SENDFILE, File { .. }, _) => (),
             _ => return Err(EINVAL.into()),
         }
+        let count = offsets(nr, input, output, count)?;
         if count == 0 { return Ok((0, Change::default())); }
         let count = count.min(CAP) as usize;
         let nonblock = flags & SPLICE_NONBLOCK != 0;
@@ -104,6 +105,41 @@ impl Syscalls {
 
 }
 
+/// Each call's own rules for file offsets near the largest `off_t`, as Linux
+/// 6.8 answers them (tests/boundary-args.c); returns the count to copy.
+fn offsets(nr: u64, input: Endpoint, output: Endpoint, count: u64) -> Result<u64, i32> {
+    const MAX: u64 = i64::MAX as u64;
+    let files = [input, output].map(|end| match end { Endpoint::File { at, .. } => Some(at), _ => None });
+    match nr {
+        // An offset and count that wrap around 2^64 overflow; then a negative
+        // offset is invalid. The destination stops at the largest off_t
+        // (15 bytes of 16 at MAX - 15, EFBIG at MAX).
+        COPY_FILE_RANGE => {
+            if files.iter().flatten().any(|at| at.checked_add(count).is_none()) { return Err(EOVERFLOW); }
+            if files.iter().flatten().any(|&at| at > MAX) { return Err(EINVAL); }
+            let Some(out) = files[1] else { return Ok(count) };
+            if count != 0 && out >= MAX { return Err(EFBIG); }
+            Ok(count.min(MAX - out))
+        }
+        // A count past SSIZE_MAX is invalid; the count is then clamped to
+        // what one call transfers, and a negative offset or an end past the
+        // largest off_t is invalid at either end.
+        SENDFILE => {
+            if count > MAX { return Err(EINVAL); }
+            let count = count.min(io::MAX_RW);
+            for at in files.into_iter().flatten() { io::file_range(at, count)?; }
+            Ok(count)
+        }
+        _ => {
+            for at in files.into_iter().flatten() {
+                if at > MAX { return Err(EINVAL); }
+                if at > MAX - CAP { return Err(EOVERFLOW); }
+            }
+            Ok(count)
+        }
+    }
+}
+
 fn endpoint(fd: &Fd, fs: &Vfs, mm: &mut Mm, ptr: u64, writing: bool) -> Result<Endpoint, i32> {
     match fd {
         Fd::File(file) => {
@@ -115,8 +151,6 @@ fn endpoint(fd: &Fd, fs: &Vfs, mm: &mut Mm, ptr: u64, writing: bool) -> Result<E
                 mm.copy_in(ptr, &mut wire)?;
                 u64::from_le_bytes(wire)
             };
-            if at > i64::MAX as u64 { return Err(EINVAL); }
-            if at > i64::MAX as u64 - CAP { return Err(EOVERFLOW); }
             Ok(Endpoint::File { at, ptr, key: file.key })
         }
         Fd::Pipe { id, read, write, nonblock, .. } => {

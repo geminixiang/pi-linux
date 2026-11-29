@@ -373,6 +373,7 @@ impl Local {
 
 impl Syscalls {
     pub(in crate::syscall) fn socketpair(&mut self, files: &mut Files, mm: &mut Mm, [domain, kind, proto, ptr, ..]: [u64; 6]) -> IoResult {
+        super::check_type(domain, kind)?;
         if domain as i32 != 1 { return Err(EAFNOSUPPORT.into()); }
         let flags = kind as u32 & FLAGS;
         let kind = parse_kind(kind as u32 & !FLAGS, proto)?;

@@ -13,6 +13,19 @@ pub(super) fn receiver(fd: &Fd) -> Option<Receiver<'_>> {
     match fd { Fd::Inet(s) => Some(Receiver::Inet(s)), Fd::Local(s) => Some(Receiver::Local(s)), _ => None }
 }
 const FLAGS: u32 = O_NONBLOCK | O_CLOEXEC;
+
+/// The checks Linux makes of a socket type before a family sees it, in its
+/// order: flag bits other than SOCK_NONBLOCK and SOCK_CLOEXEC (EINVAL), an
+/// unknown family (EAFNOSUPPORT), then a type past the last one Linux defines
+/// (SOCK_PACKET, 10: EINVAL). A defined type a family does not offer is the
+/// family's own error.
+pub(super) fn check_type(domain: u64, kind: u64) -> Result<(), i32> {
+    let kind = kind as u32;
+    if kind & !(FLAGS | 0xf) != 0 { return Err(EINVAL); }
+    if !matches!(domain as i32, 1 | 2 | 10) { return Err(EAFNOSUPPORT); }
+    if kind & 0xf > 10 { return Err(EINVAL); }
+    Ok(())
+}
 pub(super) const NONBLOCK: u32 = 0x40; // MSG_DONTWAIT
 const NOSIGNAL: u32 = 0x4000;
 const TRUNC: u32 = 0x20;
@@ -76,6 +89,7 @@ impl Inet {
 impl Syscalls {
     pub(super) fn socket_call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, args: [u64; 6]) -> IoResult {
         let [a, b, c, d, e, f] = args;
+        if nr == SOCKET { check_type(a, b)?; }
         if nr == SOCKET && a == 1 { return self.unix_socket(files, b, c); }
         if nr == SOCKET {
             let [slot] = self.slots()?;

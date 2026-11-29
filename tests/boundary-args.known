@@ -2,11 +2,6 @@
 # each side returned on 2026-11-29 (Linux 6.8 in the Alpine container; errnos are negative).
 # scripts/check-boundary.sh fails on a difference that is not here and on a line that no
 # longer differs, so this list only shrinks. None is known to break a program.
-copy_range_off_max      # Linux 0, pi-linux -75
-copy_range_off_neg      # Linux -75, pi-linux -22
-epoll_wait_max_huge     # Linux -22, pi-linux 0
-futex_wake_neg          # Linux 0, pi-linux -22
-lseek_cur_1             # Linux -22, pi-linux -75
 madvise_len_huge        # Linux -22, pi-linux -12
 madvise_wrap            # Linux -22, pi-linux -12
 mremap_fixed_wrap       # Linux -22, pi-linux -12
@@ -15,14 +10,3 @@ mremap_old_huge         # Linux -22, pi-linux -12
 msync_len_minus1        # Linux 0, pi-linux -12
 munmap_len_huge         # Linux -22, pi-linux -12
 munmap_wrap             # Linux -22, pi-linux -12
-pread_count_huge        # Linux -14, pi-linux 16
-pread_count_minus1      # Linux -14, pi-linux 16
-pread_off_max           # Linux -22, pi-linux 0
-pwrite_off_max_m8       # Linux -22, pi-linux -75
-pwrite_off_max          # Linux -22, pi-linux -75
-read_count_minus1       # Linux -14, pi-linux 16
-readv_len_overflow      # Linux -14, pi-linux 16
-sendfile_count_huge     # Linux -22, pi-linux 16
-sendfile_off_max        # Linux -22, pi-linux -75
-socket_bad_type         # Linux -22, pi-linux -94
-write_at_max            # Linux -22, pi-linux -75

@@ -297,7 +297,7 @@ impl Syscalls {
             return Err(EINVAL);
         }
         let base = match whence { 0 => 0, 1 => f.offset as i64, 2 => f.stat(fs)?.size, _ => return Err(EINVAL) };
-        let end = base.checked_add(off).ok_or(EOVERFLOW)?;
+        let end = base.checked_add(off).ok_or(EINVAL)?; // Linux: EINVAL past the largest off_t
         f.offset = u64::try_from(end).map_err(|_| EINVAL)?;
         Ok(f.offset)
     }
