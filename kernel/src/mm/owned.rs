@@ -1,3 +1,4 @@
+use crate::abi::Errno;
 use super::{PAGE, pt::FramePool};
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +10,7 @@ impl OwnedPage {
         Self { pool: pool.clone(), frame }
     }
 
-    fn new(pool: &Arc<Mutex<FramePool>>) -> Result<Self, i32> {
+    fn new(pool: &Arc<Mutex<FramePool>>) -> Result<Self, Errno> {
         let frame = pool.lock().unwrap().alloc()?;
         Ok(Self { pool: pool.clone(), frame })
     }
@@ -49,7 +50,7 @@ impl Drop for OwnedPage {
 #[derive(Clone)]
 pub(crate) struct PoolFrames(pub(super) Arc<Mutex<FramePool>>);
 impl PoolFrames {
-    pub(crate) fn alloc(&self) -> Result<OwnedPage, i32> { OwnedPage::new(&self.0) }
+    pub(crate) fn alloc(&self) -> Result<OwnedPage, Errno> { OwnedPage::new(&self.0) }
     /// Pages in the guest pool and pages free (TmpFs lives in it).
     pub(crate) fn pages(&self) -> (usize, usize) { self.0.lock().unwrap().pages() }
 }

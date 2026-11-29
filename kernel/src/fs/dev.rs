@@ -22,8 +22,8 @@ const ENTRIES: &[(&[u8], u64, u32, u64)] = &[
     (b"stderr", 12, S_IFLNK | 0o777, 0),
 ];
 
-fn ino(n: &Node) -> Result<u64, i32> { if let Node::Inode(i) = n { Ok(*i) } else { Err(EINVAL) } }
-fn target(i: u64) -> Result<Vec<u8>, i32> {
+fn ino(n: &Node) -> Result<u64, Errno> { if let Node::Inode(i) = n { Ok(*i) } else { Err(EINVAL) } }
+fn target(i: u64) -> Result<Vec<u8>, Errno> {
     Ok(match i { FD => b"/proc/self/fd".as_slice(), 10 => b"/proc/self/fd/0", 11 => b"/proc/self/fd/1",
         12 => b"/proc/self/fd/2", _ => return Err(EINVAL) }.to_vec())
 }
@@ -31,7 +31,7 @@ fn target(i: u64) -> Result<Vec<u8>, i32> {
 impl Fs for DevFs {
     fn fs_type(&self) -> &'static str { "devtmpfs" }
     fn root(&self) -> Node { Node::Inode(ROOT) }
-    fn lookup(&self, n: &Node, name: &[u8]) -> Result<Node, i32> {
+    fn lookup(&self, n: &Node, name: &[u8]) -> Result<Node, Errno> {
         let i = ino(n)?;
         if !matches!(i, ROOT | SHM) { return Err(ENOTDIR); }
         match name {
@@ -41,7 +41,7 @@ impl Fs for DevFs {
             _ => Err(ENOENT),
         }
     }
-    fn getattr(&self, n: &Node) -> Result<Stat, i32> {
+    fn getattr(&self, n: &Node) -> Result<Stat, Errno> {
         let ino = ino(n)?;
         let (mode, rdev, nlink) = if ino == ROOT { (S_IFDIR | 0o755, 0, 3) }
             else {
@@ -51,24 +51,24 @@ impl Fs for DevFs {
         let size = if mode & S_IFMT == S_IFLNK { target(ino)?.len() as i64 } else { 0 };
         Ok(Stat { dev: DEV, ino, mode, rdev, nlink, size, blksize: 4096, ..Stat::default() })
     }
-    fn path(&self, n: &Node) -> Result<Vec<u8>, i32> {
+    fn path(&self, n: &Node) -> Result<Vec<u8>, Errno> {
         match ino(n)? { ROOT => Ok(b"/".to_vec()), SHM => Ok(b"/shm".to_vec()), _ => Err(ENOTDIR) }
     }
-    fn readlink(&self, n: &Node) -> Result<Vec<u8>, i32> { target(ino(n)?) }
-    fn open(&self, n: Node, ty: u32) -> Result<(Node, OpenData), i32> {
+    fn readlink(&self, n: &Node) -> Result<Vec<u8>, Errno> { target(ino(n)?) }
+    fn open(&self, n: Node, ty: u32) -> Result<(Node, OpenData), Errno> {
         if ino(&n)? == TTY { return Err(ENXIO); }
         if !matches!(ty, S_IFDIR | CHR) { return Err(EACCES); }
         Ok((n, OpenData::Virtual))
     }
     fn writable(&self) -> bool { true }
-    fn list(&self, n: &Node) -> Result<Vec<HostDirent>, i32> {
+    fn list(&self, n: &Node) -> Result<Vec<HostDirent>, Errno> {
         let i = ino(n)?;
         if !matches!(i, ROOT | SHM) { return Err(ENOTDIR); }
         let mut entries = vec![HostDirent { ino: i, kind: 4, name: b".".to_vec() }, HostDirent { ino: ROOT, kind: 4, name: b"..".to_vec() }];
         if i == ROOT { entries.extend(ENTRIES.iter().map(|&(name, ino, mode, _)| HostDirent { ino, kind: (mode >> 12) as u8, name: name.to_vec() })); }
         Ok(entries)
     }
-    fn read_at(&self, n: &Node, out: &mut [u8], _: u64) -> Result<usize, i32> {
+    fn read_at(&self, n: &Node, out: &mut [u8], _: u64) -> Result<usize, Errno> {
         match ino(n)? {
             NULL => return Ok(0),
             ZERO | FULL => out.fill(0),
@@ -77,7 +77,7 @@ impl Fs for DevFs {
         };
         Ok(out.len())
     }
-    fn write_at(&mut self, n: &Node, data: &[u8], _: u64) -> Result<usize, i32> {
+    fn write_at(&mut self, n: &Node, data: &[u8], _: u64) -> Result<usize, Errno> {
         match ino(n)? { NULL | ZERO | RANDOM | URANDOM => Ok(data.len()), FULL if data.is_empty() => Ok(0), FULL => Err(ENOSPC), _ => Err(ENXIO) }
     }
 }

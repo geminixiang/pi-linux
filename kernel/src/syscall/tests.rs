@@ -45,7 +45,7 @@ fn directory_syscalls_resolve_guest_symlinks_and_retry_bad_buffers() {
         let fd = ret(call(&mut mm, OPENAT, [AT_FDCWD as u64, a, O_DIRECTORY.into(), 0, 0, 0]));
         assert!(fd >= 0);
         let fd = fd as u64;
-        assert_eq!(ret(call(&mut mm, GETDENTS64, [fd, 0, 1024, 0, 0, 0])), -i64::from(EFAULT));
+        assert_eq!(ret(call(&mut mm, GETDENTS64, [fd, 0, 1024, 0, 0, 0])), EFAULT.ret());
         let n = ret(call(&mut mm, GETDENTS64, [fd, a+256, 1024, 0, 0, 0]));
         assert!(n > 0);
         let mut dirents = vec![0; n as usize];
@@ -53,7 +53,7 @@ fn directory_syscalls_resolve_guest_symlinks_and_retry_bad_buffers() {
         assert!(dirents.windows(5).any(|name| name == b"file\0"));
         assert_eq!(ret(call(&mut mm, GETDENTS64, [fd, a+256, 1024, 0, 0, 0])), 0);
         assert_eq!(ret(call(&mut mm, CLOSE, [fd, 0, 0, 0, 0, 0])), 0);
-        assert_eq!(ret(call(&mut mm, CLOSE, [fd, 0, 0, 0, 0, 0])), -i64::from(EBADF));
+        assert_eq!(ret(call(&mut mm, CLOSE, [fd, 0, 0, 0, 0, 0])), EBADF.ret());
         assert!(matches!(call(&mut mm, u64::MAX, [u64::MAX; 6]), Outcome::Unsupported));
     });
     std::fs::remove_dir_all(&prefix).unwrap();
@@ -74,7 +74,7 @@ fn deferred_multi_output_leaves_the_first_destination_untouched() {
     mm.copy_out(a, &[0xff; 4]).unwrap();
     mm.set_try_copy_out(true);
     let args = [a, a + PAGE, a + 8, 0, 0, 0];
-    assert_eq!(ret(sys.call(&mut files, &mut mm, &mut fs, GETRESUID, args)), -i64::from(crate::mm::RETRY_COPY_OUT));
+    assert!(matches!(sys.call(&mut files, &mut mm, &mut fs, GETRESUID, args), Outcome::RetryStopped));
     let mut first = [0; 4];
     mm.copy_in(a, &mut first).unwrap();
     assert_eq!(first, [0xff; 4]);
@@ -118,7 +118,7 @@ fn pipe_ioctls_update_descriptor_and_open_description_flags() {
     assert_eq!(call(IOCTL, [0, FIOCLEX.into(), 0, 0, 0, 0]), 0);
     assert_eq!(call(FCNTL, [0, F_GETFD.into(), 0, 0, 0, 0]), FD_CLOEXEC.into());
     assert_eq!(call(DUP, [0; 6]), 2);
-    assert_eq!(call(IOCTL, [0, FIONBIO.into(), 0, 0, 0, 0]), -i64::from(EFAULT));
+    assert_eq!(call(IOCTL, [0, FIONBIO.into(), 0, 0, 0, 0]), EFAULT.ret());
     assert_eq!(call(IOCTL, [0, FIONBIO.into(), a+8, 0, 0, 0]), 0);
     assert_eq!(call(FCNTL, [2, F_GETFL.into(), 0, 0, 0, 0]), O_NONBLOCK.into());
 }
@@ -132,7 +132,7 @@ fn credentials_are_inherited_on_fork_without_changing_the_parent() {
     m.copy_out(a, &123u32.to_le_bytes()).unwrap();
     assert_eq!(call(&mut child, f, m, v, SETGROUPS, [1, a, 0, 0, 0, 0]), 0);
     assert_eq!(call(&mut child, f, m, v, SETUID, [42, 0, 0, 0, 0, 0]), 0);
-    assert_eq!(call(&mut child, f, m, v, SETUID, [0; 6]), -i64::from(EPERM));
+    assert_eq!(call(&mut child, f, m, v, SETUID, [0; 6]), EPERM.ret());
     assert_eq!(call(&mut child, f, m, v, GETRESUID, [a+4, a+8, a+12, 0, 0, 0]), 0);
     let (mut vuid, mut group) = ([0u8; 4], [0u8; 4]);
     m.copy_in(a+12, &mut vuid).unwrap();
@@ -150,7 +150,7 @@ fn clock_getres_accepts_null_and_validates_the_clock() {
     let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();
     let mut call = |args| ret(sys.call(&mut files, &mut mm, &mut fs, CLOCK_GETRES, args));
     assert_eq!(call([1, 0, 0, 0, 0, 0]), 0);
-    assert_eq!(call([u64::MAX, 0, 0, 0, 0, 0]), -i64::from(EINVAL));
+    assert_eq!(call([u64::MAX, 0, 0, 0, 0, 0]), EINVAL.ret());
     assert_eq!(call([1, a, 0, 0, 0, 0]), 0);
     let mut res = [0; 16];
     mm.copy_in(a, &mut res).unwrap();
@@ -161,17 +161,17 @@ fn clock_getres_accepts_null_and_validates_the_clock() {
 fn pipe_retries_share_open_descriptions_and_preserve_unread_bytes() {
     let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();
     let mut call = |s: &mut Syscalls, files: &mut Files, nr, args| s.call(files, &mut mm, &mut fs, nr, args);
-    assert_eq!(ret(call(&mut sys, &mut files, PIPE2, [0; 6])), -i64::from(EFAULT));
+    assert_eq!(ret(call(&mut sys, &mut files, PIPE2, [0; 6])), EFAULT.ret());
     assert_eq!(ret(call(&mut sys, &mut files, PIPE2, [a, O_CLOEXEC.into(), 0, 0, 0, 0])), 0);
     let mut child = sys.fork(&mut files);
     assert_eq!(ret(call(&mut child, &mut files, DUP3, [1, 5, 0, 0, 0, 0])), 5);
     assert_eq!(ret(call(&mut child, &mut files, FCNTL, [5, F_GETFD.into(), 0, 0, 0, 0])), 0);
     child.close_on_exec(&mut files);
-    assert_eq!(ret(call(&mut child, &mut files, CLOSE, [1, 0, 0, 0, 0, 0])), -i64::from(EBADF));
+    assert_eq!(ret(call(&mut child, &mut files, CLOSE, [1, 0, 0, 0, 0, 0])), EBADF.ret());
     assert_eq!(ret(call(&mut sys, &mut files, CLOSE, [1, 0, 0, 0, 0, 0])), 0);
     assert!(matches!(call(&mut sys, &mut files, SYS_READ, [0, a+8, 8, 0, 0, 0]), Outcome::Block));
     assert_eq!(ret(call(&mut child, &mut files, SYS_WRITE, [5, a, 8, 0, 0, 0])), 8);
-    assert_eq!(ret(call(&mut sys, &mut files, SYS_READ, [0, 0, 8, 0, 0, 0])), -i64::from(EFAULT));
+    assert_eq!(ret(call(&mut sys, &mut files, SYS_READ, [0, 0, 8, 0, 0, 0])), EFAULT.ret());
     assert_eq!(ret(call(&mut sys, &mut files, SYS_READ, [0, a+8, 8, 0, 0, 0])), 8);
     child.close_all(&mut files);
     assert_eq!(ret(call(&mut sys, &mut files, SYS_READ, [0, a+8, 8, 0, 0, 0])), 0);
@@ -190,8 +190,8 @@ fn splice_does_not_consume_input_on_eagain() {
     assert_eq!(call(FCNTL, [2, F_SETPIPE_SZ.into(), 1, 0, 0, 0]), PAGE as i64);
     assert_eq!(call(SYS_WRITE, [3, a, PAGE, 0, 0, 0]), PAGE as i64);
     assert_eq!(call(SYS_WRITE, [1, a+8, 3, 0, 0, 0]), 3);
-    assert_eq!(call(SPLICE, [0, 0, 3, 0, 3, 2]), -i64::from(EAGAIN));
-    assert_eq!(call(SPLICE, [0, a, 3, 0, 3, 0]), -i64::from(ESPIPE));
+    assert_eq!(call(SPLICE, [0, 0, 3, 0, 3, 2]), EAGAIN.ret());
+    assert_eq!(call(SPLICE, [0, a, 3, 0, 3, 0]), ESPIPE.ret());
     assert_eq!(call(SYS_READ, [2, a+PAGE, PAGE, 0, 0, 0]), PAGE as i64);
     assert_eq!(call(SPLICE, [0, 0, 3, 0, 3, 0]), 3);
     assert_eq!(call(SYS_READ, [2, a+16, 3, 0, 0, 0]), 3);
@@ -239,7 +239,7 @@ fn locks_follow_open_descriptions_and_per_process_inode_ownership() {
     let dup = run(&mut parent, &mut mm, &mut files, &mut fs, DUP, [p,0,0,0,0,0]) as u64;
     assert_eq!(run(&mut parent, &mut mm, &mut files, &mut fs, FLOCK, [p,2,0,0,0,0]), 0);
     assert_eq!(run(&mut parent, &mut mm, &mut files, &mut fs, CLOSE, [p,0,0,0,0,0]), 0);
-    assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FLOCK, [c,5,0,0,0,0]), -i64::from(EAGAIN));
+    assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FLOCK, [c,5,0,0,0,0]), EAGAIN.ret());
     assert!(matches!(child.call(&mut files, &mut mm, &mut fs, FLOCK, [c,1,0,0,0,0]), Outcome::Block));
     let at = a + 128;
     let mut lock = [0; 32];
@@ -252,7 +252,7 @@ fn locks_follow_open_descriptions_and_per_process_inode_ownership() {
     let spare = run(&mut parent, &mut mm, &mut files, &mut fs, OPENAT, open) as u64;
     assert_eq!(run(&mut parent, &mut mm, &mut files, &mut fs, CLOSE, [spare,0,0,0,0,0]), 0);
     assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FCNTL, [c,6,at,0,0,0]), 0);
-    assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FLOCK, [c,5,0,0,0,0]), -i64::from(EAGAIN));
+    assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FLOCK, [c,5,0,0,0,0]), EAGAIN.ret());
     parent.close_all(&mut files);
     assert_eq!(run(&mut child, &mut mm, &mut files, &mut fs, FLOCK, [c,5,0,0,0,0]), 0);
     drop(fs);
@@ -264,13 +264,13 @@ fn full_pipe_short_writes_nonblock_and_sigpipe() {
     let (mut sys, mut files, mut fs, mut mm, a) = pipe_fixture();
     let mut call = |nr, args| sys.call(&mut files, &mut mm, &mut fs, nr, args);
     assert_eq!(ret(call(PIPE2, [a, O_NONBLOCK.into(), 0, 0, 0, 0])), 0);
-    assert_eq!(ret(call(SENDFILE, [1, 0, 0, 4096, 0, 0])), -i64::from(EINVAL));
-    assert_eq!(ret(call(SYS_READ, [0, a, 1, 0, 0, 0])), -i64::from(EAGAIN));
+    assert_eq!(ret(call(SENDFILE, [1, 0, 0, 4096, 0, 0])), EINVAL.ret());
+    assert_eq!(ret(call(SYS_READ, [0, a, 1, 0, 0, 0])), EAGAIN.ret());
     assert_eq!(ret(call(SYS_WRITE, [1, a, 16*PAGE+1, 0, 0, 0])), 16*PAGE as i64);
-    assert_eq!(ret(call(FCNTL, [0, F_SETPIPE_SZ.into(), PAGE, 0, 0, 0])), -i64::from(EBUSY));
+    assert_eq!(ret(call(FCNTL, [0, F_SETPIPE_SZ.into(), PAGE, 0, 0, 0])), EBUSY.ret());
     assert_eq!(ret(call(FCNTL, [1, F_GETPIPE_SZ.into(), 0, 0, 0, 0])), 16*PAGE as i64);
     assert_eq!(ret(call(SYS_READ, [0, a, 1, 0, 0, 0])), 1);
-    assert_eq!(ret(call(SYS_WRITE, [1, a, 2, 0, 0, 0])), -i64::from(EAGAIN));
+    assert_eq!(ret(call(SYS_WRITE, [1, a, 2, 0, 0, 0])), EAGAIN.ret());
     assert_eq!(ret(call(SYS_WRITE, [1, a, 1, 0, 0, 0])), 1);
     assert_eq!(ret(call(CLOSE, [0, 0, 0, 0, 0, 0])), 0);
     assert!(matches!(call(SYS_WRITE, [1, a, 1, 0, 0, 0]), Outcome::Sigpipe));

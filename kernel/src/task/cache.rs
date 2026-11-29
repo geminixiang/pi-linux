@@ -48,9 +48,9 @@ impl space::Space {
         let mut first = None;
         let mut mm = self.mm.lock();
         for va in pages {
-            if let Err(errno) = mm.fault(va, crate::mm::EXEC) {
+            if let Err(fault) = mm.fault(va, crate::mm::EXEC) {
                 faulted += 1;
-                first.get_or_insert((va, errno));
+                first.get_or_insert((va, fault.for_kernel())); // the trace column is an errno
             }
         }
         drop(mm);
@@ -75,7 +75,7 @@ pub(super) fn snapshot(task: &Task, arena: &Arena) -> bool {
     saved != 0
 }
 
-pub(super) fn fresh(dual: bool, profile: bool, trace: Option<&Arc<profile::memory::MemoryTrace>>, counted: bool) -> Result<Arena, i32> {
+pub(super) fn fresh(dual: bool, profile: bool, trace: Option<&Arc<profile::memory::MemoryTrace>>, counted: bool) -> Result<Arena, Errno> {
     let mut arena = xl::CacheOwner::new(dual)?;
     unsafe { xl::xl_cache_set_regprof(arena.as_ptr(), profile.into()); }
     if counted { arena.enable_counts(); }

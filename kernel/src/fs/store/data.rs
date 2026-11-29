@@ -1,5 +1,5 @@
 use super::{Attr, Edit, FILE, Recovery, StoreFs, disk::{options, sync_dir}, now};
-use crate::{abi, host::map_error};
+use crate::{abi::{self, Errno}, host::map_error};
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::FileExt;
@@ -93,7 +93,7 @@ impl StoreFs {
         options().read(true).write(write).open(self.object_path(ino))
     }
 
-    pub(super) fn regular(&self, ino: u64) -> Result<&Attr, i32> {
+    pub(super) fn regular(&self, ino: u64) -> Result<&Attr, Errno> {
         let a = self.table.attr(ino)?;
         match a.kind() {
             FILE => Ok(a),
@@ -102,7 +102,7 @@ impl StoreFs {
         }
     }
 
-    pub(crate) fn read_at(&self, ino: u64, out: &mut [u8], off: u64) -> Result<usize, i32> {
+    pub(crate) fn read_at(&self, ino: u64, out: &mut [u8], off: u64) -> Result<usize, Errno> {
         let _phase = crate::profile::scope(crate::profile::STORE);
         let size = self.regular(ino)?.size;
         let n = size.saturating_sub(off).min(out.len() as u64) as usize;
@@ -110,7 +110,7 @@ impl StoreFs {
         self.reader(ino).and_then(|f| f.read_at(&mut out[..n], off)).map_err(map_error)
     }
 
-    pub(crate) fn write_at(&mut self, ino: u64, data: &[u8], off: u64) -> Result<usize, i32> {
+    pub(crate) fn write_at(&mut self, ino: u64, data: &[u8], off: u64) -> Result<usize, Errno> {
         let _phase = crate::profile::scope(crate::profile::STORE);
         self.writable()?;
         let mut a = self.regular(ino)?.clone();
@@ -132,7 +132,7 @@ impl StoreFs {
         result.map(|()| n)
     }
 
-    pub(crate) fn truncate(&mut self, ino: u64, len: u64) -> Result<(), i32> {
+    pub(crate) fn truncate(&mut self, ino: u64, len: u64) -> Result<(), Errno> {
         let _phase = crate::profile::scope(crate::profile::STORE);
         self.writable()?;
         if len > i64::MAX as u64 { return Err(abi::EOVERFLOW); }
@@ -158,7 +158,7 @@ impl StoreFs {
         }
     }
 
-    pub(super) fn allocate(&mut self, ino: u64, off: u64, end: u64) -> Result<(), i32> {
+    pub(super) fn allocate(&mut self, ino: u64, off: u64, end: u64) -> Result<(), Errno> {
         let _phase = crate::profile::scope(crate::profile::STORE);
         self.writable()?;
         let mut a = self.regular(ino)?.clone();
@@ -183,7 +183,7 @@ impl StoreFs {
         }
     }
 
-    fn update_after_write(&mut self, ino: u64, mut a: Attr, f: &File, old: u64) -> Result<(), i32> {
+    fn update_after_write(&mut self, ino: u64, mut a: Attr, f: &File, old: u64) -> Result<(), Errno> {
         a.times[1..].fill(now());
         let extended = a.size > old;
         if let Err(e) = self.commit(vec![Edit::Put(ino, a)]) {
@@ -194,13 +194,13 @@ impl StoreFs {
         Ok(())
     }
 
-    pub(crate) fn sync(&mut self) -> Result<(), i32> {
+    pub(crate) fn sync(&mut self) -> Result<(), Errno> {
         self.sync_ordered()?;
         self.reap_orphans()?;
         Ok(())
     }
 
-    fn sync_ordered(&mut self) -> Result<(), i32> {
+    fn sync_ordered(&mut self) -> Result<(), Errno> {
         let _phase = crate::profile::scope(crate::profile::STORE);
         self.writable()?;
         let mut buckets = [false; 256];
@@ -217,7 +217,7 @@ impl StoreFs {
         Ok(())
     }
 
-    pub(super) fn recover_objects(&mut self, report: &mut Recovery) -> Result<(), i32> {
+    pub(super) fn recover_objects(&mut self, report: &mut Recovery) -> Result<(), Errno> {
         let _phase = crate::profile::scope(crate::profile::STORE);
         for (&ino, node) in &self.table.nodes {
             if node.attr.kind() != FILE || node.attr.links == 0 { continue; }

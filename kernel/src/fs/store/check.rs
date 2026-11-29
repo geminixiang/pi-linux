@@ -1,10 +1,10 @@
 use super::{StoreFs, table::*};
-use crate::{abi, host::map_error};
+use crate::{abi::{self, Errno}, host::map_error};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 impl Table {
-    pub(super) fn validate(&self) -> Result<(), i32> {
+    pub(super) fn validate(&self) -> Result<(), Errno> {
         let root = self.attr(ROOT).map_err(|_| abi::EIO)?;
         if root.kind() != DIR || root.parent != ROOT || root.links < 2 { return Err(abi::EIO); }
         let mut seen = BTreeSet::from([ROOT]);
@@ -50,7 +50,7 @@ impl Table {
 }
 
 impl StoreFs {
-    pub(super) fn unreferenced_objects(&self) -> Result<Vec<PathBuf>, i32> {
+    pub(super) fn unreferenced_objects(&self) -> Result<Vec<PathBuf>, Errno> {
         let mut garbage = Vec::new();
         for bucket in self.disk.obj.read_dir().map_err(map_error)? {
             let bucket = bucket.map_err(map_error)?;

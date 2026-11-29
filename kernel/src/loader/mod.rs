@@ -1,7 +1,7 @@
 mod stack;
 pub(crate) mod vdso;
 
-use crate::abi::{ENOEXEC, PATH_MAX};
+use crate::abi::{Errno, ENOEXEC, PATH_MAX};
 use crate::fs::{DirPath, Vfs};
 use crate::mm::{EXEC, FileSource, LIMIT, Mm, PAGE, READ, WRITE, page_down, page_up};
 use std::sync::Arc;
@@ -62,7 +62,7 @@ impl Mapped {
 }
 
 impl<'a> Elf<'a> {
-    fn parse(bytes: &'a [u8]) -> Result<Self, i32> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, Errno> {
         if bytes.len() < 64 || &bytes[..7] != b"\x7fELF\x02\x01\x01" ||
             u16_at(bytes, 18) != 183 || u32_at(bytes, 20) != 1 || u16_at(bytes, 52) != 64 || u16_at(bytes, 54) != 56 {
             return Err(ENOEXEC);
@@ -92,7 +92,7 @@ impl<'a> Elf<'a> {
         self.bytes[start..start + usize::from(self.phnum) * 56].as_chunks::<56>().0.iter().map(<[u8; 56]>::as_slice)
     }
 
-    fn map(&self, mm: &mut Mm, base: u64, source: Option<&Arc<FileSource>>) -> Result<Mapped, i32> {
+    fn map(&self, mm: &mut Mm, base: u64, source: Option<&Arc<FileSource>>) -> Result<Mapped, Errno> {
         let bias = if self.kind == ET_DYN { base } else { 0 };
         let entry = add(bias, self.entry)?;
         let mut mapped = Mapped { bias, end: 0, entry, phdr: None, phnum: self.phnum, segments: Vec::new() };
@@ -154,7 +154,7 @@ pub(crate) struct Exec<'a> {
     pub vvar: Option<&'a Arc<crate::mm::LiveFile>>,
 }
 
-pub(crate) fn load_in(mut mm: Mm, fs: &Vfs, exec: Exec<'_>) -> Result<Image, i32> {
+pub(crate) fn load_in(mut mm: Mm, fs: &Vfs, exec: Exec<'_>) -> Result<Image, Errno> {
     let Exec { cwd, path, argv, env, interpreter, mut opened, ids, vvar } = exec;
     let mut resolved = path.to_vec();
     let mut args: Vec<Vec<u8>> = argv.iter().map(|arg| arg.to_vec()).collect();
@@ -214,8 +214,8 @@ fn trim_right(bytes: &[u8]) -> &[u8] {
     &bytes[..bytes.iter().rposition(|b| !matches!(b, b' ' | b'\t')).map_or(0, |i| i + 1)]
 }
 
-fn add(a: u64, b: u64) -> Result<u64, i32> { a.checked_add(b).ok_or(ENOEXEC) }
-fn slice(bytes: &[u8], off: u64, n: u64) -> Result<&[u8], i32> {
+fn add(a: u64, b: u64) -> Result<u64, Errno> { a.checked_add(b).ok_or(ENOEXEC) }
+fn slice(bytes: &[u8], off: u64, n: u64) -> Result<&[u8], Errno> {
     let end = add(off, n)?;
     if end > bytes.len() as u64 { return Err(ENOEXEC); }
     Ok(&bytes[off as usize..end as usize])

@@ -59,7 +59,7 @@ const PID_NAMES: &[(&[u8], u32)] = &[
     (b"auxv", S_IFREG), (b"mounts", S_IFREG),
 ];
 
-fn ino(n: &Node) -> Result<u64, i32> { if let Node::Inode(i) = n { Ok(*i) } else { Err(EINVAL) } }
+fn ino(n: &Node) -> Result<u64, Errno> { if let Node::Inode(i) = n { Ok(*i) } else { Err(EINVAL) } }
 const PID_STRIDE: u64 = 16;
 fn split(n: u64) -> Option<(u32, usize)> { (n >= PROCESS).then(|| (((n - PROCESS) / PID_STRIDE) as u32, (n % PID_STRIDE) as usize)) }
 fn pid_ino(pid: u32) -> u64 { PROCESS + u64::from(pid) * PID_STRIDE }
@@ -89,7 +89,7 @@ impl ProcFs {
         }
         BASE.iter().find_map(|&(id, _, ty)| (id == n).then_some(ty))
     }
-    fn contents(&self, i: u64) -> Result<Vec<u8>, i32> {
+    fn contents(&self, i: u64) -> Result<Vec<u8>, Errno> {
         let bytes = match i {
             CPU => b"processor\t: 0\nFeatures\t: fp asimd\nCPU architecture: 8\n".to_vec(),
             MEM => format!("MemTotal: {:>10} kB\n", self.frames / 1024).into_bytes(),
@@ -140,7 +140,7 @@ impl Fs for ProcFs {
     fn statfs(&self) -> (u64, u64) { (0x9fa0, 0) }
     fn fs_type(&self) -> &'static str { "proc" }
     fn set_mounts(&mut self, text: Vec<u8>) { self.mounts = text; }
-    fn lookup(&self, n: &Node, name: &[u8]) -> Result<Node, i32> {
+    fn lookup(&self, n: &Node, name: &[u8]) -> Result<Node, Errno> {
         let i = ino(n)?;
         if self.entry(i) != Some(S_IFDIR) { return Err(ENOTDIR); }
         if name == b"." { return Ok(n.clone()); }
@@ -158,13 +158,13 @@ impl Fs for ProcFs {
         }
         Err(ENOENT)
     }
-    fn getattr(&self, n: &Node) -> Result<Stat, i32> {
+    fn getattr(&self, n: &Node) -> Result<Stat, Errno> {
         let i = ino(n)?;
         let ty = self.entry(i).ok_or(ENOENT)?;
         let (mode, nlink) = match ty { S_IFDIR => (ty | 0o555, 2), S_IFLNK => (ty | 0o777, 1), _ => (ty | 0o444, 1) };
         Ok(Stat { ino: i, dev: DEV, mode, nlink, blksize: 4096, ..Stat::default() })
     }
-    fn path(&self, n: &Node) -> Result<Vec<u8>, i32> {
+    fn path(&self, n: &Node) -> Result<Vec<u8>, Errno> {
         let i = ino(n)?;
         match i {
             ROOT => Ok(b"/".to_vec()), SYS => Ok(b"/sys".to_vec()), KERNEL => Ok(b"/sys/kernel".to_vec()),
@@ -175,22 +175,22 @@ impl Fs for ProcFs {
             },
         }
     }
-    fn readlink(&self, n: &Node) -> Result<Vec<u8>, i32> {
+    fn readlink(&self, n: &Node) -> Result<Vec<u8>, Errno> {
         let i = ino(n)?;
         if i == SELF { return Ok(b"1".to_vec()); }
         let (pid, part) = split(i).ok_or(EINVAL)?;
         if part != 6 { return Err(EINVAL); }
         self.processes.get(&pid).filter(|p| !p.zombie).map(|p| p.exe.clone()).ok_or(ENOENT)
     }
-    fn open(&self, n: Node, _: u32) -> Result<(Node, OpenData), i32> { Ok((n, OpenData::Virtual)) }
-    fn read_at(&self, n: &Node, out: &mut [u8], off: u64) -> Result<usize, i32> {
+    fn open(&self, n: Node, _: u32) -> Result<(Node, OpenData), Errno> { Ok((n, OpenData::Virtual)) }
+    fn read_at(&self, n: &Node, out: &mut [u8], off: u64) -> Result<usize, Errno> {
         let bytes = self.contents(ino(n)?)?;
         let at = off.min(bytes.len() as u64) as usize;
         let len = out.len().min(bytes.len() - at);
         out[..len].copy_from_slice(&bytes[at..at+len]);
         Ok(len)
     }
-    fn list(&self, n: &Node) -> Result<Vec<HostDirent>, i32> {
+    fn list(&self, n: &Node) -> Result<Vec<HostDirent>, Errno> {
         let i = ino(n)?;
         let mut entries = vec![HostDirent { ino: i, kind: 4, name: b".".to_vec() }, HostDirent { ino: parent(i), kind: 4, name: b"..".to_vec() }];
         if split(i).is_some_and(|(_, part)| part == 0) {

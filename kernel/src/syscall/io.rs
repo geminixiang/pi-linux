@@ -1,13 +1,14 @@
 use super::*;
 
 pub(super) enum IoError {
-    Errno(i32),
-    Copy(i32, Change),
+    Errno(Errno),
+    Copy(Errno, Change),
     Block,
     BlockUnlocked,
     Until(std::time::Instant),
     HostWait(HostWait),
     Sigpipe,
+    RetryStopped,
 }
 pub(super) type IoResult = Result<(u64, Change), IoError>;
 
@@ -17,21 +18,28 @@ impl IoError {
     }
 }
 
-impl From<i32> for IoError {
-    fn from(errno: i32) -> Self { Self::Errno(errno) }
+impl From<Errno> for IoError {
+    fn from(errno: Errno) -> Self { Self::Errno(errno) }
+}
+
+impl From<Fail> for IoError {
+    fn from(fail: Fail) -> Self {
+        match fail { Fail::Errno(errno) => Self::Errno(errno), Fail::RetryStopped => Self::RetryStopped }
+    }
 }
 
 impl From<IoResult> for Outcome {
     fn from(r: IoResult) -> Self {
         match r {
             Ok((n, change)) => Self::Return(n as i64, change),
-            Err(IoError::Copy(e, change)) => Self::Return(-i64::from(e), change),
-            Err(IoError::Errno(e)) => Self::Return(-i64::from(e), Change::default()),
+            Err(IoError::Copy(e, change)) => Self::Return(e.ret(), change),
+            Err(IoError::Errno(e)) => Self::Return(e.ret(), Change::default()),
             Err(IoError::Block) => Self::Block,
             Err(IoError::BlockUnlocked) => Self::BlockUnlocked,
             Err(IoError::Until(at)) => Self::Until(at),
             Err(IoError::HostWait(w)) => Self::HostWait(w),
             Err(IoError::Sigpipe) => Self::Sigpipe,
+            Err(IoError::RetryStopped) => Self::RetryStopped,
         }
     }
 }
@@ -246,14 +254,16 @@ pub(super) fn copy_outputs<'a>(mm: &mut Mm, output: impl Iterator<Item = (u64, &
     for (addr, data) in output {
         match mm.copy_out(addr, data) {
             Ok(c) => change.merge(c),
-            Err(e) => return Err(IoError::Copy(e, change)),
+            Err(Fail::Errno(e)) => return Err(IoError::Copy(e, change)),
+            // Every output passed check_copy_out above, so a deferred attempt ended there.
+            Err(Fail::RetryStopped) => return Err(IoError::RetryStopped),
         }
     }
     Ok(change)
 }
 
-pub(super) fn getrandom(mm: &mut Mm, [addr, count, flags, ..]: [u64; 6]) -> Result<(u64, Change), i32> {
-    if flags as u32 & !7 != 0 || flags as u32 & 6 == 6 { return Err(EINVAL); }
+pub(super) fn getrandom(mm: &mut Mm, [addr, count, flags, ..]: [u64; 6]) -> Result<(u64, Change), Fail> {
+    if flags as u32 & !7 != 0 || flags as u32 & 6 == 6 { return Err(EINVAL.into()); }
     let count = count.min(READ_CAP as u64);
     if count == 0 { return Ok((0, Change::default())); }
     let mut data = buffer(count as usize)?;
@@ -261,14 +271,14 @@ pub(super) fn getrandom(mm: &mut Mm, [addr, count, flags, ..]: [u64; 6]) -> Resu
     Ok((count, mm.copy_out(addr, &data)?))
 }
 
-pub(super) fn buffer(len: usize) -> Result<Vec<u8>, i32> {
+pub(super) fn buffer(len: usize) -> Result<Vec<u8>, Errno> {
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| ENOMEM)?;
     buf.resize(len, 0);
     Ok(buf)
 }
 
-pub(super) fn write_buffers(mm: &mut Mm, iov: &[(u64, u64)], mut left: usize) -> Result<Vec<Vec<u8>>, i32> {
+pub(super) fn write_buffers(mm: &mut Mm, iov: &[(u64, u64)], mut left: usize) -> Result<Vec<Vec<u8>>, Errno> {
     let mut data = Vec::new();
     for &(ptr, size) in iov {
         if left == 0 { break; }
@@ -289,7 +299,7 @@ pub(super) const MAX_RW: u64 = 0x7fff_f000;
 
 /// A guest buffer must lie inside the user address space, as Linux checks
 /// before it reads or writes anything: `EFAULT` past it, whatever the file.
-pub(super) fn user_range(addr: u64, len: u64) -> Result<(), i32> {
+pub(super) fn user_range(addr: u64, len: u64) -> Result<(), Errno> {
     // Up to mm::USER_TOP a count is not a fault on Linux; only the bytes
     // actually copied must be mapped.
     if addr.checked_add(len).is_none_or(|end| end > crate::mm::USER_TOP) { return Err(EFAULT); }
@@ -298,12 +308,12 @@ pub(super) fn user_range(addr: u64, len: u64) -> Result<(), i32> {
 
 /// A read or write of a file must end at or below the largest `off_t`:
 /// `EINVAL` otherwise, even for one byte (Linux, tests/boundary-args.c).
-pub(super) fn file_range(pos: u64, count: u64) -> Result<(), i32> {
+pub(super) fn file_range(pos: u64, count: u64) -> Result<(), Errno> {
     if pos.checked_add(count).is_none_or(|end| end > i64::MAX as u64) { return Err(EINVAL); }
     Ok(())
 }
 
-pub(super) fn iovecs(mm: &mut Mm, ptr: u64, count: i32) -> Result<Vec<(u64, u64)>, i32> {
+pub(super) fn iovecs(mm: &mut Mm, ptr: u64, count: i32) -> Result<Vec<(u64, u64)>, Errno> {
     if !(0..=1024).contains(&count) { return Err(EINVAL); }
     let mut desc = buffer(count as usize * 16)?;
     mm.copy_in(ptr, &mut desc)?;

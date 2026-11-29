@@ -1,6 +1,6 @@
 use super::*;
 use crate::abi::*;
-use crate::mm::Mm;
+use crate::mm::{Fault, Mm};
 
 pub(super) enum Call {
     Io(Outcome),
@@ -11,8 +11,15 @@ pub(super) enum Call {
 }
 
 pub(super) fn ret(v: i64) -> Call { Call::Io(Outcome::Return(v, Change::default())) }
-fn result(r: Result<Change, i32>) -> Call {
-    match r { Ok(change) => Call::Io(Outcome::Return(0, change)), Err(e) => ret(neg(e)) }
+/// A call that failed: its errno in x0, or the retry that the task loop performs.
+pub(super) fn fail(e: impl Into<Fail>) -> Call {
+    match e.into() {
+        Fail::Errno(errno) => ret(errno.ret()),
+        Fail::RetryStopped => Call::Io(Outcome::RetryStopped),
+    }
+}
+fn result(r: Result<Change, impl Into<Fail>>) -> Call {
+    match r { Ok(change) => Call::Io(Outcome::Return(0, change)), Err(e) => fail(e) }
 }
 
 // Retry only audited handlers: validate all outputs before committing any
@@ -48,24 +55,24 @@ impl Instance {
                     GETRLIMIT => (tgid, a[0], 0, a[1]),
                     _ => (tgid, a[0], a[1], 0),
                 };
-                if nr != PRLIMIT64 && a[1] == 0 { return ret(neg(EFAULT)); }
+                if nr != PRLIMIT64 && a[1] == 0 { return fail(EFAULT); }
                 let owner = k.lookup_tid(target).map_or(target, |tid| k.threads[&tid].pid);
-                let Some(target) = k.procs.get_mut(&owner) else { return ret(neg(ESRCH)); };
+                let Some(target) = k.procs.get_mut(&owner) else { return fail(ESRCH); };
                 result(target.syscalls.limits.update(&mut k.spaces[task.image.mm].mm.lock(), resource, new, old))
             }
-            PRCTL => match Self::prctl(k, pid, task.image.mm, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => ret(neg(e)) },
+            PRCTL => match Self::prctl(k, pid, task.image.mm, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => fail(e) },
             SCHED_GETSCHEDULER | SCHED_GETPARAM => {
-                if (a[0] as i32) < 0 { return ret(neg(EINVAL)); }
-                if a[0] as u32 != 0 && k.lookup_tid(a[0] as u32).is_none() { return ret(neg(ESRCH)); }
+                if (a[0] as i32) < 0 { return fail(EINVAL); }
+                if a[0] as u32 != 0 && k.lookup_tid(a[0] as u32).is_none() { return fail(ESRCH); }
                 // Guest tasks use SCHED_OTHER, with no real-time priority.
                 if nr == SCHED_GETSCHEDULER { ret(0) }
                 else { result(k.spaces[task.image.mm].mm.lock().copy_out(a[1], &0i32.to_le_bytes())) }
             }
             SCHED_GETAFFINITY | SCHED_SETAFFINITY => match self.affinity(k, pid, task.image.mm, nr, a) {
-                Ok((n, change)) => Call::Io(Outcome::Return(n, change)), Err(e) => ret(neg(e)),
+                Ok((n, change)) => Call::Io(Outcome::Return(n, change)), Err(e) => fail(e),
             },
             SYSINFO => result(Self::sysinfo(k, task.image.mm, a[0])),
-            GETPRIORITY | SETPRIORITY => ret(Self::priority(k, pid, nr, a).unwrap_or_else(neg)),
+            GETPRIORITY | SETPRIORITY => ret(Self::priority(k, pid, nr, a).unwrap_or_else(Errno::ret)),
             MEMBARRIER => ret(Self::membarrier(k, task.image.mm, a)),
             GETITIMER | SETITIMER => {
                 let r = k.procs.get_mut(&tgid).unwrap().timers.call(&mut k.spaces[task.image.mm].mm.lock(), nr, a);
@@ -73,25 +80,25 @@ impl Instance {
                 result(r)
             }
             EXIT => Call::ThreadExit(a[0] as u8),
-            TIMES | GETRUSAGE => match k.cpu_call(pid, task.image.mm, nr, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => ret(neg(e)) },
-            CLOCK_GETTIME if a[0] == 2 || (a[0] as i32) < 0 => match k.cpu_call(pid, task.image.mm, nr, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => ret(neg(e)) },
-            CLOCK_GETRES if (a[0] as i32) < 0 => match k.cpu_call(pid, task.image.mm, nr, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => ret(neg(e)) },
+            TIMES | GETRUSAGE => match k.cpu_call(pid, task.image.mm, nr, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => fail(e) },
+            CLOCK_GETTIME if a[0] == 2 || (a[0] as i32) < 0 => match k.cpu_call(pid, task.image.mm, nr, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => fail(e) },
+            CLOCK_GETRES if (a[0] as i32) < 0 => match k.cpu_call(pid, task.image.mm, nr, a) { Ok((v, change)) => Call::Io(Outcome::Return(v, change)), Err(e) => fail(e) },
             // The guest may not set the host's clocks: Linux without CAP_SYS_TIME,
             // which refuses before it looks at the clock id.
-            CLOCK_SETTIME => ret(neg(EPERM)),
-            PIDFD_OPEN => ret(k.pidfd_open(tgid, a).unwrap_or_else(neg)),
+            CLOCK_SETTIME => fail(EPERM),
+            PIDFD_OPEN => ret(k.pidfd_open(tgid, a).unwrap_or_else(Errno::ret)),
             GETPPID => ret(i64::from(k.procs[&tgid].ppid)),
             GETPGID | GETSID | SETPGID | SETSID | KILL => {
                 let n = k.groups(tgid, nr, a[0] as i32, a[1] as i32);
                 if nr == KILL && n.is_ok() { self.wake.notify_all(); }
-                ret(n.map_or_else(neg, i64::from))
+                ret(n.map_or_else(Errno::ret, i64::from))
             }
             SET_TID_ADDRESS => { task.clear_child_tid = a[0]; ret(i64::from(k.threads[&pid].visible_tid)) }
-            CLONE if a[0] & clone::CLONE_THREAD != 0 => ret(self.clone_thread(k, pid, task, a).map_or_else(neg, i64::from)),
+            CLONE if a[0] & clone::CLONE_THREAD != 0 => ret(self.clone_thread(k, pid, task, a).map_or_else(Errno::ret, i64::from)),
             CLONE => match self.fork(k, pid, task, a) {
                 Ok((child, true)) => Call::Vfork(child),
                 Ok((child, false)) => ret(i64::from(child)),
-                Err(e) => ret(neg(e)),
+                Err(e) => fail(e),
             },
             FUTEX => {
                 let (outcome, woke) = k.futexes.call(pid, task.image.mm, &mut k.spaces[task.image.mm].mm.lock(), a);
@@ -107,7 +114,7 @@ impl Instance {
             }
             EXECVE => match self.exec(k, pid, task, a) {
                 Ok(()) => Call::Gone,
-                Err(e) => ret(neg(e)),
+                Err(e) => fail(e),
             },
             RT_SIGACTION => {
                 let r = k.procs.get_mut(&tgid).unwrap().actions.action(&mut k.spaces[task.image.mm].mm.lock(), a);
@@ -124,9 +131,9 @@ impl Instance {
             }
             TGKILL | TKILL => {
                 let (target, sig) = if nr == TGKILL { (a[1] as i32, a[2] as i32) } else { (a[0] as i32, a[1] as i32) };
-                if target <= 0 || !(0..=64).contains(&sig) || nr == TGKILL && a[0] as i32 <= 0 { return ret(neg(EINVAL)); }
-                let Some(target) = k.lookup_tid(target as u32) else { return ret(neg(ESRCH)); };
-                if nr == TGKILL && k.threads[&target].pid != a[0] as u32 { return ret(neg(ESRCH)); }
+                if target <= 0 || !(0..=64).contains(&sig) || nr == TGKILL && a[0] as i32 <= 0 { return fail(EINVAL); }
+                let Some(target) = k.lookup_tid(target as u32) else { return fail(ESRCH); };
+                if nr == TGKILL && k.threads[&target].pid != a[0] as u32 { return fail(ESRCH); }
                 if sig != 0 { k.post_thread(target, Event::thread(sig as u8, tgid)); self.wake.notify_task(target); }
                 ret(0)
             }
@@ -144,7 +151,7 @@ impl Instance {
                 }
             }
             _ => {
-                if let Err(e) = k.maintain_store() { return ret(neg(e)); }
+                if let Err(e) = k.maintain_store() { return fail(e); }
                 k.fs.set_pid(tgid);
                 let io = &mut k.procs.get_mut(&tgid).unwrap().syscalls;
                 io.deadline = task.deadline.take();
@@ -154,7 +161,7 @@ impl Instance {
                 if let Outcome::HostWait(wait) = &mut r && let Some(timeout) = wait.2 {
                     let now = std::time::Instant::now();
                     let at = *io.deadline.get_or_insert(now + timeout);
-                    if now >= at { r = Outcome::Return(-i64::from(EAGAIN), Change::default()); } else { wait.3 = Some(at); }
+                    if now >= at { r = Outcome::Return(EAGAIN.ret(), Change::default()); } else { wait.3 = Some(at); }
                 }
                 task.deadline = io.deadline.take();
                 task.fifo_wait = io.fifo_wait.take();
@@ -172,7 +179,7 @@ impl Instance {
         }
     }
 
-    fn fork(self: &Arc<Self>, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<(u32, bool), i32> {
+    fn fork(self: &Arc<Self>, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<(u32, bool), Errno> {
         let flags = a[0] & !0xff;
         let vfork = flags == 0x4100;
         if a[0] & 0xff != u64::from(signal::SIGCHLD) || (!vfork && (flags != 0 || a[1] != 0)) { return Err(EINVAL); }
@@ -221,7 +228,7 @@ impl Instance {
         Ok((child, vfork))
     }
 
-    fn exec(&self, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<(), i32> {
+    fn exec(&self, k: &mut Kernel, pid: u32, task: &mut Task, a: [u64; 6]) -> Result<(), Errno> {
         use profile::Step;
         let prior = task.image.mm;
         let load = self.step(Step::ExecLoad);
@@ -467,7 +474,7 @@ impl Kernel {
     fn wait4(&mut self, pid: u32, space: space::SpaceId, [selector, status, flags, usage, ..]: [u64; 6]) -> Call {
         let selector = selector as i32;
         const WNOHANG: u32 = 1;
-        if (flags as u32) & !(WNOHANG | 2 | 8) != 0 { return ret(neg(EINVAL)); }
+        if (flags as u32) & !(WNOHANG | 2 | 8) != 0 { return fail(EINVAL); }
         let group = self.procs[&pid].group;
         let mut live = false;
         let mut zombie = None;
@@ -483,7 +490,7 @@ impl Kernel {
             live = true;
         }
         let Some((child, code)) = zombie else {
-            return if !live { ret(neg(ECHILD)) }
+            return if !live { fail(ECHILD) }
                 else if flags as u32 & WNOHANG != 0 { ret(0) }
                 else { Call::Io(Outcome::Block) };
         };
@@ -492,14 +499,16 @@ impl Kernel {
         let outputs = [(status, status_bytes.as_slice()), (usage, usage_bytes.as_slice())];
         let mut mm = self.spaces[space].mm.lock();
         for (addr, data) in outputs.into_iter().filter(|(addr, _)| *addr != 0) {
-            if let Err(e) = mm.check_copy_out(addr, data.len()) { return ret(neg(e)); }
+            if let Err(e) = mm.check_copy_out(addr, data.len()) { return fail(e); }
         }
         let mut change = Change::default();
         for (addr, data) in outputs {
             if addr == 0 { continue; }
             match mm.copy_out(addr, data) {
                 Ok(next) => change.merge(next),
-                Err(e) => return Call::Io(Outcome::Return(neg(e), change)),
+                Err(Fail::Errno(e)) => return Call::Io(Outcome::Return(e.ret(), change)),
+                // Each output passed check_copy_out above, so no retry starts here.
+                Err(Fail::RetryStopped) => return Call::Io(Outcome::RetryStopped),
             }
         }
         drop(mm);
@@ -519,7 +528,7 @@ impl Kernel {
         const WNOWAIT: u32 = 0x100_0000;
         let options = options as u32;
         if options & !(WNOHANG | 2 | WEXITED | 8 | WNOWAIT | 0xe000_0000) != 0 || options & (2 | WEXITED | 8) == 0 || idtype > 2 {
-            return ret(neg(EINVAL));
+            return fail(EINVAL);
         }
         let group = id as u32;
         let mut live = false;
@@ -530,7 +539,7 @@ impl Kernel {
             if let (Some(code), true) = (child.zombie, options & WEXITED != 0) { zombie = Some((child_id, code, child.syscalls.creds.uid[0])); break; }
             live = true;
         }
-        if zombie.is_none() && !live { return ret(neg(ECHILD)); }
+        if zombie.is_none() && !live { return fail(ECHILD); }
         if zombie.is_none() && options & WNOHANG == 0 { return Call::Io(Outcome::Block); }
         // siginfo_t: signo, errno, code, then pid, uid and status at 16, 20 and 24.
         let mut si = [0u8; 128];
@@ -546,14 +555,16 @@ impl Kernel {
         let outputs = [(info, si.as_slice()), (usage, usage_bytes.as_slice())];
         let mut mm = self.spaces[space].mm.lock();
         for (addr, data) in outputs.into_iter().filter(|(addr, _)| *addr != 0) {
-            if let Err(e) = mm.check_copy_out(addr, data.len()) { return ret(neg(e)); }
+            if let Err(e) = mm.check_copy_out(addr, data.len()) { return fail(e); }
         }
         let mut change = Change::default();
         for (addr, data) in outputs {
             if addr == 0 { continue; }
             match mm.copy_out(addr, data) {
                 Ok(next) => change.merge(next),
-                Err(e) => return Call::Io(Outcome::Return(neg(e), change)),
+                Err(Fail::Errno(e)) => return Call::Io(Outcome::Return(e.ret(), change)),
+                // Each output passed check_copy_out above, so no retry starts here.
+                Err(Fail::RetryStopped) => return Call::Io(Outcome::RetryStopped),
             }
         }
         drop(mm);
@@ -566,7 +577,7 @@ impl Kernel {
     }
 }
 
-fn read_strings(mm: &mut Mm, mut addr: u64, left: &mut usize) -> Result<Vec<Vec<u8>>, i32> {
+fn read_strings(mm: &mut Mm, mut addr: u64, left: &mut usize) -> Result<Vec<Vec<u8>>, Errno> {
     let mut out = Vec::new();
     if addr == 0 { return Ok(out); }
     loop {
@@ -601,6 +612,7 @@ pub(super) fn trace(pid: u32, nr: u64, args: [u64; 6], result: &Call) {
         Call::Io(Outcome::Unsupported) => "-1 ENOSYS".into(),
         Call::Io(Outcome::Sigpipe) => "-1 EPIPE".into(),
         Call::Io(Outcome::Block | Outcome::BlockUnlocked | Outcome::Until(_) | Outcome::HostWait(_)) => "<blocked>".into(),
+        Call::Io(Outcome::RetryStopped) => "<retried>".into(),
         Call::Io(Outcome::Exit(_)) | Call::Killed(_) | Call::ThreadExit(_) => "?".into(),
         Call::Gone => "0".into(),
         Call::Vfork(child) => child.to_string(),
@@ -628,7 +640,7 @@ impl Instance {
                     let own_page = event == xl::FAULT && crate::mm::page_down(regs.pc) == crate::mm::page_down(regs.fault_addr)
                         && mm.code_write_fault(regs.fault_addr, regs.fault_access as u8);
                     let fix = if event == xl::FAULT { mm.fault(regs.fault_addr, regs.fault_access as u8) }
-                        else { mm.protect_code(regs.fault_addr) };
+                        else { mm.protect_code(regs.fault_addr).map_err(Fault::from) };
                     drop(mm);
                     match fix {
                         Ok(change) => {
@@ -641,11 +653,11 @@ impl Instance {
                             return;
                         }
                         Err(e) => {
-                            let _ = writeln!(k.log, "fault pc={:#x} addr={:#x} access={} errno={e}", regs.pc, regs.fault_addr, regs.fault_access);
+                            let _ = writeln!(k.log, "fault pc={:#x} addr={:#x} access={} {e}", regs.pc, regs.fault_addr, regs.fault_access);
                             match e {
-                                ENOMEM => Event::simple(signal::SIGKILL),
-                                crate::mm::FILE_BUS => Event::fault(signal::SIGBUS, 2, regs.fault_addr), // BUS_ADRERR
-                                _ => Event::fault(signal::SIGSEGV, 1, regs.fault_addr),
+                                Fault::Errno(ENOMEM) => Event::simple(signal::SIGKILL),
+                                Fault::BeyondEof => Event::fault(signal::SIGBUS, 2, regs.fault_addr), // BUS_ADRERR
+                                Fault::Errno(_) => Event::fault(signal::SIGSEGV, 1, regs.fault_addr),
                             }
                         }
                     }

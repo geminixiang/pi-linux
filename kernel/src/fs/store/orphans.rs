@@ -1,3 +1,4 @@
+use crate::abi::Errno;
 use super::{StoreFs, disk::sync_dir, table::{DIR, FILE}};
 use crate::host::map_error;
 use std::{collections::BTreeSet, io::ErrorKind};
@@ -5,7 +6,7 @@ use std::{collections::BTreeSet, io::ErrorKind};
 impl StoreFs {
     // Caller has synced data and the journal, or is recovering a clean snapshot.
     // A crash before checkpoint replays the orphan marker and retries deletion.
-    pub(super) fn reap_orphans(&mut self) -> Result<u64, i32> {
+    pub(super) fn reap_orphans(&mut self) -> Result<u64, Errno> {
         let pending = self.table.orphans();
         if pending.is_empty() { return Ok(0); }
         let mut keep = BTreeSet::new();

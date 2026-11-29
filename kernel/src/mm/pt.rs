@@ -1,3 +1,4 @@
+use crate::abi::{self, Errno};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::ptr;
@@ -6,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, Release}
 
 use crate::host::pool::Mapping;
 
-use super::{errno, CODE, LIMIT, PAGE, WRITE, file::{Backing, PageKey}, live::{LiveKey, profile::LiveProfile}};
+use super::{CODE, Fault, LIMIT, PAGE, WRITE, file::{Backing, PageKey}, live::{LiveKey, profile::LiveProfile}};
 
 pub(super) const FLAGS: u64 = PAGE - 1;
 const SHARED: u64 = 1 << 4;
@@ -26,14 +27,14 @@ pub(super) struct FramePool {
 unsafe impl Send for FramePool {}
 
 impl FramePool {
-    fn new(bytes: usize) -> Result<Self, i32> {
+    fn new(bytes: usize) -> Result<Self, Errno> {
         let bytes = bytes & !(FLAGS as usize);
         if bytes == 0 || bytes > isize::MAX as usize {
-            return Err(errno::EINVAL);
+            return Err(abi::EINVAL);
         }
-        let mapping = Mapping::new(bytes).map_err(|_| errno::ENOMEM)?;
+        let mapping = Mapping::new(bytes).map_err(|_| abi::ENOMEM)?;
         if mapping.base.as_ptr().addr() & FLAGS as usize != 0 {
-            return Err(errno::ENOMEM);
+            return Err(abi::ENOMEM);
         }
         Ok(Self { mapping, refs: Vec::new(), free: BinaryHeap::new(), live: BTreeMap::new(), live_profile: None, file: BTreeMap::new() })
     }
@@ -62,7 +63,7 @@ impl FramePool {
         }
     }
 
-    pub(super) fn alloc(&mut self) -> Result<u64, i32> {
+    pub(super) fn alloc(&mut self) -> Result<u64, Errno> {
         self.reclaim(1);
         let index = if let Some(Reverse(index)) = self.free.pop() {
             debug_assert_eq!(self.refs[index], 0);
@@ -71,7 +72,7 @@ impl FramePool {
             unsafe { ptr::write_bytes(frame, 0, PAGE as usize) };
             return Ok(frame as u64);
         } else {
-            if self.available() == 0 { return Err(errno::ENOMEM); }
+            if self.available() == 0 { return Err(abi::ENOMEM); }
             self.refs.push(1);
             self.refs.len() - 1
         };
@@ -111,7 +112,7 @@ impl FramePool {
     #[cfg(test)]
     pub(super) fn snapshot_count(&self) -> usize { self.file.len() }
 
-    fn copy_frame(&mut self, old: u64) -> Result<u64, i32> {
+    fn copy_frame(&mut self, old: u64) -> Result<u64, Errno> {
         let frame = self.alloc()?;
         unsafe { ptr::copy_nonoverlapping((old & !FLAGS) as *const u8, frame as *mut u8, PAGE as usize) };
         self.release(old);
@@ -125,18 +126,18 @@ pub(super) struct PageTable {
 }
 
 impl PageTable {
-    pub(super) fn new(bytes: usize) -> Result<Self, i32> {
+    pub(super) fn new(bytes: usize) -> Result<Self, Errno> {
         Self::with_pool(Arc::new(Mutex::new(FramePool::new(bytes)?)))
     }
 
-    fn with_pool(pool: Arc<Mutex<FramePool>>) -> Result<Self, i32> {
+    fn with_pool(pool: Arc<Mutex<FramePool>>) -> Result<Self, Errno> {
         let root = pool.lock().unwrap().alloc()?;
         Ok(Self { pool, root })
     }
 
-    pub(super) fn empty_peer(&self) -> Result<Self, i32> { Self::with_pool(self.pool.clone()) }
+    pub(super) fn empty_peer(&self) -> Result<Self, Errno> { Self::with_pool(self.pool.clone()) }
 
-    pub(super) fn fork(&mut self) -> Result<Self, i32> {
+    pub(super) fn fork(&mut self) -> Result<Self, Errno> {
         let child = self.empty_peer()?;
         let mut pool = self.pool.lock().unwrap();
         // The parent's writable entries are untouched until the whole child
@@ -161,20 +162,20 @@ impl PageTable {
         self.pool.lock().unwrap().refs.len() * PAGE as usize
     }
 
-    pub(super) fn audit_idle(&self, pinned: Option<(u64, u32)>) -> Result<usize, i32> {
+    pub(super) fn audit_idle(&self, pinned: Option<(u64, u32)>) -> Result<usize, Errno> {
         let pool = self.pool.lock().unwrap();
-        if !pool.live.is_empty() || pool.live_profile.as_ref().is_some_and(|p| !p.idle()) { return Err(errno::EIO); }
+        if !pool.live.is_empty() || pool.live_profile.as_ref().is_some_and(|p| !p.idle()) { return Err(abi::EIO); }
         let mut expected = vec![0; pool.refs.len()];
         expected[pool.index(self.root)] = 1;
         if let Some((frame, refs)) = pinned { expected[pool.index(frame)] += refs; }
         for &frame in pool.file.values() { expected[pool.index(frame)] += 1; }
         let mut seen = vec![false; expected.len()];
         for &Reverse(i) in pool.free.iter() {
-            if i >= seen.len() || seen[i] || expected[i] != 0 { return Err(errno::EIO); }
+            if i >= seen.len() || seen[i] || expected[i] != 0 { return Err(abi::EIO); }
             seen[i] = true;
         }
         if pool.refs != expected || seen.iter().zip(&expected).any(|(&free, &refs)| free != (refs == 0)) {
-            return Err(errno::EIO);
+            return Err(abi::EIO);
         }
         Ok(expected.iter().filter(|&&n| n != 0).count())
     }
@@ -209,7 +210,7 @@ impl PageTable {
         })
     }
 
-    pub(super) fn ensure(&mut self, va: u64, perms: u8) -> Result<u64, i32> {
+    pub(super) fn ensure(&mut self, va: u64, perms: u8) -> Result<u64, Errno> {
         let old = self.get(va);
         if old != 0 { return Ok(old); }
         let _phase = crate::profile::fault(crate::profile::Fault::Anon);
@@ -220,7 +221,7 @@ impl PageTable {
         Ok(new)
     }
 
-    pub(super) fn ensure_shared(&mut self, va: u64, perms: u8, frame: u64, live_tmp: Option<bool>) -> Result<u64, i32> {
+    pub(super) fn ensure_shared(&mut self, va: u64, perms: u8, frame: u64, live_tmp: Option<bool>) -> Result<u64, Errno> {
         let mut pool = self.pool.lock().unwrap();
         let l2 = path(self.root, va, &mut pool)?;
         let tag = if pool.live_profile.is_some() { live_tmp.map_or(0, LiveProfile::tag) } else { 0 };
@@ -230,11 +231,11 @@ impl PageTable {
         Ok(pte)
     }
 
-    pub(super) fn ensure_file(&mut self, va: u64, perms: u8, backing: &Backing, delta: u64) -> Result<u64, i32> {
+    pub(super) fn ensure_file(&mut self, va: u64, perms: u8, backing: &Backing, delta: u64) -> Result<u64, Fault> {
         let old = self.get(va);
         if old != 0 { return Ok(old); }
         let _phase = crate::profile::fault(crate::profile::Fault::File);
-        let key = backing.page(delta).ok_or(errno::EFAULT)?;
+        let key = backing.page(delta).ok_or(abi::EFAULT)?;
         // Read outside the allocator lock: a TmpFs source may own pool frames.
         let mut pool = self.pool.lock().unwrap();
         let frame = if let Some(&frame) = pool.file.get(&key) { frame } else {
@@ -252,14 +253,14 @@ impl PageTable {
         pool.retain(frame); // path allocation may otherwise recycle this frame
         let l2 = match path(self.root, va, &mut pool) {
             Ok(l2) => l2,
-            Err(e) => { pool.release(frame); return Err(e); }
+            Err(e) => { pool.release(frame); return Err(e.into()); }
         };
         let pte = frame | u64::from(perms & !WRITE);
         slot(l2, va >> 12).store(pte, Release);
         Ok(pte)
     }
 
-    pub(super) fn prepare_move(&mut self, from: u64, end: u64, to: u64) -> Result<(), i32> {
+    pub(super) fn prepare_move(&mut self, from: u64, end: u64, to: u64) -> Result<(), Errno> {
         let mut pool = self.pool.lock().unwrap();
         visit(self.root, from, end, |v, _, _| { path(self.root, to + v - from, &mut pool)?; Ok(()) })
     }
@@ -275,7 +276,7 @@ impl PageTable {
         code
     }
 
-    pub(super) fn make_private(&mut self, start: u64, end: u64) -> Result<(), i32> {
+    pub(super) fn make_private(&mut self, start: u64, end: u64) -> Result<(), Errno> {
         let mut pool = self.pool.lock().unwrap();
         if end - start > PAGE {
             let mut needed = 0;
@@ -284,7 +285,7 @@ impl PageTable {
                 Ok(())
             })?;
             pool.reclaim(needed);
-            if needed > pool.available() { return Err(errno::ENOMEM); }
+            if needed > pool.available() { return Err(abi::ENOMEM); }
         }
         visit(self.root, start, end, |_, pte, old| {
             if old & SHARED == 0 && pool.shared(old) {
@@ -337,7 +338,7 @@ impl Drop for PageTable {
     }
 }
 
-fn path(root: u64, va: u64, pool: &mut FramePool) -> Result<u64, i32> {
+fn path(root: u64, va: u64, pool: &mut FramePool) -> Result<u64, Errno> {
     let mut table = root;
     for shift in [30, 21] {
         let entry = slot(table, va >> shift);
@@ -352,8 +353,8 @@ fn path(root: u64, va: u64, pool: &mut FramePool) -> Result<u64, i32> {
 }
 
 fn visit(
-    root: u64, start: u64, end: u64, mut f: impl FnMut(u64, &AtomicU64, u64) -> Result<(), i32>,
-) -> Result<(), i32> {
+    root: u64, start: u64, end: u64, mut f: impl FnMut(u64, &AtomicU64, u64) -> Result<(), Errno>,
+) -> Result<(), Errno> {
     let mut va = start;
     while va < end {
         let l1 = slot(root, va >> 30).load(Relaxed);

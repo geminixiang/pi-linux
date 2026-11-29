@@ -52,11 +52,11 @@ impl Futexes {
         let r = self.dispatch(tid, id.0, mm, args);
         match r {
             Ok(result) => result,
-            Err(errno) => (Outcome::Return(neg(errno), Change::default()), false),
+            Err(errno) => (Outcome::Return(errno.ret(), Change::default()), false),
         }
     }
 
-    fn dispatch(&mut self, tid: u32, id: u64, mm: &mut Mm, [addr, op, val, arg, to, val3]: [u64; 6]) -> Result<(Outcome, bool), i32> {
+    fn dispatch(&mut self, tid: u32, id: u64, mm: &mut Mm, [addr, op, val, arg, to, val3]: [u64; 6]) -> Result<(Outcome, bool), Errno> {
         let op = op as u32;
         let cmd = op & !(PRIVATE | REALTIME);
         let private = op & PRIVATE != 0;
@@ -134,7 +134,7 @@ mod tests {
         let mut q = Futexes::default();
         let mut op = |tid, args| q.call(tid, space::SpaceId(1), &mut mm, args);
         assert!(matches!(op(1, [a, WAIT_BITSET.into(), 0, 0, 0, 4]), (Outcome::Block, false)));
-        assert!(matches!(op(2, [a, CMP_REQUEUE.into(), 0, 1, b, 5]).0, Outcome::Return(v, _) if v == neg(EAGAIN)));
+        assert!(matches!(op(2, [a, CMP_REQUEUE.into(), 0, 1, b, 5]).0, Outcome::Return(v, _) if v == EAGAIN.ret()));
         assert!(matches!(op(2, [a, CMP_REQUEUE.into(), 0, 1, b, 0]), (Outcome::Return(1, _), false)));
         assert!(matches!(op(2, [b, WAKE_BITSET.into(), 1, 0, 0, 2]), (Outcome::Return(0, _), false)));
         assert!(matches!(op(2, [b, WAKE_BITSET.into(), 1, 0, 0, 4]), (Outcome::Return(1, _), true)));

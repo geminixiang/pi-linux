@@ -43,7 +43,7 @@ impl Pipe {
 
     pub(super) fn capacity(&self) -> usize { self.capacity }
 
-    pub(super) fn resize(&mut self, bytes: i32) -> Result<usize, i32> {
+    pub(super) fn resize(&mut self, bytes: i32) -> Result<usize, Errno> {
         if bytes < 0 { return Err(EINVAL); }
         let rounded = (bytes as usize).max(PIPE_BUF).next_power_of_two();
         if rounded > MAX_CAPACITY { return Err(EPERM); }

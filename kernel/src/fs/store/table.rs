@@ -1,4 +1,4 @@
-use crate::{abi::{self, Stat}, host::HostDirent};
+use crate::{abi::{self, Errno, Stat}, host::HostDirent};
 use super::SetAttr;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,7 +76,7 @@ pub(in crate::fs) struct Table {
     orphans: BTreeSet<u64>,
 }
 
-pub(in crate::fs) fn check_name(name: &[u8]) -> Result<(), i32> {
+pub(in crate::fs) fn check_name(name: &[u8]) -> Result<(), Errno> {
     if name.len() > 255 { return Err(abi::ENAMETOOLONG); }
     if matches!(name, b"" | b"." | b"..") || name.contains(&0) || name.contains(&b'/') {
         return Err(abi::EINVAL);
@@ -108,7 +108,7 @@ impl Table {
         else { self.nodes.insert(ino, Node { attr, names: Names::new() }); }
     }
 
-    pub fn apply(&mut self, edits: Vec<Edit>) -> Result<(), i32> {
+    pub fn apply(&mut self, edits: Vec<Edit>) -> Result<(), Errno> {
         for e in edits {
             match e {
                 Edit::Put(ino, attr) if ino != 0 && ino != u64::MAX => self.put(ino, attr),
@@ -125,17 +125,17 @@ impl Table {
         Ok(())
     }
 
-    pub fn attr(&self, ino: u64) -> Result<&Attr, i32> {
+    pub fn attr(&self, ino: u64) -> Result<&Attr, Errno> {
         self.nodes.get(&ino).map(|n| &n.attr).ok_or(abi::ENOENT)
     }
 
-    pub fn names(&self, ino: u64) -> Result<&Names, i32> {
+    pub fn names(&self, ino: u64) -> Result<&Names, Errno> {
         let node = self.nodes.get(&ino).ok_or(abi::ENOENT)?;
         if node.attr.kind() != DIR { return Err(abi::ENOTDIR); }
         Ok(&node.names)
     }
 
-    pub fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, i32> {
+    pub fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Errno> {
         let names = self.names(dir)?;
         match name {
             b"." => Ok(dir),
@@ -144,7 +144,7 @@ impl Table {
         }
     }
 
-    pub fn path(&self, mut dir: u64) -> Result<Vec<u8>, i32> {
+    pub fn path(&self, mut dir: u64) -> Result<Vec<u8>, Errno> {
         let mut parts = Vec::new();
         while dir != ROOT {
             let a = self.attr(dir)?;
@@ -163,14 +163,14 @@ impl Table {
         Ok(full)
     }
 
-    pub fn dirents(&self, dir: u64) -> Result<Vec<HostDirent>, i32> {
+    pub fn dirents(&self, dir: u64) -> Result<Vec<HostDirent>, Errno> {
         let fixed = [(b".".as_slice(), dir), (b"..".as_slice(), self.lookup(dir, b"..")?)];
         fixed.into_iter().chain(self.names(dir)?.iter().map(|(n, &i)| (n.as_slice(), i)))
             .map(|(name, ino)| Ok(HostDirent { ino, kind: (self.attr(ino)?.kind() >> 12) as u8, name: name.to_vec() }))
             .collect()
     }
 
-    pub fn live_dir(&self, dir: u64, name: &[u8]) -> Result<&Names, i32> {
+    pub fn live_dir(&self, dir: u64, name: &[u8]) -> Result<&Names, Errno> {
         check_name(name)?;
         let names = self.names(dir)?;
         if self.attr(dir)?.links == 0 { return Err(abi::ENOENT); }

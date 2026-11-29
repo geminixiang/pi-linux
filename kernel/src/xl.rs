@@ -1,3 +1,4 @@
+use crate::abi::Errno;
 use std::ffi::{c_int, c_void};
 use std::mem::{align_of, offset_of, size_of};
 use std::ptr::NonNull;
@@ -126,14 +127,14 @@ pub(crate) struct CacheOwner(NonNull<Cache>, Option<Arc<MemoryTrace>>, bool);
 unsafe impl Send for CacheOwner {}
 unsafe impl Sync for CacheOwner {}
 impl CacheOwner {
-    pub fn new(dual: bool) -> Result<Self, i32> {
+    pub fn new(dual: bool) -> Result<Self, Errno> {
         let mut error = 0;
         let p = unsafe { xl_cache_new_mode(ARENA_BYTES, dual.into(), &mut error) };
         let Some(p) = NonNull::new(p) else {
             // The Android and guest errno ABIs are both Linux aarch64. Keep the
             // original policy denial errno, including values not used by guest syscalls.
             #[cfg(target_os = "android")]
-            return Err(error);
+            return Err(Errno::from_linux_host(error));
             #[cfg(not(target_os = "android"))]
             return Err(crate::host::map_error(std::io::Error::from_raw_os_error(error)));
         };
@@ -166,7 +167,7 @@ unsafe impl Send for State {}
 unsafe impl Sync for State {}
 
 impl State {
-    pub fn new(guard: bool) -> Result<Self, i32> {
+    pub fn new(guard: bool) -> Result<Self, Errno> {
         use crate::abi::{EINVAL, ENOMEM};
         let offsets = [size_of::<Cpu>(), align_of::<Cpu>(), offset_of!(Cpu, x),
             offset_of!(Cpu, sp), offset_of!(Cpu, pc), offset_of!(Cpu, nzcv),

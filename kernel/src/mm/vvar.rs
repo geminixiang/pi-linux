@@ -5,14 +5,14 @@ const DATA: u64 = 0x7f_ffff_1000; // above the stack and existing signal trampol
 const CODE: u64 = DATA + PAGE;
 
 impl Mm {
-    pub(crate) fn new_vvar(&self) -> Result<(Arc<LiveFile>, OwnedPage), i32> {
+    pub(crate) fn new_vvar(&self) -> Result<(Arc<LiveFile>, OwnedPage), Errno> {
         let pool = self.pool_frames();
         let object = Arc::new(TmpObject::default());
         let page = object.frame(&pool, 0)?;
         Ok((Arc::new(LiveFile::tmp(0, 0, PAGE, object, pool)), page))
     }
 
-    pub(crate) fn map_vdso(&mut self, vvar: &Arc<LiveFile>, elf: &[u8]) -> Result<Option<u64>, i32> {
+    pub(crate) fn map_vdso(&mut self, vvar: &Arc<LiveFile>, elf: &[u8]) -> Result<Option<u64>, Errno> {
         assert!(elf.len() <= PAGE as usize);
         // Don't displace any program segment, including unusual fixed ELFs.
         if !self.vmas.free(DATA, CODE + PAGE) { return Ok(None); }
@@ -37,7 +37,7 @@ fn data_is_read_only_and_shared_across_fork_without_overwriting_elf_segments() {
     assert_eq!(parent.map_vdso(&mapping, b"another ELF"), Ok(None));
     let mut child = parent.fork().unwrap();
     assert_eq!(child.mprotect(DATA, PAGE, READ | WRITE), Err(crate::abi::EACCES));
-    assert_eq!(child.copy_out(DATA, b"guest"), Err(errno::EFAULT));
+    assert_eq!(child.copy_out(DATA, b"guest"), Err(abi::EFAULT.into()));
     page.write(0, b"kernel"); // neither address space has a run lease here
     let mut bytes = [0; 6];
     child.copy_in(DATA, &mut bytes).unwrap();

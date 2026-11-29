@@ -11,7 +11,7 @@ mod vfs;
 #[cfg(test)]
 pub(super) mod tests;
 
-use crate::{abi::{self, Stat}, host::map_error, mm::LiveFile};
+use crate::{abi::{self, Errno, Stat}, host::map_error, mm::LiveFile};
 use disk::Disk;
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, sync::Weak};
 use std::path::Path;
@@ -56,16 +56,16 @@ pub(crate) struct SetAttr {
 }
 
 impl StoreFs {
-    pub(crate) fn open(path: &Path) -> Result<(Self, Recovery), i32> {
+    pub(crate) fn open(path: &Path) -> Result<(Self, Recovery), Errno> {
         Self::open_mode(path, false)
     }
 
-    pub(crate) fn fsck(path: &Path) -> Result<Recovery, i32> {
+    pub(crate) fn fsck(path: &Path) -> Result<Recovery, Errno> {
         std::fs::metadata(path.join("meta/snapshot")).map_err(map_error)?;
         Self::open_mode(path, true).map(|(_, report)| report)
     }
 
-    fn open_mode(path: &Path, scrub: bool) -> Result<(Self, Recovery), i32> {
+    fn open_mode(path: &Path, scrub: bool) -> Result<(Self, Recovery), Errno> {
         let (disk, table, mut report, clean) = Disk::open(path, || Table::new(now()))?;
         table.validate()?;
         let mut this = Self { disk, table, dirty: BTreeSet::new(), pins: RefCell::default(), live: RefCell::default(), readers: RefCell::default(), failed: false, pruned: false };
@@ -81,19 +81,19 @@ impl StoreFs {
         Ok((this, report))
     }
 
-    pub(crate) fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, i32> { self.table.lookup(dir, name) }
-    pub(crate) fn stat(&self, ino: u64) -> Result<Stat, i32> { Ok(self.table.attr(ino)?.stat(ino, DEV)) }
-    pub(crate) fn readlink(&self, ino: u64) -> Result<&[u8], i32> {
+    pub(crate) fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Errno> { self.table.lookup(dir, name) }
+    pub(crate) fn stat(&self, ino: u64) -> Result<Stat, Errno> { Ok(self.table.attr(ino)?.stat(ino, DEV)) }
+    pub(crate) fn readlink(&self, ino: u64) -> Result<&[u8], Errno> {
         let a = self.table.attr(ino)?;
         if a.kind() != LINK { return Err(abi::EINVAL); }
         Ok(&a.target)
     }
     #[cfg(test)]
-    fn names(&self, dir: u64) -> Result<impl Iterator<Item = (&[u8], u64)> + '_, i32> {
+    fn names(&self, dir: u64) -> Result<impl Iterator<Item = (&[u8], u64)> + '_, Errno> {
         Ok(self.table.names(dir)?.iter().map(|(n, &ino)| (n.as_slice(), ino)))
     }
 
-    pub(crate) fn create(&mut self, dir: u64, name: &[u8], mode: u32, target: Vec<u8>, rdev: u64) -> Result<u64, i32> {
+    pub(crate) fn create(&mut self, dir: u64, name: &[u8], mode: u32, target: Vec<u8>, rdev: u64) -> Result<u64, Errno> {
         self.writable()?;
         let kind = mode & table::TYPE;
         let special = matches!(kind, 0o010000 | 0o020000 | 0o060000 | 0o140000);
@@ -115,24 +115,24 @@ impl StoreFs {
         Ok(ino)
     }
 
-    pub(crate) fn link(&mut self, ino: u64, dir: u64, name: &[u8]) -> Result<(), i32> {
+    pub(crate) fn link(&mut self, ino: u64, dir: u64, name: &[u8]) -> Result<(), Errno> {
         self.commit(self.table.link(ino, dir, name, now())?)
     }
-    pub(crate) fn unlink(&mut self, dir: u64, name: &[u8], rmdir: bool) -> Result<(), i32> {
+    pub(crate) fn unlink(&mut self, dir: u64, name: &[u8], rmdir: bool) -> Result<(), Errno> {
         self.commit(self.table.unlink(dir, name, rmdir, now())?)
     }
-    pub(crate) fn rename(&mut self, from: u64, src: &[u8], to: u64, dst: &[u8]) -> Result<(), i32> {
+    pub(crate) fn rename(&mut self, from: u64, src: &[u8], to: u64, dst: &[u8]) -> Result<(), Errno> {
         self.commit(self.table.rename(from, src, to, dst, now())?)
     }
-    pub(crate) fn setattr(&mut self, ino: u64, a: SetAttr) -> Result<(), i32> {
+    pub(crate) fn setattr(&mut self, ino: u64, a: SetAttr) -> Result<(), Errno> {
         let mut attr = self.table.attr(ino)?.clone();
         attr.set(a, now());
         self.commit(vec![Edit::Put(ino, attr)])
     }
 
-    fn writable(&self) -> Result<(), i32> { if self.failed { Err(abi::EIO) } else { Ok(()) } }
+    fn writable(&self) -> Result<(), Errno> { if self.failed { Err(abi::EIO) } else { Ok(()) } }
 
-    fn commit(&mut self, edits: Vec<Edit>) -> Result<(), i32> {
+    fn commit(&mut self, edits: Vec<Edit>) -> Result<(), Errno> {
         self.writable()?;
         if edits.is_empty() { return Ok(()); }
         self.disk.append(&edits)?;
@@ -141,13 +141,13 @@ impl StoreFs {
         Ok(())
     }
 
-    pub(crate) fn maintain(&mut self, periodic_sync: bool) -> Result<(), i32> {
+    pub(crate) fn maintain(&mut self, periodic_sync: bool) -> Result<(), Errno> {
         if self.disk.needs_checkpoint() { self.snapshot() }
         else if periodic_sync { self.sync() }
         else { Ok(()) }
     }
 
-    fn seal_close(&mut self) -> Result<(), i32> {
+    fn seal_close(&mut self) -> Result<(), Errno> {
         self.writable()?;
         if self.dirty.is_empty() && self.disk.at_clean_close() { return Ok(()); }
         if self.disk.needs_checkpoint() { return self.snapshot(); }
@@ -157,7 +157,7 @@ impl StoreFs {
         self.disk.mark_clean()
     }
 
-    pub(crate) fn snapshot(&mut self) -> Result<(), i32> {
+    pub(crate) fn snapshot(&mut self) -> Result<(), Errno> {
         self.writable()?;
         if self.dirty.is_empty() && !self.pruned && self.disk.at_clean_checkpoint() { return Ok(()); }
         self.sync()?;

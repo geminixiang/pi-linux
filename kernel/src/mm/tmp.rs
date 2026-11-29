@@ -1,5 +1,5 @@
 use super::{PAGE, OwnedPage, PoolFrames, page_down, page_up};
-use crate::abi;
+use crate::abi::{self, Errno};
 use std::{collections::{BTreeMap, btree_map::Entry}, sync::{Mutex, atomic::{AtomicU64, Ordering::Relaxed}}};
 
 type Pages = BTreeMap<u64, OwnedPage>;
@@ -36,7 +36,7 @@ impl TmpObject {
         done
     }
 
-    pub(super) fn frame(&self, pool: &PoolFrames, base: u64) -> Result<OwnedPage, i32> {
+    pub(super) fn frame(&self, pool: &PoolFrames, base: u64) -> Result<OwnedPage, Errno> {
         let mut pages = self.pages.lock().unwrap();
         let page = match pages.entry(base) {
             Entry::Occupied(e) => e.into_mut(),
@@ -58,7 +58,7 @@ impl TmpObject {
         }).collect()
     }
 
-    pub(crate) fn write_at(&self, pool: &PoolFrames, data: &[u8], off: u64, old_size: u64) -> Result<usize, i32> {
+    pub(crate) fn write_at(&self, pool: &PoolFrames, data: &[u8], off: u64, old_size: u64) -> Result<usize, Errno> {
         if off.checked_add(data.len() as u64).is_none_or(|n| n > i64::MAX as u64) { return Err(abi::EOVERFLOW); }
         let mut pages = self.pages.lock().unwrap();
         let mut done = 0;
@@ -82,7 +82,7 @@ impl TmpObject {
         Ok(done)
     }
 
-    pub(crate) fn allocate(&self, pool: &PoolFrames, off: u64, end: u64, old_size: u64) -> Result<(), i32> {
+    pub(crate) fn allocate(&self, pool: &PoolFrames, off: u64, end: u64, old_size: u64) -> Result<(), Errno> {
         let mut pages = self.pages.lock().unwrap();
         // Reserve the whole range before publishing pages or changing EOF.
         let mut reserved = Vec::new();

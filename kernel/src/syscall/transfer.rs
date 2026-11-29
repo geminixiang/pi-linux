@@ -107,7 +107,7 @@ impl Syscalls {
 
 /// Each call's own rules for file offsets near the largest `off_t`, as Linux
 /// 6.8 answers them (tests/boundary-args.c); returns the count to copy.
-fn offsets(nr: u64, input: Endpoint, output: Endpoint, count: u64) -> Result<u64, i32> {
+fn offsets(nr: u64, input: Endpoint, output: Endpoint, count: u64) -> Result<u64, Errno> {
     const MAX: u64 = i64::MAX as u64;
     let files = [input, output].map(|end| match end { Endpoint::File { at, .. } => Some(at), _ => None });
     match nr {
@@ -140,7 +140,7 @@ fn offsets(nr: u64, input: Endpoint, output: Endpoint, count: u64) -> Result<u64
     }
 }
 
-fn endpoint(fd: &Fd, fs: &Vfs, mm: &mut Mm, ptr: u64, writing: bool) -> Result<Endpoint, i32> {
+fn endpoint(fd: &Fd, fs: &Vfs, mm: &mut Mm, ptr: u64, writing: bool) -> Result<Endpoint, Errno> {
     match fd {
         Fd::File(file) => {
             if file.flags & O_PATH != 0 || file.flags & O_ACCMODE == if writing { O_RDONLY } else { O_WRONLY } { return Err(EBADF); }

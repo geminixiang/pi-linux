@@ -25,7 +25,7 @@ pub(crate) struct OpenNode {
 }
 
 impl Vfs {
-    pub(crate) fn open(&mut self, base: Option<&DirPath>, path: &[u8], flags: u32, mode: u32) -> Result<OpenNode, i32> {
+    pub(crate) fn open(&mut self, base: Option<&DirPath>, path: &[u8], flags: u32, mode: u32) -> Result<OpenNode, Errno> {
         let flags = path_flags(flags);
         let write = flags & O_ACCMODE != O_RDONLY || flags & (O_CREAT | O_TRUNC) != 0;
         let known = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_NOCTTY | O_DIRECTORY
@@ -62,7 +62,7 @@ impl Vfs {
         self.open_node(n, ty, flags, name)
     }
 
-    pub(crate) fn anonymous(&mut self, name: &[u8]) -> Result<OpenNode, i32> {
+    pub(crate) fn anonymous(&mut self, name: &[u8]) -> Result<OpenNode, Errno> {
         if name.len() > 249 { return Err(EINVAL); }
         let mount = self.anon_mount.ok_or(ENOSYS)?;
         let root = self.root_node(mount);
@@ -70,7 +70,7 @@ impl Vfs {
         self.open_node(Node::in_mount(mount, node), S_IFREG, 2, [b"/memfd:", name, b" (deleted)"].concat())
     }
 
-    fn open_node(&self, n: Node, ty: u32, flags: u32, name: Vec<u8>) -> Result<OpenNode, i32> {
+    fn open_node(&self, n: Node, ty: u32, flags: u32, name: Vec<u8>) -> Result<OpenNode, Errno> {
         let st = self.getattr(&n)?;
         let (local, data) = if flags & O_PATH != 0 { (n.local().clone(), OpenData::Path) }
             else if ty == 0o010000 {
@@ -85,7 +85,7 @@ impl Vfs {
         Ok(OpenNode { node, dir, data, _pin: pin, name, cursor: None, offset: 0, flags, key })
     }
 
-    pub(crate) fn list(&mut self, base: Option<&DirPath>, path: &[u8]) -> Result<Vec<HostDirent>, i32> {
+    pub(crate) fn list(&mut self, base: Option<&DirPath>, path: &[u8]) -> Result<Vec<HostDirent>, Errno> {
         let n = self.open(base, path, O_DIRECTORY, 0)?;
         match n.source(self)? {
             Source::Host(mut d) => {
@@ -99,7 +99,7 @@ impl Vfs {
 }
 
 impl OpenNode {
-    pub(crate) fn reopen(&self, fs: &mut Vfs, flags: u32) -> Result<Self, i32> {
+    pub(crate) fn reopen(&self, fs: &mut Vfs, flags: u32) -> Result<Self, Errno> {
         let flags = path_flags(flags);
         let st = self.stat(fs)?;
         if flags & O_DIRECTORY != 0 && self.dir.is_none() { return Err(ENOTDIR); }
@@ -120,7 +120,7 @@ impl OpenNode {
             name: self.name.clone(), cursor: None, offset: 0, flags, key: (st.dev, st.ino) })
     }
 
-    fn mappable_stat(&self, fs: &Vfs) -> Result<Stat, i32> {
+    fn mappable_stat(&self, fs: &Vfs) -> Result<Stat, Errno> {
         if self.flags & O_PATH != 0 { return Err(EBADF); }
         if self.flags & O_ACCMODE == O_WRONLY { return Err(EACCES); }
         let st = self.stat(fs)?;
@@ -128,7 +128,7 @@ impl OpenNode {
         Ok(st)
     }
 
-    pub(crate) fn map_shared_file(&self, fs: &Vfs, pool: PoolFrames, prot: u8) -> Result<SharedFile, i32> {
+    pub(crate) fn map_shared_file(&self, fs: &Vfs, pool: PoolFrames, prot: u8) -> Result<SharedFile, Errno> {
         let st = self.mappable_stat(fs)?;
         if prot & crate::mm::EXEC != 0 { return Err(EINVAL); }
         let backend = fs.backend(&self.node);
@@ -142,7 +142,7 @@ impl OpenNode {
         }
     }
 
-    pub(crate) fn map_file(&self, fs: &Vfs) -> Result<Arc<FileSource>, i32> {
+    pub(crate) fn map_file(&self, fs: &Vfs) -> Result<Arc<FileSource>, Errno> {
         let st = self.mappable_stat(fs)?;
         let reader = match &self.data { OpenData::Host(f, _) => FileReader::Host(f.clone()), OpenData::Virtual => fs.backend(&self.node).map_file(self.node.local())?, _ => return Err(EBADF) };
         Ok(FileSource::new(reader, st))
@@ -150,14 +150,14 @@ impl OpenNode {
 
     pub(crate) fn statfs(&self, fs: &Vfs) -> [u8; 120] { fs.statfs_node(&self.node) }
 
-    pub(crate) fn stat(&self, fs: &Vfs) -> Result<Stat, i32> {
+    pub(crate) fn stat(&self, fs: &Vfs) -> Result<Stat, Errno> {
         match &self.data {
             OpenData::Host(f, nomode) => f.stat().map(|st| hostfs::project(st, *nomode)),
             _ => fs.getattr(&self.node),
         }
     }
 
-    pub(crate) fn read_at(&self, fs: &Vfs, out: &mut [u8], off: u64) -> Result<usize, i32> {
+    pub(crate) fn read_at(&self, fs: &Vfs, out: &mut [u8], off: u64) -> Result<usize, Errno> {
         if self.flags & O_ACCMODE == O_WRONLY { return Err(EBADF); }
         if self.dir.is_some() { return Err(EISDIR); }
         match &self.data {
@@ -178,27 +178,27 @@ impl OpenNode {
         if len == 0 { return None; }
         Some((fs.backend(&self.node).reader(self.node.local())?, len))
     }
-    pub(crate) fn write_at(&self, fs: &mut Vfs, data: &[u8], off: u64) -> Result<(usize, u64), i32> {
+    pub(crate) fn write_at(&self, fs: &mut Vfs, data: &[u8], off: u64) -> Result<(usize, u64), Errno> {
         if matches!(&self.data, OpenData::Host(..)) { return Err(EROFS); }
         if self.flags & O_PATH != 0 || self.flags & O_ACCMODE == O_RDONLY { return Err(EBADF); }
         let start = if self.flags & O_APPEND != 0 { self.stat(fs)?.size as u64 } else { off };
         fs.backend_mut(&self.node).write_at(self.node.local(), data, start).map(|n| (n, start))
     }
-    pub(crate) fn truncate(&self, fs: &mut Vfs, len: u64) -> Result<(), i32> {
+    pub(crate) fn truncate(&self, fs: &mut Vfs, len: u64) -> Result<(), Errno> {
         if self.flags & O_PATH != 0 { return Err(EBADF); }
         if self.flags & O_ACCMODE == O_RDONLY { return Err(EINVAL); }
         fs.backend_mut(&self.node).truncate(self.node.local(), len)
     }
-    pub(crate) fn allocate(&self, fs: &mut Vfs, off: u64, end: u64) -> Result<(), i32> {
+    pub(crate) fn allocate(&self, fs: &mut Vfs, off: u64, end: u64) -> Result<(), Errno> {
         if self.flags & O_PATH != 0 || self.flags & O_ACCMODE == O_RDONLY { return Err(EBADF); }
         fs.backend_mut(&self.node).allocate(self.node.local(), off, end)
     }
-    pub(crate) fn setattr(&self, fs: &mut Vfs, attrs: SetAttr) -> Result<(), i32> { fs.backend_mut(&self.node).setattr(self.node.local(), attrs) }
+    pub(crate) fn setattr(&self, fs: &mut Vfs, attrs: SetAttr) -> Result<(), Errno> { fs.backend_mut(&self.node).setattr(self.node.local(), attrs) }
 
     pub(crate) fn rewind_dir(&mut self) { self.cursor = None; }
     pub(crate) fn is_fifo(&self) -> bool { matches!(self.data, OpenData::Fifo) }
 
-    fn source(&self, fs: &Vfs) -> Result<Source, i32> {
+    fn source(&self, fs: &Vfs) -> Result<Source, Errno> {
         if self.flags & O_PATH != 0 { return Err(EBADF); }
         if self.dir.is_none() { return Err(ENOTDIR); }
         match &self.data {
@@ -213,7 +213,7 @@ impl OpenNode {
     }
     pub(crate) fn needs_dir_source(&self) -> bool { self.cursor.is_none() }
 
-    pub(crate) fn stage(&mut self, fs: &Vfs, limit: usize, extra: Vec<HostDirent>) -> Result<(Vec<u8>, usize), i32> {
+    pub(crate) fn stage(&mut self, fs: &Vfs, limit: usize, extra: Vec<HostDirent>) -> Result<(Vec<u8>, usize), Errno> {
         if self.cursor.is_none() {
             let mut source = self.source(fs)?;
             if let Source::Virtual(it) = &mut source {

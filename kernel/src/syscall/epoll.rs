@@ -22,7 +22,7 @@ struct Watch {
 }
 
 impl Files {
-    pub(crate) fn refresh_epoll(&mut self) -> Result<(), i32> {
+    pub(crate) fn refresh_epoll(&mut self) -> Result<(), Errno> {
         if self.epoll_count == 0 { return Ok(()); }
         for i in 0..self.open_len() {
             let Some(Fd::Epoll(_)) = self.kind_at(i) else { continue; };
@@ -39,7 +39,7 @@ impl Epoll {
     pub fn forget(&mut self, open: usize) { self.watches.retain(|&(_, id), _| id != open); }
     pub fn readable(&self) -> bool { self.watches.values().any(|w| w.enabled && w.pending != 0) }
 
-    fn refresh(&mut self, files: &Files) -> Result<(), i32> {
+    fn refresh(&mut self, files: &Files) -> Result<(), Errno> {
         for (&(_, open), w) in self.watches.iter_mut().filter(|(_, w)| w.enabled) {
             let Some(fd) = files.kind_at(open) else { continue; };
             let (ready, _) = files.poll_kind(fd, w.flags as u16)?;

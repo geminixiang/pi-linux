@@ -1,6 +1,6 @@
 use super::Mapped;
+use crate::abi::{E2BIG, EINVAL, EIO, Errno};
 use crate::mm::Mm;
-use crate::mm::errno::{E2BIG, EIO, EINVAL};
 
 const ARG_LIMIT: usize = 2 * 1024 * 1024;
 const STRING_LIMIT: usize = 32 * 4096;
@@ -15,7 +15,7 @@ pub(super) struct Aux {
 
 pub(super) fn build(
     mm: &mut Mm, image: &Mapped, path: &[u8], argv: &[&[u8]], env: &[&[u8]], Aux { interp_base, ids, vdso }: Aux,
-) -> Result<(u64, Vec<u8>), i32> {
+) -> Result<(u64, Vec<u8>), Errno> {
     let mut total = argv.len().checked_add(env.len()).and_then(|n| n.checked_mul(8)).ok_or(E2BIG)?;
     for s in argv.iter().chain(env).copied().chain([path]) {
         if s.contains(&0) { return Err(EINVAL); }
@@ -25,12 +25,12 @@ pub(super) fn build(
     if total > ARG_LIMIT { return Err(E2BIG); }
 
     let (bottom, mut sp) = mm.map_stack()?;
-    fn put(mm: &mut Mm, sp: &mut u64, bottom: u64, bytes: &[u8]) -> Result<u64, i32> {
+    fn put(mm: &mut Mm, sp: &mut u64, bottom: u64, bytes: &[u8]) -> Result<u64, Errno> {
         *sp = sp.checked_sub(bytes.len() as u64).filter(|&a| a >= bottom).ok_or(E2BIG)?;
         mm.populate(*sp, bytes)?;
         Ok(*sp)
     }
-    fn string(mm: &mut Mm, sp: &mut u64, bottom: u64, bytes: &[u8]) -> Result<u64, i32> {
+    fn string(mm: &mut Mm, sp: &mut u64, bottom: u64, bytes: &[u8]) -> Result<u64, Errno> {
         put(mm, sp, bottom, &[0])?;
         put(mm, sp, bottom, bytes)
     }

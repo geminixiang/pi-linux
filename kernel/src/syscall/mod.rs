@@ -1,7 +1,7 @@
 use crate::abi::*;
 use crate::fs::{DirPath, OpenNode, SharedFile, Vfs};
 use crate::host::{HostWait, Stdio};
-use crate::mm::{Change, Mm, PAGE};
+use crate::mm::{Change, Fail, Mm, PAGE};
 use std::sync::Arc;
 
 mod files;
@@ -29,6 +29,9 @@ use pipe::Pipe;
 
 pub(crate) enum Outcome {
     Return(i64, Change),
+    /// The call was let to copy out beside running siblings and could not (`mm::Fail`).
+    /// It wrote nothing; the task loop runs it again with the siblings stopped.
+    RetryStopped,
     Exit(u8),
     Block,
     BlockUnlocked,
@@ -53,20 +56,20 @@ pub(crate) struct Syscalls {
 
 impl Syscalls {
     #[cfg(test)]
-    pub(crate) fn new() -> Result<(Self, Files), i32> {
+    pub(crate) fn new() -> Result<(Self, Files), Errno> {
         let mut files = Files::default();
         let syscalls = Self::with_stdio(&mut files, [0, 1, 2], false)?;
         Ok((syscalls, files))
     }
 
-    pub(crate) fn with_stdio(files: &mut Files, fds: [i32; 3], strict: bool) -> Result<Self, i32> {
+    pub(crate) fn with_stdio(files: &mut Files, fds: [i32; 3], strict: bool) -> Result<Self, Errno> {
         // Do not publish any descriptors to the instance until all three are ready.
         let stdio = fds.into_iter().enumerate().map(|(i, fd)| {
             if strict && fd == -1 { return Stdio::dev_null(i != 0).map(Some); }
             let s = Stdio::capture(fd)?;
             if strict && s.is_none() { return Err(EBADF); }
             Ok(s)
-        }).collect::<Result<Vec<_>, i32>>()?;
+        }).collect::<Result<Vec<_>, Errno>>()?;
         let fds = stdio.into_iter().map(|s| {
             s.map(|s| files.new_open(Fd::Host(Arc::new(s), Vec::new()), false))
         }).collect();
@@ -88,16 +91,16 @@ impl Syscalls {
         for desc in self.fds.drain(..).flatten() { files.release(desc, self.pid); }
     }
 
-    fn slot(&mut self, fd: u64) -> Result<&mut Option<Descriptor>, i32> {
+    fn slot(&mut self, fd: u64) -> Result<&mut Option<Descriptor>, Errno> {
         let slot = self.fds.get_mut(fd as u32 as usize).ok_or(EBADF)?;
         if slot.is_none() { Err(EBADF) } else { Ok(slot) }
     }
 
-    fn fd(&self, fd: u64) -> Result<Descriptor, i32> {
+    fn fd(&self, fd: u64) -> Result<Descriptor, Errno> {
         self.fds.get(fd as u32 as usize).and_then(|slot| *slot).ok_or(EBADF)
     }
 
-    fn dir<'a>(&'a self, files: &'a Files, fd: u64, path: &[u8]) -> Result<Option<&'a DirPath>, i32> {
+    fn dir<'a>(&'a self, files: &'a Files, fd: u64, path: &[u8]) -> Result<Option<&'a DirPath>, Errno> {
         if path.starts_with(b"/") { return Ok(None); }
         if fd as i32 == AT_FDCWD { return Ok(self.cwd.as_ref()); }
         if let Fd::File(f) = files.kind(self.fd(fd)?) {
@@ -110,26 +113,27 @@ impl Syscalls {
         if has_fact(nr, fact::EPOLL_TOUCH) && files.epoll_count != 0 {
             if let Ok(d) = self.fd(args[0]) { files.touch(d.open); }
         }
-        let r = match nr {
+        // An arm that never writes to guest memory fails with an errno only (`Fail::from`).
+        let r: Result<(u64, Change), Fail> = match nr {
             EXIT_GROUP => return Outcome::Exit(args[0] as u8),
             GETUID | GETEUID | GETGID | GETEGID | GETGROUPS | SETGROUPS | SETUID | SETGID | SETREUID
             | SETREGID | SETRESUID | SETRESGID | GETRESUID | GETRESGID => return self.creds.call(mm, nr, args).into(),
-            SETXATTR..=FREMOVEXATTR => Err(ENOTSUP),
+            SETXATTR..=FREMOVEXATTR => Err(ENOTSUP.into()),
             BRK => Ok(mm.brk_limited(args[0], self.limits.soft(rlimit::DATA))),
-            MUNMAP => mm.munmap(args[0], args[1]).map(|change| (0, change)),
-            MPROTECT => protection(args[2]).and_then(|p| mm.mprotect(args[0], args[1], p)).map(|change| (0, change)),
-            MMAP => self.mmap(files, mm, fs, args),
-            MREMAP => mm.mremap_limited(args[0], args[1], args[2], args[3] as u32, args[4], self.limits.soft(rlimit::DATA)),
-            MADVISE => mm.madvise(args[0], args[1], args[2] as u32).map(|ch| (0, ch)),
-            MSYNC => mm.msync(args[0], args[1], args[2] as u32).map(|()| (0, Change::default())),
+            MUNMAP => mm.munmap(args[0], args[1]).map(|change| (0, change)).map_err(Fail::from),
+            MPROTECT => protection(args[2]).and_then(|p| mm.mprotect(args[0], args[1], p)).map(|change| (0, change)).map_err(Fail::from),
+            MMAP => self.mmap(files, mm, fs, args).map_err(Fail::from),
+            MREMAP => mm.mremap_limited(args[0], args[1], args[2], args[3] as u32, args[4], self.limits.soft(rlimit::DATA)).map_err(Fail::from),
+            MADVISE => mm.madvise(args[0], args[1], args[2] as u32).map(|ch| (0, ch)).map_err(Fail::from),
+            MSYNC => mm.msync(args[0], args[1], args[2] as u32).map(|()| (0, Change::default())).map_err(Fail::from),
             SENDFILE | SPLICE | COPY_FILE_RANGE => return self.transfer(files, mm, fs, nr, args).into(),
             PIPE2 => return self.pipe2(files, mm, args[0], args[1] as u32).into(),
             SYS_READ | SYS_WRITE | READV | WRITEV | PREAD64 | PWRITE64 => return self.io_call(files, mm, fs, nr, args).into(),
-            EVENTFD2 => self.eventfd(files, args[0] as u32, args[1] as u32),
+            EVENTFD2 => self.eventfd(files, args[0] as u32, args[1] as u32).map_err(Fail::from),
             TIMERFD_CREATE | TIMERFD_GETTIME | TIMERFD_SETTIME => self.timerfd(files, mm, nr, args),
             EPOLL_CREATE1 | EPOLL_CTL | EPOLL_PWAIT | EPOLL_PWAIT2 => return self.epoll(files, mm, nr, args).into(),
             FLOCK => return self.flock(files, args[0], args[1] as u32).into(),
-            MEMFD_CREATE => self.memfd(files, mm, fs, args[0], args[1]),
+            MEMFD_CREATE => self.memfd(files, mm, fs, args[0], args[1]).map_err(Fail::from),
             GETRANDOM => io::getrandom(mm, args),
             // A hint: the host scheduler already runs every guest task on its own thread.
             SCHED_YIELD => Ok((0, Change::default())),
@@ -153,7 +157,8 @@ impl Syscalls {
         };
         match r {
             Ok((value, change)) => Outcome::Return(value as i64, change),
-            Err(errno) => Outcome::Return(-i64::from(errno), Change::default()),
+            Err(Fail::Errno(errno)) => Outcome::Return(errno.ret(), Change::default()),
+            Err(Fail::RetryStopped) => Outcome::RetryStopped,
         }
     }
 
@@ -174,7 +179,7 @@ impl Syscalls {
         Ok((fd as u64, Change::default()))
     }
 
-    fn file_call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, [a, b, c, d, e, _]: [u64; 6]) -> Result<(u64, Change), i32> {
+    fn file_call(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, nr: u64, [a, b, c, d, e, _]: [u64; 6]) -> Result<(u64, Change), Fail> {
         let value = match nr {
             IOCTL => {
                 self.fd(a)?;
@@ -187,11 +192,11 @@ impl Syscalls {
                         let nonblock = u64::from(O_NONBLOCK);
                         self.fcntl(files, a, F_SETFL, (old & !nonblock) | if i32::from_le_bytes(value) != 0 { nonblock } else { 0 })?
                     }
-                    TIOCGWINSZ => return Err(ENOTTY), // not a terminal
+                    TIOCGWINSZ => return Err(ENOTTY.into()), // not a terminal
                     // FICLONE, FICLONERANGE: no reflinks here, as on ext4.
-                    0x4004_9409 | 0x4020_940d => return Err(ENOTSUP),
+                    0x4004_9409 | 0x4020_940d => return Err(ENOTSUP.into()),
                     // What a file does not know is ENOTTY on Linux.
-                    _ => return Err(ENOTTY),
+                    _ => return Err(ENOTTY.into()),
                 }
             }
             CLOSE => { files.release(self.slot(a)?.take().unwrap(), self.pid); 0 }
@@ -201,8 +206,8 @@ impl Syscalls {
             NEWFSTATAT | STATX => {
                 // statx(dirfd, path, flags, mask, out); the mask is a request, the result says what is filled.
                 let (flags, sync) = if nr == STATX { (c as u32, AT_STATX_SYNC_TYPE) } else { (d as u32, 0) };
-                if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | AT_NO_AUTOMOUNT | sync) != 0 { return Err(EINVAL); }
-                if sync != 0 && flags & sync == sync { return Err(EINVAL); } // FORCE_SYNC and DONT_SYNC together
+                if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | AT_NO_AUTOMOUNT | sync) != 0 { return Err(EINVAL.into()); }
+                if sync != 0 && flags & sync == sync { return Err(EINVAL.into()); } // FORCE_SYNC and DONT_SYNC together
                 let path = if b == 0 && flags & AT_EMPTY_PATH != 0 { Vec::new() } else { user_path(mm, b)? };
                 let stat = if path.is_empty() && flags & AT_EMPTY_PATH != 0 && a as i32 != AT_FDCWD {
                     self.fstat(files, fs, a)?
@@ -220,7 +225,7 @@ impl Syscalls {
             FSTAT => return mm.copy_out(b, &self.fstat(files, fs, a)?.encode()).map(|change| (0, change)),
             LSEEK => self.lseek(files, fs, a, b as i64, c as u32)?,
             GETDENTS64 => {
-                let Fd::File(f) = files.kind_mut(self.fd(a)?) else { return Err(ENOTDIR); };
+                let Fd::File(f) = files.kind_mut(self.fd(a)?) else { return Err(ENOTDIR.into()); };
                 let extra = if f.needs_dir_source() && f.proc_fd_owner() == Some(self.pid) {
                     self.fds.iter().enumerate().filter_map(|(fd, slot)| slot.map(|_| crate::host::HostDirent {
                         ino: fd as u64 + 1, kind: 10, name: fd.to_string().into_bytes(),
@@ -238,12 +243,12 @@ impl Syscalls {
     }
 }
 
-fn protection(bits: u64) -> Result<u8, i32> {
+fn protection(bits: u64) -> Result<u8, Errno> {
     if bits as u32 & !7 != 0 { Err(EINVAL) } else { Ok(bits as u8) }
 }
 
 impl Syscalls {
-    fn mmap(&self, files: &Files, mm: &mut Mm, fs: &Vfs, [addr, len, prot, flags, fd, off]: [u64; 6]) -> Result<(u64, Change), i32> {
+    fn mmap(&self, files: &Files, mm: &mut Mm, fs: &Vfs, [addr, len, prot, flags, fd, off]: [u64; 6]) -> Result<(u64, Change), Errno> {
         if off % PAGE != 0 { return Err(EINVAL); }
         let flags = flags as u32;
         let prot = protection(prot)?;
@@ -266,7 +271,7 @@ impl Syscalls {
     }
 }
 
-pub(crate) fn user_path(mm: &mut Mm, mut ptr: u64) -> Result<Vec<u8>, i32> {
+pub(crate) fn user_path(mm: &mut Mm, mut ptr: u64) -> Result<Vec<u8>, Errno> {
     let mut path = Vec::new();
     let mut chunk = [0; PATH_MAX];
     while path.len() < PATH_MAX {

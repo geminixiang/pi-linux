@@ -56,7 +56,7 @@ fn drive(mut args: impl Iterator<Item = OsString>) -> Result<u8, String> {
             };
             let dns: Vec<_> = dns.iter().map(|s| s.as_bytes()).collect();
             let report = run(Options { root: Path::new(&root), store: store.as_deref().map(Path::new), raw_store, dns: &dns, interpreter: interp.as_ref().map(|a| a.as_bytes()), trace, regprof, log: &mut log }, &argv, env)
-                .map_err(|errno| format!("run {:?}: Linux errno {errno}", args[0]))?;
+                .map_err(|error| format!("run {:?}: {error}", args[0]))?;
             if stats {
                 eprint!("blocks={} bytes={}", report.blocks, report.bytes);
                 if cfg!(target_os = "android") { eprint!(" spawn_to_exit_ns={}", report.elapsed.as_nanos()); }

@@ -1,5 +1,5 @@
 //! Linux arm64 process dispositions and per-task signal state.
-use crate::{abi, mm::{Change, Mm}};
+use crate::{abi::{self, Errno}, mm::{Change, Fail, Mm}};
 use std::collections::VecDeque;
 
 mod altstack;
@@ -125,9 +125,9 @@ impl Actions {
         action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT != 0
     }
 
-    pub(crate) fn action(&mut self, mm: &mut Mm, [signo, new, old, size, ..]: [u64; 6]) -> Result<Change, i32> {
+    pub(crate) fn action(&mut self, mm: &mut Mm, [signo, new, old, size, ..]: [u64; 6]) -> Result<Change, Fail> {
         if size != 8 || !(1..=64).contains(&signo) || (new != 0 && matches!(signo as u8, SIGKILL | SIGSTOP)) {
-            return Err(abi::EINVAL);
+            return Err(abi::EINVAL.into());
         }
         let signo = signo as u8;
         let mut wire = [0; 32];
@@ -175,8 +175,8 @@ impl Signals {
         if let Some(mask) = self.wait_saved_mask.take() { self.mask = mask; }
     }
 
-    pub(crate) fn procmask(&mut self, mm: &mut Mm, [how, set, old, size, ..]: [u64; 6]) -> Result<Change, i32> {
-        if size != 8 { return Err(abi::EINVAL); }
+    pub(crate) fn procmask(&mut self, mm: &mut Mm, [how, set, old, size, ..]: [u64; 6]) -> Result<Change, Fail> {
+        if size != 8 { return Err(abi::EINVAL.into()); }
         let mut change = Change::default();
         let next = if set == 0 { self.mask } else {
             let mut value = [0; 8];
@@ -186,7 +186,7 @@ impl Signals {
                 0 => self.mask | value,
                 1 => self.mask & !value,
                 2 => value,
-                _ => return Err(abi::EINVAL),
+                _ => return Err(abi::EINVAL.into()),
             }
         };
         if old != 0 { change = mm.copy_out(old, &self.mask.to_le_bytes())?; }

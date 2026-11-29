@@ -1,13 +1,13 @@
 //! Host clocks used by both the syscall fallback and the guest vvar writer.
 use std::time::Duration;
-use crate::abi::EINVAL;
+use crate::abi::{Errno, EINVAL};
 
 // Darwin has no coarse clock IDs. Quantize timestamps there; the vvar
 // publisher updates at this cadence and the syscall uses the same resolution.
 #[cfg(target_os = "macos")]
 pub(crate) const COARSE_NS: u64 = 10_000_000;
 
-pub(crate) fn read(clock: u64, resolution: bool) -> Result<Duration, i32> {
+pub(crate) fn read(clock: u64, resolution: bool) -> Result<Duration, Errno> {
     let id = match clock {
         0 => libc::CLOCK_REALTIME,
         #[cfg(target_os = "macos")]

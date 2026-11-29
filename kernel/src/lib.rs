@@ -18,10 +18,11 @@ pub mod task;
 mod xl;
 mod api;
 
+pub use abi::Errno;
 pub use fs::store::Recovery;
 
 /// Replay and check a store while holding its exclusive lock. Repairs a torn
 /// journal tail, unreferenced objects and lengths according to the journal.
-pub fn fsck(path: &std::path::Path) -> Result<Recovery, i32> {
+pub fn fsck(path: &std::path::Path) -> Result<Recovery, Errno> {
     fs::store::StoreFs::fsck(path)
 }

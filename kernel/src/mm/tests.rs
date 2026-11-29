@@ -1,4 +1,5 @@
-use super::{Change, Code, EXEC, FLAGS, FLOOR, FileReader, FileSource, MAP_ANON, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, Mm, PAGE, READ, WRITE, errno};
+use crate::abi;
+use super::{Change, Code, EXEC, FLAGS, FLOOR, FileReader, FileSource, MAP_ANON, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, Mm, PAGE, READ, WRITE};
 
 #[test]
 fn additive_vm_changes_preserve_ptes_and_shared_arena_rules() {
@@ -35,7 +36,7 @@ fn data_limit_rejects_growth_but_preserves_existing_mappings() {
     mm.set_brk_start(FLOOR).unwrap();
     assert_eq!(mm.brk_limited(FLOOR + PAGE, 0).0, FLOOR);
     assert_eq!(mm.brk_limited(FLOOR + PAGE, PAGE).0, FLOOR + PAGE);
-    assert_eq!(mm.check_data_mapping(PAGE, None, PAGE), Err(errno::ENOMEM));
+    assert_eq!(mm.check_data_mapping(PAGE, None, PAGE), Err(abi::ENOMEM));
     assert_eq!(mm.check_data_mapping(PAGE, Some(FLOOR), PAGE), Ok(()));
     assert_eq!(mm.brk_limited(FLOOR + 2 * PAGE, PAGE).0, FLOOR + PAGE);
     assert_eq!(mm.brk_limited(FLOOR, 0).0, FLOOR);
@@ -46,14 +47,14 @@ fn data_limit_rejects_growth_but_preserves_existing_mappings() {
 fn anonymous_shared_pages_keep_identity_across_lazy_faults_and_vma_splits() {
     let mut parent = Mm::new(64 * PAGE as usize).unwrap();
     let flags = MAP_ANON | MAP_SHARED;
-    assert_eq!(parent.mmap(FLOOR, PAGE, READ | EXEC, flags), Err(errno::EINVAL));
+    assert_eq!(parent.mmap(FLOOR, PAGE, READ | EXEC, flags), Err(abi::EINVAL));
     let (base, _) = parent.mmap(FLOOR, 2 * PAGE, READ | WRITE, flags).unwrap();
     parent.copy_out(base, b"parent").unwrap();
     let mut child = parent.fork().unwrap();
     assert_eq!(child.pt.get(base) & !FLAGS, parent.pt.get(base) & !FLAGS);
     assert_eq!(child.pt.get(base + PAGE), 0);
     child.mprotect(base, PAGE, READ).unwrap();
-    assert_eq!(child.mprotect(base, 2 * PAGE, READ | EXEC), Err(errno::EINVAL));
+    assert_eq!(child.mprotect(base, 2 * PAGE, READ | EXEC), Err(abi::EINVAL));
     assert_eq!(child.vmas.prot(base), Some(READ));
     assert_eq!(child.vmas.prot(base + PAGE), Some(READ | WRITE));
     child.copy_out(base + PAGE, b"child!").unwrap();
@@ -279,11 +280,11 @@ fn failed_fork_preserves_parent_permissions_and_releases_partial_child() {
     let (a, _) = parent.mmap(0, PAGE, READ | WRITE, MAP_ANON | MAP_PRIVATE).unwrap();
     parent.copy_out(a, b"x").unwrap();
     // Four frames in parent, leaving a root and one branch frame for child.
-    assert!(matches!(parent.fork(), Err(super::errno::ENOMEM)));
+    assert!(matches!(parent.fork(), Err(super::abi::ENOMEM)));
     assert_ne!(parent.pt.get(a) & u64::from(WRITE), 0);
     let first = parent.empty_peer().unwrap();
     let second = first.empty_peer().unwrap();
-    assert!(matches!(second.empty_peer(), Err(super::errno::ENOMEM)));
+    assert!(matches!(second.empty_peer(), Err(super::abi::ENOMEM)));
     assert_eq!(first.pt.get(a), 0);
     drop(second);
     assert!(first.empty_peer().is_ok());
@@ -298,7 +299,7 @@ fn out_of_memory_across_cow_boundary_changes_neither_pte() {
     parent.protect_code(split).unwrap();
     let child = parent.fork().unwrap();
     let before = [parent.pt.get(split), parent.pt.get(split + 1)];
-    assert_eq!(parent.copy_out(split, b"xy"), Err(super::errno::ENOMEM));
+    assert_eq!(parent.copy_out(split, b"xy"), Err(super::abi::ENOMEM.into()));
     assert_eq!([parent.pt.get(split), parent.pt.get(split + 1)], before);
     let mut data = [0; 2];
     parent.copy_in(split, &mut data).unwrap();

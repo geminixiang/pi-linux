@@ -2,7 +2,7 @@ use super::*;
 use crate::abi::*;
 
 impl Kernel {
-    pub(super) fn groups(&mut self, caller: u32, nr: u64, a: i32, b: i32) -> Result<u32, i32> {
+    pub(super) fn groups(&mut self, caller: u32, nr: u64, a: i32, b: i32) -> Result<u32, Errno> {
         let id = if a == 0 { caller } else { a as u32 };
         let group = self.procs[&caller].group;
         let session = self.procs[&caller].session;

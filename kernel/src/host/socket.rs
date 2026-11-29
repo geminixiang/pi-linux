@@ -20,11 +20,11 @@ impl AsRawFd for Socket {
     fn as_raw_fd(&self) -> i32 { self.fd.as_raw_fd() }
 }
 
-fn result(rc: i32) -> Result<(), i32> { if rc < 0 { Err(errno()) } else { Ok(()) } }
-fn size(rc: libc::ssize_t) -> Result<usize, i32> { if rc < 0 { Err(errno()) } else { Ok(rc as usize) } }
+fn result(rc: i32) -> Result<(), Errno> { if rc < 0 { Err(errno()) } else { Ok(()) } }
+fn size(rc: libc::ssize_t) -> Result<usize, Errno> { if rc < 0 { Err(errno()) } else { Ok(rc as usize) } }
 
 impl Socket {
-    fn adopt(fd: i32) -> Result<Arc<Self>, i32> {
+    fn adopt(fd: i32) -> Result<Arc<Self>, Errno> {
         result(fd)?;
         let socket = Self {
             fd: unsafe { OwnedFd::from_raw_fd(fd) },
@@ -40,7 +40,7 @@ impl Socket {
         Ok(Arc::new(socket))
     }
 
-    pub(crate) fn new(domain: i32, kind: i32, proto: i32) -> Result<Arc<Self>, i32> {
+    pub(crate) fn new(domain: i32, kind: i32, proto: i32) -> Result<Arc<Self>, Errno> {
         let family = match domain { 2 => libc::AF_INET, 10 => libc::AF_INET6, _ => return Err(EAFNOSUPPORT) };
         let kind = match (kind, proto) {
             (1, 0 | 6) => libc::SOCK_STREAM, (2, 0 | 17) => libc::SOCK_DGRAM,
@@ -51,19 +51,19 @@ impl Socket {
         Self::adopt(unsafe { libc::socket(family, kind, proto) })
     }
 
-    pub(crate) fn bind(&self, addr: &Address) -> Result<(), i32> {
+    pub(crate) fn bind(&self, addr: &Address) -> Result<(), Errno> {
         result(unsafe { libc::bind(self.as_raw_fd(), addr.ptr(), addr.len()) })
     }
 
-    pub(crate) fn connect(&self, addr: &Address) -> Result<(), i32> {
+    pub(crate) fn connect(&self, addr: &Address) -> Result<(), Errno> {
         result(unsafe { libc::connect(self.as_raw_fd(), addr.ptr(), addr.len()) })
     }
 
-    pub(crate) fn listen(&self, backlog: i32) -> Result<(), i32> {
+    pub(crate) fn listen(&self, backlog: i32) -> Result<(), Errno> {
         result(unsafe { libc::listen(self.as_raw_fd(), backlog.max(0)) })
     }
 
-    pub(crate) fn accept(&self) -> Result<(Arc<Self>, Address), i32> {
+    pub(crate) fn accept(&self) -> Result<(Arc<Self>, Address), Errno> {
         let mut addr = Address::empty();
         let (ptr, len) = addr.output();
         #[cfg(target_os = "macos")]
@@ -73,7 +73,7 @@ impl Socket {
         Ok((Self::adopt(fd)?, addr))
     }
 
-    pub(crate) fn name(&self, peer: bool) -> Result<Address, i32> {
+    pub(crate) fn name(&self, peer: bool) -> Result<Address, Errno> {
         let mut addr = Address::empty();
         let (ptr, len) = addr.output();
         let op = if peer { libc::getpeername } else { libc::getsockname };
@@ -81,12 +81,12 @@ impl Socket {
         Ok(addr)
     }
 
-    pub(crate) fn shutdown(&self, how: i32) -> Result<(), i32> {
+    pub(crate) fn shutdown(&self, how: i32) -> Result<(), Errno> {
         let how = match how { 0 => libc::SHUT_RD, 1 => libc::SHUT_WR, 2 => libc::SHUT_RDWR, _ => return Err(EINVAL) };
         result(unsafe { libc::shutdown(self.as_raw_fd(), how) })
     }
 
-    pub(crate) fn send(&self, data: &[u8], addr: Option<&Address>, flags: u32) -> Result<usize, i32> {
+    pub(crate) fn send(&self, data: &[u8], addr: Option<&Address>, flags: u32) -> Result<usize, Errno> {
         let (ptr, len) = addr.map_or((std::ptr::null(), 0), |a| (a.ptr(), a.len()));
         #[allow(unused_mut, reason = "Android adds MSG_NOSIGNAL below; Darwin sets SO_NOSIGPIPE instead")]
         let mut host = (if flags & 1 != 0 { libc::MSG_OOB } else { 0 }) |
@@ -97,7 +97,7 @@ impl Socket {
         size(unsafe { libc::sendto(self.as_raw_fd(), data.as_ptr().cast(), data.len(), host, ptr, len) })
     }
 
-    pub(crate) fn recv(&self, data: &mut [u8], flags: u32) -> Result<(usize, Address, u32), i32> {
+    pub(crate) fn recv(&self, data: &mut [u8], flags: u32) -> Result<(usize, Address, u32), Errno> {
         let mut addr = Address::empty();
         let (ptr, len) = addr.output();
         let mut iov = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
@@ -116,5 +116,5 @@ impl Socket {
         Ok((n, addr, out_flags))
     }
 
-    pub(crate) fn ready(&self, events: u16) -> Result<u16, i32> { stdio::ready(self.as_raw_fd(), events) }
+    pub(crate) fn ready(&self, events: u16) -> Result<u16, Errno> { stdio::ready(self.as_raw_fd(), events) }
 }

@@ -32,7 +32,7 @@ impl Instance {
     }
 
     pub(super) fn clone_thread(self: &Arc<Self>, k: &mut Kernel, tid: u32, parent: &Task,
-        [flags, stack, ptid, tls, ctid, _]: [u64; 6]) -> Result<u32, i32> {
+        [flags, stack, ptid, tls, ctid, _]: [u64; 6]) -> Result<u32, Errno> {
         if flags & REQUIRED != REQUIRED || flags & !ALLOWED != 0 || stack == 0 { return Err(EINVAL); }
         if self.regprof || !k.has_task_capacity(self.config.max_tasks) { return Err(EAGAIN); }
         let child = k.next_pid;

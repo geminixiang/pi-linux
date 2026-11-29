@@ -3,7 +3,29 @@ use std::any::Any;
 use std::fs::File;
 use super::held::Held;
 
-pub(crate) const FAILED: i32 = 4098;
+/// Why a call on an instance did not succeed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The instance has failed or is closing and runs nothing more (pilinux.h: PL_E_FAILED).
+    /// `Instance::failure` has the reason.
+    Failed,
+    /// The guest kernel answered with a Linux errno.
+    Errno(Errno),
+}
+
+impl From<Errno> for Error {
+    fn from(errno: Errno) -> Self { Self::Errno(errno) }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed => f.write_str("instance closed or failed"),
+            Self::Errno(errno) => write!(f, "Linux errno {errno}"),
+        }
+    }
+}
+
 /// The kinds of `pl_test_fault` (PL_TEST_PANIC and PL_TEST_WILD in pilinux.h).
 pub(crate) const TEST_PANIC: i32 = 1;
 pub(crate) const TEST_WILD: i32 = 2;
@@ -62,7 +84,7 @@ pub(crate) struct Proc {
 }
 
 impl Instance {
-    pub(crate) fn new(mut fs: Vfs, setup: Setup<'_>) -> Result<Arc<Self>, i32> {
+    pub(crate) fn new(mut fs: Vfs, setup: Setup<'_>) -> Result<Arc<Self>, Errno> {
         let Setup { system, interpreter: interp, trace, regprof, config, log: log_fd } = setup;
         let pool = crate::mm::Mm::new(config.ram_bytes)?;
         if system { fs.attach_system(&pool, config.ram_bytes)?; }
@@ -83,14 +105,14 @@ impl Instance {
         Ok(inst)
     }
 
-    pub(crate) fn spawn(self: &Arc<Self>, command: Command<'_>) -> Result<Proc, i32> {
+    pub(crate) fn spawn(self: &Arc<Self>, command: Command<'_>) -> Result<Proc, Error> {
         let Command { argv, env, cwd, stdio: fds, strict_stdio: strict, measure_cpu } = command;
         let _worker = self.profiler.as_ref().and_then(|p| p.worker());
         let _phase = profile::scope(profile::SYSCALL + abi::EXECVE as usize);
         let path = *argv.first().ok_or(abi::EINVAL)?;
         let mut k = self.lock_at(|| profile::lock::Caller::Spawn);
         Self::live(&k)?;
-        if !k.has_task_capacity(self.config.max_tasks) { return Err(abi::EAGAIN); }
+        if !k.has_task_capacity(self.config.max_tasks) { return Err(abi::EAGAIN.into()); }
         let id = k.next_pid;
         let next = id.checked_add(1).filter(|n| *n <= i32::MAX as u32).ok_or(abi::EAGAIN)?;
         k.fs.set_pid(id);
@@ -114,7 +136,7 @@ impl Instance {
         if Self::worker(id).spawn(move || inst.run_task(id)).is_err() {
             let mut syscalls = syscalls;
             syscalls.close_all(&mut k.files);
-            return Err(abi::EAGAIN);
+            return Err(abi::EAGAIN.into());
         }
         let image = image.map_mm(|mm| k.spaces.insert(mm, arena));
         let task = Task { image, state, deadline: None, fifo_wait: None, clear_child_tid: 0 };
@@ -139,7 +161,7 @@ impl Instance {
         std::thread::Builder::new().name(format!("pl-{pid}")).stack_size(512 * 1024)
     }
 
-    pub(crate) fn close(&self) -> Result<(), i32> {
+    pub(crate) fn close(&self) -> Result<(), Errno> {
         let _worker = self.profiler.as_ref().and_then(|p| p.worker());
         let mut k = self.lock_at(|| profile::lock::Caller::Close);
         k.stopping = true;
@@ -197,27 +219,27 @@ impl Instance {
 
     pub(crate) fn failure(&self) -> Option<String> { self.lock().failure.clone() }
 
-    pub(crate) fn check(&self) -> Result<(), i32> { Self::live(&self.lock()) }
+    pub(crate) fn check(&self) -> Result<(), Error> { Self::live(&self.lock()) }
 
-    pub(crate) fn test_pool(&self, audit: bool) -> Result<[u64; 2], i32> {
+    pub(crate) fn test_pool(&self, audit: bool) -> Result<[u64; 2], Error> {
         let k = self.lock();
         Self::live(&k)?;
-        if !k.threads.is_empty() { return Err(abi::EBUSY); }
+        if !k.threads.is_empty() { return Err(abi::EBUSY.into()); }
         let used = if audit { k.pool.audit_idle_pool(k.vdso.as_ref().map(|v| v.frame()))? * crate::mm::PAGE as usize }
                    else { k.pool.pool_bounds().1 - k.pool.pool_free() };
         Ok([used as u64, k.pool.peak_pool_bytes() as u64])
     }
 
-    pub(crate) fn with_fs<T>(&self, f: impl FnOnce(&mut Vfs) -> Result<T, i32>) -> Result<T, i32> {
+    pub(crate) fn with_fs<T>(&self, f: impl FnOnce(&mut Vfs) -> Result<T, Errno>) -> Result<T, Error> {
         let mut k = self.lock();
         Self::live(&k)?;
         k.maintain_store()?;
-        f(&mut k.fs)
+        Ok(f(&mut k.fs)?)
     }
 }
 
 impl Kernel {
-    pub(super) fn maintain_store(&mut self) -> Result<(), i32> {
+    pub(super) fn maintain_store(&mut self) -> Result<(), Errno> {
         let periodic = self.store_sync.elapsed() >= Duration::from_secs(1);
         self.fs.maintain(periodic)?;
         if periodic { self.store_sync = Instant::now(); }
@@ -227,8 +249,8 @@ impl Kernel {
 
 impl Instance {
 
-    fn live(k: &Kernel) -> Result<(), i32> {
-        if k.failure.is_some() || k.stopping { Err(FAILED) } else { Ok(()) }
+    fn live(k: &Kernel) -> Result<(), Error> {
+        if k.failure.is_some() || k.stopping { Err(Error::Failed) } else { Ok(()) }
     }
 
     pub(super) fn recover<T>(&self, r: std::sync::LockResult<T>, guard: impl FnOnce(&mut T) -> &mut Kernel) -> T {
@@ -289,12 +311,12 @@ impl Instance {
 }
 
 impl Proc {
-    pub(crate) fn wait(&self, timeout: Option<Duration>) -> Result<i32, i32> {
+    pub(crate) fn wait(&self, timeout: Option<Duration>) -> Result<i32, Error> {
         let inst = &self.instance;
         let mut k = inst.lock_at(|| profile::lock::Caller::Wait);
         let start = Instant::now();
         loop {
-            if k.failure.is_some() { return Err(FAILED); }
+            if k.failure.is_some() { return Err(Error::Failed); }
             let status = self.done.status.load(Relaxed);
             if status != RUNNING { return Ok(status); }
             k = if let Some(timeout) = timeout {
@@ -304,11 +326,11 @@ impl Proc {
         }
     }
 
-    pub(crate) fn cpu_ns(&self) -> Result<u64, i32> {
+    pub(crate) fn cpu_ns(&self) -> Result<u64, Errno> {
         self.done.cpu_ns.as_ref().map(|v| v.load(Relaxed)).filter(|&ns| ns != u64::MAX).ok_or(abi::EIO)
     }
 
-    pub(crate) fn kill(&self, signo: u8) -> Result<(), i32> {
+    pub(crate) fn kill(&self, signo: u8) -> Result<(), Error> {
         let inst = &self.instance;
         let mut k = inst.lock();
         Instance::live(&k)?;
@@ -319,7 +341,7 @@ impl Proc {
             if signo != 0 { k.post_process(pid, Event::simple(signo)); }
         }
         inst.wake.notify_all();
-        if found { Ok(()) } else { Err(abi::ESRCH) }
+        if found { Ok(()) } else { Err(abi::ESRCH.into()) }
     }
 }
 
@@ -341,7 +363,7 @@ impl Instance {
         }
     }
 
-    pub(crate) fn test_fault(self: &Arc<Self>, kind: i32) -> Result<(), i32> {
+    pub(crate) fn test_fault(self: &Arc<Self>, kind: i32) -> Result<(), Error> {
         self.check()?;
         let inst = self.clone();
         Self::worker(0).spawn(move || {
@@ -355,18 +377,18 @@ impl Instance {
                     match unsafe { xl::xl_test_wild(state.cpu.as_ptr(), &mut detail) } {
                         xl::GUARD_FAULT => {
                             inst.fail(format!("fault guard caught host signal {detail} in generated code"));
-                            Err(FAILED)
+                            Err(Error::Failed)
                         }
-                        xl::HOST_ERROR => Err(crate::host::map_error(std::io::Error::from_raw_os_error(detail))),
-                        _ => Err(abi::EIO),
+                        xl::HOST_ERROR => Err(crate::host::map_error(std::io::Error::from_raw_os_error(detail)).into()),
+                        _ => Err(abi::EIO.into()),
                     }
                 }
-                _ => Err(abi::EINVAL),
+                _ => Err(abi::EINVAL.into()),
             }));
             match result {
                 Ok(r) => r,
-                Err(panic) => { inst.fail(panic_message(&panic)); Err(FAILED) }
+                Err(panic) => { inst.fail(panic_message(&panic)); Err(Error::Failed) }
             }
-        }).map_err(|_| abi::EAGAIN)?.join().map_err(|_| FAILED)?
+        }).map_err(|_| abi::EAGAIN)?.join().map_err(|_| Error::Failed)?
     }
 }

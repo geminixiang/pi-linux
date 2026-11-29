@@ -23,7 +23,7 @@ fn emulated(level: i32, name: i32) -> Option<(usize, i32)> {
     })
 }
 
-fn option(level: i32, name: i32) -> Result<(i32, i32), i32> {
+fn option(level: i32, name: i32) -> Result<(i32, i32), Errno> {
     Ok(match (level, name) {
         (1, 2) => (libc::SOL_SOCKET, libc::SO_REUSEADDR),
         (1, 3) => (libc::SOL_SOCKET, libc::SO_TYPE),
@@ -56,11 +56,11 @@ fn option(level: i32, name: i32) -> Result<(i32, i32), i32> {
 }
 
 impl Socket {
-    pub(super) fn set_int(&self, level: i32, name: i32, value: i32) -> Result<(), i32> {
+    pub(super) fn set_int(&self, level: i32, name: i32, value: i32) -> Result<(), Errno> {
         result(unsafe { libc::setsockopt(self.as_raw_fd(), level, name, (&raw const value).cast(), 4) })
     }
 
-    pub(crate) fn set_option(&self, level: i32, name: i32, value: i32) -> Result<(), i32> {
+    pub(crate) fn set_option(&self, level: i32, name: i32, value: i32) -> Result<(), Errno> {
         #[cfg(target_os = "macos")]
         if let Some((slot, max)) = emulated(level, name) {
             let value = if max == 1 { i32::from(value != 0) } else if (0..=max).contains(&value) { value } else { return Err(EINVAL) };
@@ -71,7 +71,19 @@ impl Socket {
         self.set_int(host_level, host_name, value)
     }
 
-    pub(crate) fn get_option(&self, level: i32, name: i32) -> Result<i32, i32> {
+    /// SO_ERROR: the socket's pending error, which the read clears.
+    pub(crate) fn take_error(&self) -> Result<Option<Errno>, Errno> {
+        let mut value: i32 = 0;
+        let mut len = 4;
+        result(unsafe { libc::getsockopt(self.as_raw_fd(), libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut value).cast(), &mut len) })?;
+        Ok(Self::pending_error(value))
+    }
+
+    fn pending_error(host: i32) -> Option<Errno> {
+        (host != 0).then(|| super::super::map_error(std::io::Error::from_raw_os_error(host)))
+    }
+
+    pub(crate) fn get_option(&self, level: i32, name: i32) -> Result<i32, Errno> {
         #[cfg(target_os = "macos")]
         if let Some((slot, _)) = emulated(level, name) { return Ok(self.emulated[slot].load(Relaxed)); }
         let (host_level, host_name) = option(level, name)?;
@@ -79,7 +91,7 @@ impl Socket {
         let mut len = 4;
         result(unsafe { libc::getsockopt(self.as_raw_fd(), host_level, host_name, (&raw mut value).cast(), &mut len) })?;
         Ok(match (level, name) {
-            (1, 4) if value != 0 => super::super::map_error(std::io::Error::from_raw_os_error(value)),
+            (1, 4) => Self::pending_error(value).map_or(0, Errno::number),
             (1, 2 | 6 | 9 | 15) | (6, 1 | 3) | (0, 11) | (41, 25 | 26) => i32::from(value != 0),
             _ => value,
         })

@@ -1,5 +1,6 @@
+use crate::abi;
 use super::*;
-use crate::mm::{Mm, FLAGS, FLOOR, READ, WRITE, EXEC, FILE_BUS, FileReader, FileSource, errno};
+use crate::mm::{Mm, FLAGS, FLOOR, READ, WRITE, EXEC, Fault, FileReader, FileSource};
 
 fn file(size: u64, test: &str) -> File {
     let path = std::env::temp_dir().join(format!("pl-live-{}-{test}", std::process::id()));
@@ -95,7 +96,7 @@ fn reclaim_prefers_idle_live_then_snapshot_and_never_takes_mapped_frames() {
     let b = pool.alloc().unwrap();
     assert_eq!((pool.live.len(), pool.snapshot_count()), (1, 0));
     assert_eq!(pool.live[&live.key(0)], mapped);
-    assert_eq!(pool.alloc(), Err(errno::ENOMEM));
+    assert_eq!(pool.alloc(), Err(abi::ENOMEM));
     pool.release(a);
     pool.release(b);
 }
@@ -107,11 +108,14 @@ fn first_fault_past_eof_is_bus_even_if_a_peer_retains_the_page() {
     let file = live(&a, 2 * PAGE, "eof");
     a.mmap_live(FLOOR, 3 * PAGE, READ, true, file.clone(), 0, false).unwrap();
     b.mmap_live(FLOOR, 3 * PAGE, READ, true, file.clone(), 0, false).unwrap();
-    assert_eq!(a.fault(FLOOR + 2 * PAGE, READ), Err(FILE_BUS));
+    assert_eq!(a.fault(FLOOR + 2 * PAGE, READ), Err(Fault::BeyondEof));
     a.fault(FLOOR + PAGE, READ).unwrap();
     file.size.store(PAGE, Relaxed); // unchanged zero page models a retained truncated tail
     assert!(a.fault(FLOOR + PAGE, READ).is_ok());
-    assert_eq!(b.fault(FLOOR + PAGE, READ), Err(FILE_BUS));
-    assert_eq!(b.copy_in(FLOOR + PAGE, &mut [0]), Err(errno::EFAULT));
+    assert_eq!(b.fault(FLOOR + PAGE, READ), Err(Fault::BeyondEof));
+    assert_eq!(b.copy_in(FLOOR + PAGE, &mut [0]), Err(abi::EFAULT));
+    // The kernel's own read of a futex word there is a failed copy too. It used to hand the
+    // guest the fault's internal number, -4097 in x0.
+    assert_eq!(b.futex_value(FLOOR + PAGE), Err(abi::EFAULT));
     assert_eq!(b.pt.get(FLOOR + PAGE), 0);
 }

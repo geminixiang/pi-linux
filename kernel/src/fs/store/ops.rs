@@ -1,18 +1,18 @@
 use super::table::*;
-use crate::abi;
+use crate::abi::{self, Errno};
 
 pub(in crate::fs) fn entry(dir: u64, name: &[u8], ino: u64) -> Edit {
     Edit::Entry { dir, name: name.to_vec(), ino }
 }
 
 impl Table {
-    fn changed_dir(&self, ino: u64, now: Time) -> Result<Attr, i32> {
+    fn changed_dir(&self, ino: u64, now: Time) -> Result<Attr, Errno> {
         let mut a = self.attr(ino)?.clone();
         a.times[1..].fill(now);
         Ok(a)
     }
 
-    pub fn create(&self, dir: u64, name: &[u8], attr: Attr) -> Result<Vec<Edit>, i32> {
+    pub fn create(&self, dir: u64, name: &[u8], attr: Attr) -> Result<Vec<Edit>, Errno> {
         if self.live_dir(dir, name)?.contains_key(name) { return Err(abi::EEXIST); }
         if self.next == u64::MAX { return Err(abi::ENOSPC); }
         let mut parent = self.changed_dir(dir, attr.times[2])?;
@@ -22,7 +22,7 @@ impl Table {
         Ok(vec![Edit::Put(self.next, attr), entry(dir, name, self.next), Edit::Put(dir, parent)])
     }
 
-    pub fn link(&self, ino: u64, dir: u64, name: &[u8], now: Time) -> Result<Vec<Edit>, i32> {
+    pub fn link(&self, ino: u64, dir: u64, name: &[u8], now: Time) -> Result<Vec<Edit>, Errno> {
         let mut a = self.attr(ino)?.clone();
         if a.kind() == DIR { return Err(abi::EPERM); }
         if a.links == 0 { return Err(abi::ENOENT); }
@@ -32,7 +32,7 @@ impl Table {
         Ok(vec![entry(dir, name, ino), Edit::Put(ino, a), Edit::Put(dir, self.changed_dir(dir, now)?)])
     }
 
-    pub fn unlink(&self, dir: u64, name: &[u8], rmdir: bool, now: Time) -> Result<Vec<Edit>, i32> {
+    pub fn unlink(&self, dir: u64, name: &[u8], rmdir: bool, now: Time) -> Result<Vec<Edit>, Errno> {
         let ino = *self.live_dir(dir, name)?.get(name).ok_or(abi::ENOENT)?;
         let is_dir = self.attr(ino)?.kind() == DIR;
         if is_dir != rmdir { return Err(if is_dir { abi::EISDIR } else { abi::ENOTDIR }); }
@@ -42,7 +42,7 @@ impl Table {
         Ok(vec![entry(dir, name, 0), Edit::Put(ino, a), Edit::Put(dir, p)])
     }
 
-    fn detached(&self, ino: u64, now: Time) -> Result<Attr, i32> {
+    fn detached(&self, ino: u64, now: Time) -> Result<Attr, Errno> {
         let mut a = self.attr(ino)?.clone();
         if a.kind() == DIR {
             if !self.names(ino)?.is_empty() { return Err(abi::ENOTEMPTY); }
@@ -54,7 +54,7 @@ impl Table {
         Ok(a)
     }
 
-    pub fn rename(&self, from: u64, src: &[u8], to: u64, dst: &[u8], now: Time) -> Result<Vec<Edit>, i32> {
+    pub fn rename(&self, from: u64, src: &[u8], to: u64, dst: &[u8], now: Time) -> Result<Vec<Edit>, Errno> {
         let ino = *self.live_dir(from, src)?.get(src).ok_or(abi::ENOENT)?;
         let old = self.live_dir(to, dst)?.get(dst).copied();
         if old == Some(ino) { return Ok(Vec::new()); }

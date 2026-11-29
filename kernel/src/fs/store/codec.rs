@@ -1,5 +1,5 @@
 use super::table::{Attr, Edit, Table, Time};
-use crate::abi;
+use crate::abi::{self, Errno};
 
 pub(super) const JOURNAL_MAGIC: &[u8; 4] = b"PLJ1";
 pub(super) const SNAP_MAGIC: &[u8; 4] = b"PLS1";
@@ -66,14 +66,14 @@ impl Decode<'_> {
             _ => None,
         }
     }
-    fn edits(&mut self) -> Result<Vec<Edit>, i32> {
+    fn edits(&mut self) -> Result<Vec<Edit>, Errno> {
         let mut edits = Vec::new();
         while !self.0.is_empty() { edits.push(self.edit().ok_or(abi::EIO)?); }
         Ok(edits)
     }
 }
 
-pub(super) fn record(seq: u64, edits: &[Edit]) -> Result<Vec<u8>, i32> {
+pub(super) fn record(seq: u64, edits: &[Edit]) -> Result<Vec<u8>, Errno> {
     let mut e = Encode(JOURNAL_MAGIC.to_vec());
     e.u32(0);
     e.u64(seq);
@@ -91,7 +91,7 @@ pub(super) fn record(seq: u64, edits: &[Edit]) -> Result<Vec<u8>, i32> {
 }
 
 // None denotes a torn tail, including a partial length or CRC.
-pub(super) fn read_record(bytes: &[u8]) -> Result<Option<(usize, u64, Vec<Edit>)>, i32> {
+pub(super) fn read_record(bytes: &[u8]) -> Result<Option<(usize, u64, Vec<Edit>)>, Errno> {
     let mut d = Decode(bytes);
     if d.take(4) != Some(JOURNAL_MAGIC.as_slice()) { return Ok(None); }
     let Some(len) = d.u32().map(|n| n as usize).filter(|n| (20..=MAX_RECORD).contains(n)) else { return Ok(None); };
@@ -115,7 +115,7 @@ pub(super) fn snapshot(seq: u64, table: &Table) -> Vec<u8> {
     e.0
 }
 
-pub(super) fn read_snapshot(bytes: &[u8]) -> Result<(u64, Table), i32> {
+pub(super) fn read_snapshot(bytes: &[u8]) -> Result<(u64, Table), Errno> {
     let (body, sum) = bytes.split_at_checked(bytes.len().saturating_sub(4)).ok_or(abi::EIO)?;
     if crc(body).to_le_bytes() != sum { return Err(abi::EIO); }
     let mut d = Decode(body);

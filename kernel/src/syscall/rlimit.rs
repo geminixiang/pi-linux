@@ -27,7 +27,7 @@ impl Default for Limits {
 impl Limits {
     pub fn soft(&self, resource: usize) -> u64 { self.0[resource].soft }
 
-    pub fn update(&mut self, mm: &mut Mm, resource: u64, new: u64, old: u64) -> Result<Change, i32> {
+    pub fn update(&mut self, mm: &mut Mm, resource: u64, new: u64, old: u64) -> Result<Change, Fail> {
         let resource = resource as u32 as usize;
         let slot = self.0.get_mut(resource).ok_or(EINVAL)?;
         let next = if new == 0 { None } else {
@@ -35,8 +35,8 @@ impl Limits {
             mm.copy_in(new, &mut wire)?;
             let soft = u64::from_le_bytes(wire[..8].try_into().unwrap());
             let hard = u64::from_le_bytes(wire[8..].try_into().unwrap());
-            if soft > hard { return Err(EINVAL); }
-            if hard > slot.hard { return Err(EPERM); }
+            if soft > hard { return Err(EINVAL.into()); }
+            if hard > slot.hard { return Err(EPERM.into()); }
             Some(Limit { soft, hard })
         };
         let change = if old == 0 { Change::default() } else {

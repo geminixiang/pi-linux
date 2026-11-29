@@ -1,7 +1,7 @@
 //! Host paths are trusted only at mount creation. All lookup takes place
 //! relative to open directories and only the VFS walker follows symlinks.
 use super::{Fs, Node, OpenData, S_IFDIR, S_IFMT, S_IFREG};
-use crate::{abi::{self, Stat}, host::{self, HostFile}};
+use crate::{abi::{self, Errno, Stat}, host::{self, HostFile}};
 use std::{ffi::CString, path::Path, sync::Arc};
 
 pub(super) struct HostFs { root: HostNode, no_mode: bool }
@@ -19,7 +19,7 @@ impl HostNode {
         Self { dirs, parents, name: c".".into(), directory: true }
     }
     fn parent(&self) -> &HostFile { self.dirs.last().unwrap() }
-    fn descend(&self) -> Result<Vec<Arc<HostFile>>, i32> {
+    fn descend(&self) -> Result<Vec<Arc<HostFile>>, Errno> {
         if !self.directory { return Err(abi::ENOTDIR); }
         let mut dirs = self.dirs.clone();
         if self.name.as_c_str() != c"." {
@@ -30,7 +30,7 @@ impl HostNode {
 }
 
 impl HostFs {
-    pub fn new_mode(path: &Path, no_mode: bool) -> Result<Self, i32> {
+    pub fn new_mode(path: &Path, no_mode: bool) -> Result<Self, Errno> {
         Ok(Self { root: HostNode::at(vec![Arc::new(host::open_root(path)?)], Vec::new()), no_mode })
     }
 }
@@ -40,13 +40,13 @@ pub(super) fn project(mut stat: Stat, no_mode: bool) -> Stat {
     stat
 }
 
-fn host(n: &Node) -> Result<&HostNode, i32> { if let Node::Host(n) = n { Ok(n) } else { Err(abi::EIO) } }
+fn host(n: &Node) -> Result<&HostNode, Errno> { if let Node::Host(n) = n { Ok(n) } else { Err(abi::EIO) } }
 
 impl Fs for HostFs {
     fn fs_type(&self) -> &'static str { "hostfs" }
     fn root(&self) -> Node { Node::Host(self.root.clone()) }
 
-    fn lookup(&self, dir: &Node, name: &[u8]) -> Result<Node, i32> {
+    fn lookup(&self, dir: &Node, name: &[u8]) -> Result<Node, Errno> {
         let n = host(dir)?;
         if !n.directory { return Err(abi::ENOTDIR); }
         let mut parents = n.parents.clone();
@@ -63,18 +63,18 @@ impl Fs for HostFs {
         Ok(Node::Host(HostNode { dirs, parents, name, directory: st.mode & S_IFMT == S_IFDIR }))
     }
 
-    fn getattr(&self, node: &Node) -> Result<Stat, i32> {
+    fn getattr(&self, node: &Node) -> Result<Stat, Errno> {
         let n = host(node)?;
         let st = if n.name.as_c_str() == c"." { n.parent().stat() } else { host::stat_at(n.parent(), &n.name) }?;
         Ok(project(st, self.no_mode))
     }
 
-    fn readlink(&self, node: &Node) -> Result<Vec<u8>, i32> {
+    fn readlink(&self, node: &Node) -> Result<Vec<u8>, Errno> {
         let n = host(node)?;
         host::read_link_at(n.parent(), &n.name)
     }
 
-    fn open(&self, node: Node, ty: u32) -> Result<(Node, OpenData), i32> {
+    fn open(&self, node: Node, ty: u32) -> Result<(Node, OpenData), Errno> {
         if !matches!(ty, S_IFREG | S_IFDIR) { return Err(abi::EACCES); }
         let n = host(&node)?;
         let dir = ty == S_IFDIR;
@@ -87,7 +87,7 @@ impl Fs for HostFs {
         Ok((Node::Host(HostNode::at(dirs, parents)), OpenData::Host(file, self.no_mode)))
     }
 
-    fn path(&self, n: &Node) -> Result<Vec<u8>, i32> {
+    fn path(&self, n: &Node) -> Result<Vec<u8>, Errno> {
         let n = host(n)?;
         if !n.directory { return Err(abi::ENOTDIR); }
         let mut out = vec![b'/'];

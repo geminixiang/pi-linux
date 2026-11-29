@@ -57,7 +57,7 @@ impl Syscalls {
         finish_poll(mm, ready, limit, deadline, ptrs.into_iter().zip(sets.iter().map(Vec::as_slice)))
     }
 
-    pub(super) fn wait_deadline(&mut self, mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<Instant, i32> {
+    pub(super) fn wait_deadline(&mut self, mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<Instant, Errno> {
         if let Some(until) = self.deadline { return Ok(until); }
         let until = deadline(mm, ptr, absolute)?;
         self.deadline = Some(until);
@@ -98,7 +98,7 @@ fn finish_poll<'a>(mm: &mut Mm, ready: u64, limit: u64, deadline: Option<Instant
     Ok((ready, io::copy_outputs(mm, buffers.iter().copied())?))
 }
 
-pub(crate) fn poll_mask(mm: &mut Mm, nr: u64, args: [u64; 6]) -> Result<Option<u64>, i32> {
+pub(crate) fn poll_mask(mm: &mut Mm, nr: u64, args: [u64; 6]) -> Result<Option<u64>, Errno> {
     let mut wire = [0; 16];
     if nr == crate::abi::RT_SIGTIMEDWAIT { return Ok(None); } // waits with the mask it has
     if nr == RT_SIGSUSPEND && args[0] == 0 { return Err(crate::abi::EFAULT); }
@@ -116,7 +116,7 @@ pub(crate) fn poll_mask(mm: &mut Mm, nr: u64, args: [u64; 6]) -> Result<Option<u
 }
 
 impl Files {
-    pub(super) fn poll_kind(&self, fd: &Fd, events: u16) -> Result<(u16, bool), i32> {
+    pub(super) fn poll_kind(&self, fd: &Fd, events: u16) -> Result<(u16, bool), Errno> {
         let ready = match fd {
             Fd::File(_) => events & 5,
             Fd::Host(s, pending) => s.ready(events)? | u16::from(!pending.is_empty() && events & 1 != 0),
@@ -135,7 +135,7 @@ impl Files {
     }
 }
 
-pub(crate) fn deadline(mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<Instant, i32> {
+pub(crate) fn deadline(mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<Instant, Errno> {
     let mut b = [0; 16];
     mm.copy_in(ptr, &mut b)?;
     let sec = i64::from_le_bytes(b[..8].try_into().unwrap());
@@ -146,11 +146,11 @@ pub(crate) fn deadline(mm: &mut Mm, ptr: u64, absolute: Option<u64>) -> Result<I
     Instant::now().checked_add(after).ok_or(EINVAL)
 }
 
-pub(super) fn time(clock: u64) -> Result<Duration, i32> {
+pub(super) fn time(clock: u64) -> Result<Duration, Errno> {
     host_clock(clock, false)
 }
 
-pub(super) fn system_info(mm: &mut Mm, nr: u64, [a, b, ..]: [u64; 6]) -> Result<(u64, Change), i32> {
+pub(super) fn system_info(mm: &mut Mm, nr: u64, [a, b, ..]: [u64; 6]) -> Result<(u64, Change), Fail> {
     let ch = if nr == UNAME {
         let mut buf = [0; 65 * 6];
         for (field, data) in buf.chunks_exact_mut(65).zip([b"Linux".as_slice(), b"pilinux", b"6.6.0-pilinux", b"#1", b"aarch64", b"(none)"]) {

@@ -14,7 +14,7 @@ impl Address {
         unsafe { std::slice::from_raw_parts((&raw const self.0).cast(), std::mem::size_of_val(&self.0)) }
     }
 
-    pub(crate) fn from_linux(bytes: &[u8]) -> Result<Self, i32> {
+    pub(crate) fn from_linux(bytes: &[u8]) -> Result<Self, Errno> {
         let family = u16::from_le_bytes(bytes.get(..2).ok_or(EINVAL)?.try_into().unwrap());
         let (family, len) = match family {
             0 => (libc::AF_UNSPEC, if cfg!(target_os = "macos") { 16 } else { 2 }),
@@ -36,7 +36,7 @@ impl Address {
         Ok(addr)
     }
 
-    pub(crate) fn linux(&self) -> Result<Vec<u8>, i32> {
+    pub(crate) fn linux(&self) -> Result<Vec<u8>, Errno> {
         if self.1 == 0 { return Ok(Vec::new()); }
         let prefix = self.bytes()[..2].try_into().unwrap();
         #[cfg(target_os = "macos")]

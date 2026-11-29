@@ -1,5 +1,5 @@
 use super::{Recovery, codec, table::{Edit, Table}};
-use crate::{abi, host::map_error};
+use crate::{abi::{self, Errno}, host::map_error};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -34,7 +34,7 @@ pub(super) fn options() -> OpenOptions {
 }
 
 impl Disk {
-    pub fn open(root: &Path, initial: impl FnOnce() -> Table) -> Result<(Self, Table, Recovery, bool), i32> {
+    pub fn open(root: &Path, initial: impl FnOnce() -> Table) -> Result<(Self, Table, Recovery, bool), Errno> {
         let _phase = crate::profile::scope(crate::profile::STORE);
         let lock = options().read(true).write(true).create(true).open(root.join("lock")).map_err(map_error)?;
         // SAFETY: flock only borrows this descriptor; the lock lives until Disk is dropped.
@@ -97,7 +97,7 @@ impl Disk {
         Ok((disk, table, recovery, sealed))
     }
 
-    pub fn trim_tail(&self) -> Result<(), i32> {
+    pub fn trim_tail(&self) -> Result<(), Errno> {
         if self.journal.metadata().map_err(map_error)?.len() != self.len {
             self.journal.set_len(self.len).map_err(map_error)?;
         }
@@ -107,7 +107,7 @@ impl Disk {
     pub fn at_clean_close(&self) -> bool { self.sealed && !self.broken }
     pub fn at_clean_checkpoint(&self) -> bool { self.at_clean_close() && self.len == 0 }
 
-    pub fn before_object_changes(&mut self) -> Result<(), i32> {
+    pub fn before_object_changes(&mut self) -> Result<(), Errno> {
         self.sealed = false;
         if !self.clean { return Ok(()); }
         match fs::remove_file(self.meta.join("clean")) {
@@ -122,7 +122,7 @@ impl Disk {
         Ok(())
     }
 
-    pub fn mark_clean(&mut self) -> Result<(), i32> {
+    pub fn mark_clean(&mut self) -> Result<(), Errno> {
         if self.at_clean_close() { return Ok(()); }
         let tmp = self.meta.join("clean.new");
         let mut stamp = options().write(true).create(true).truncate(true).open(&tmp).map_err(map_error)?;
@@ -137,7 +137,7 @@ impl Disk {
         Ok(())
     }
 
-    pub fn append(&mut self, edits: &[Edit]) -> Result<(), i32> {
+    pub fn append(&mut self, edits: &[Edit]) -> Result<(), Errno> {
         let _phase = crate::profile::scope(crate::profile::STORE);
         if self.broken { return Err(abi::EIO); }
         let seq = self.seq.checked_add(1).ok_or(abi::EOVERFLOW)?;
@@ -175,7 +175,7 @@ impl Disk {
         Some([blocks(st.f_blocks as u64), blocks(st.f_bfree as u64), blocks(st.f_bavail as u64), st.f_files as u64, st.f_ffree as u64])
     }
 
-    pub fn sync_journal(&self) -> Result<(), i32> {
+    pub fn sync_journal(&self) -> Result<(), Errno> {
         let _phase = crate::profile::scope(crate::profile::STORE);
         if self.broken { return Err(abi::EIO); }
         // The directory sync also covers the journal entry when first created.
@@ -184,7 +184,7 @@ impl Disk {
 
     // The snapshot watermark allows a crash at any point after rename, before
     // journal truncation. The old snapshot must remain until the new one is durable.
-    pub fn checkpoint(&mut self, table: &Table) -> Result<(), i32> {
+    pub fn checkpoint(&mut self, table: &Table) -> Result<(), Errno> {
         let _phase = crate::profile::scope(crate::profile::STORE);
         self.sync_journal()?;
         self.sealed = false;

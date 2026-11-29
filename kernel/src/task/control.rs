@@ -1,7 +1,7 @@
 use super::*;
 use crate::abi::{EACCES, EAGAIN, EINVAL, ENOSYS, EPERM, ESRCH, GETPRIORITY, SCHED_GETAFFINITY};
 use std::sync::atomic::{Ordering, fence};
-use super::process::ret;
+use super::process::fail;
 
 const PRIVATE_EXPEDITED: u64 = 1 << 3;
 const REGISTER_PRIVATE_EXPEDITED: u64 = 1 << 4;
@@ -21,46 +21,46 @@ pub(super) struct Schedule { mask: Option<u64>, nice: i32 }
 
 impl Instance {
     pub(super) fn membarrier(k: &mut Kernel, id: space::SpaceId, [cmd, flags, ..]: [u64; 6]) -> i64 {
-        if flags != 0 { return neg(EINVAL); }
+        if flags != 0 { return EINVAL.ret(); }
         let space = &mut k.spaces[id];
         match cmd {
             0 => (PRIVATE_EXPEDITED | REGISTER_PRIVATE_EXPEDITED) as i64,
             REGISTER_PRIVATE_EXPEDITED => { space.membarrier = true; 0 }
             PRIVATE_EXPEDITED => {
-                if !space.membarrier { return neg(EPERM); }
+                if !space.membarrier { return EPERM.ret(); }
                 assert!(space.leases.drained());
                 fence(Ordering::SeqCst);
                 0
             }
-            _ => neg(EINVAL),
+            _ => EINVAL.ret(),
         }
     }
 
     pub(super) fn affinity(&self, k: &mut Kernel, caller: u32, id: space::SpaceId, nr: u64,
-        [tid, size, addr, ..]: [u64; 6]) -> Result<(i64, Change), i32> {
+        [tid, size, addr, ..]: [u64; 6]) -> Result<(i64, Change), Fail> {
         let target = if tid as u32 == 0 { caller } else { k.lookup_tid(tid as u32).ok_or(ESRCH)? };
         let available = u64::MAX >> (64 - self.config.cpus);
         if nr != SCHED_GETAFFINITY {
             let creds = &k.procs[&k.threads[&caller].pid].syscalls.creds;
             let owner = &k.procs[&k.threads[&target].pid].syscalls.creds;
-            if creds.uid[1] != 0 && !owner.uid[..2].contains(&creds.uid[1]) { return Err(EPERM); }
+            if creds.uid[1] != 0 && !owner.uid[..2].contains(&creds.uid[1]) { return Err(EPERM.into()); }
         }
         let sched = &mut k.threads.get_mut(&target).unwrap().sched;
         let mut mm = k.spaces[id].mm.lock();
         if nr == SCHED_GETAFFINITY {
-            if size < 8 || size % 8 != 0 { return Err(EINVAL); }
+            if size < 8 || size % 8 != 0 { return Err(EINVAL.into()); }
             return Ok((8, mm.copy_out(addr, &sched.mask.unwrap_or(available).to_le_bytes())?));
         }
-        if size == 0 { return Err(EINVAL); }
+        if size == 0 { return Err(EINVAL.into()); }
         let mut wire = [0; 8];
         mm.copy_in(addr, &mut wire[..size.min(8) as usize])?;
         let mask = u64::from_le_bytes(wire) & available;
-        if mask == 0 { return Err(EINVAL); }
+        if mask == 0 { return Err(EINVAL.into()); }
         sched.mask = Some(mask);
         Ok((0, Change::default()))
     }
 
-    pub(super) fn priority(k: &mut Kernel, caller: u32, nr: u64, [which, who, nice, ..]: [u64; 6]) -> Result<i64, i32> {
+    pub(super) fn priority(k: &mut Kernel, caller: u32, nr: u64, [which, who, nice, ..]: [u64; 6]) -> Result<i64, Errno> {
         let who = who as u32;
         let proc = &k.procs[&k.threads[&caller].pid];
         let uid = proc.syscalls.creds.uid[1];
@@ -87,7 +87,7 @@ impl Instance {
         Ok(0)
     }
 
-    pub(super) fn sysinfo(k: &mut Kernel, mm: space::SpaceId, ptr: u64) -> Result<Change, i32> {
+    pub(super) fn sysinfo(k: &mut Kernel, mm: space::SpaceId, ptr: u64) -> Result<Change, Fail> {
         let mut wire = [0; 112]; // Linux arm64 struct sysinfo
         let uptime = k.started.elapsed().as_secs();
         wire[..8].copy_from_slice(&uptime.to_le_bytes());
@@ -104,24 +104,24 @@ impl Instance {
     /// with EINTR and it is never restarted; any signal post wakes it to retry.
     pub(super) fn sigtimedwait(k: &mut Kernel, tgid: u32, tid: u32, id: space::SpaceId, deadline: &mut Option<std::time::Instant>,
         [set, info, timeout, size, ..]: [u64; 6]) -> Call {
-        if size != 8 { return ret(neg(EINVAL)); }
+        if size != 8 { return fail(EINVAL); }
         let mut mm = k.spaces[id].mm.lock();
         let mut wire = [0; 16];
-        if let Err(e) = mm.copy_in(set, &mut wire[..8]) { return ret(neg(e)); }
+        if let Err(e) = mm.copy_in(set, &mut wire[..8]) { return fail(e); }
         let set = u64::from_le_bytes(wire[..8].try_into().unwrap());
         let limit = if timeout == 0 { None } else {
-            if let Err(e) = mm.copy_in(timeout, &mut wire) { return ret(neg(e)); }
+            if let Err(e) = mm.copy_in(timeout, &mut wire) { return fail(e); }
             let (sec, nsec) = (i64::from_le_bytes(wire[..8].try_into().unwrap()), i64::from_le_bytes(wire[8..].try_into().unwrap()));
-            if sec < 0 || !(0..1_000_000_000).contains(&nsec) { return ret(neg(EINVAL)); }
+            if sec < 0 || !(0..1_000_000_000).contains(&nsec) { return fail(EINVAL); }
             Some(std::time::Duration::new(sec as u64, nsec as u32))
         };
         // Check the output before taking the signal, so a bad pointer leaves it pending.
-        if info != 0 && let Err(e) = mm.check_copy_out(info, 128) { return ret(neg(e)); }
+        if info != 0 && let Err(e) = mm.check_copy_out(info, 128) { return fail(e); }
         let event = k.threads.get_mut(&tid).unwrap().signals.take_waited(set)
             .or_else(|| signal::take_waited(&mut k.procs.get_mut(&tgid).unwrap().pending, set));
         if let Some(event) = event {
             let change = if info == 0 { Change::default() } else {
-                match mm.copy_out(info, &signal::siginfo(event)) { Ok(change) => change, Err(e) => return ret(neg(e)) }
+                match mm.copy_out(info, &signal::siginfo(event)) { Ok(change) => change, Err(e) => return fail(e) }
             };
             return Call::Io(Outcome::Return(i64::from(event.signo), change));
         }
@@ -130,25 +130,25 @@ impl Instance {
             None => Call::Io(Outcome::Block),
             Some(limit) => {
                 let at = *deadline.get_or_insert(now + limit);
-                if now >= at { ret(neg(EAGAIN)) } else { Call::Io(Outcome::Until(at)) }
+                if now >= at { fail(EAGAIN) } else { Call::Io(Outcome::Until(at)) }
             }
         }
     }
 
-    pub(super) fn prctl(k: &mut Kernel, tid: u32, id: space::SpaceId, [op, addr, c, d, e, _]: [u64; 6]) -> Result<(i64, Change), i32> {
+    pub(super) fn prctl(k: &mut Kernel, tid: u32, id: space::SpaceId, [op, addr, c, d, e, _]: [u64; 6]) -> Result<(i64, Change), Fail> {
         let t = k.threads.get_mut(&tid).unwrap();
         let creds = &mut k.procs.get_mut(&t.pid).unwrap().syscalls.creds;
         match op {
             // Reported, not enforced: there is no core dump, set-uid exec or ptrace to restrict.
             PR_GET_DUMPABLE => return Ok((i64::from(!creds.undumpable), Change::default())),
             PR_SET_DUMPABLE if addr <= 1 => { creds.undumpable = addr == 0; return Ok((0, Change::default())); }
-            PR_SET_DUMPABLE => return Err(EINVAL),
+            PR_SET_DUMPABLE => return Err(EINVAL.into()),
             PR_GET_NO_NEW_PRIVS if addr | c | d | e == 0 => return Ok((i64::from(creds.no_new_privs), Change::default())),
             PR_SET_NO_NEW_PRIVS if addr == 1 && c | d | e == 0 => { creds.no_new_privs = true; return Ok((0, Change::default())); }
-            PR_GET_NO_NEW_PRIVS | PR_SET_NO_NEW_PRIVS => return Err(EINVAL),
+            PR_GET_NO_NEW_PRIVS | PR_SET_NO_NEW_PRIVS => return Err(EINVAL.into()),
             PR_GET_KEEPCAPS => return Ok((i64::from(creds.keep_caps), Change::default())),
             PR_SET_KEEPCAPS if addr <= 1 => { creds.keep_caps = addr == 1; return Ok((0, Change::default())); }
-            PR_SET_KEEPCAPS => return Err(EINVAL),
+            PR_SET_KEEPCAPS => return Err(EINVAL.into()),
             _ => {}
         }
         let t = k.threads.get_mut(&tid).unwrap();
@@ -171,7 +171,7 @@ impl Instance {
                 }
                 Ok(Change::default())
             }
-            _ => Err(ENOSYS),
+            _ => Err(ENOSYS.into()),
         }?;
         Ok((0, change))
     }

@@ -51,7 +51,7 @@ impl Kernel {
     /// 1 VIRT, 2 SCHED; all three are the same total here) and 4 for one
     /// thread; id 0 is the caller. A thread clock names a thread of the
     /// caller's process.
-    fn clock_ns(&self, tid: u32, clock: i32) -> Result<u64, i32> {
+    fn clock_ns(&self, tid: u32, clock: i32) -> Result<u64, Errno> {
         if clock & 3 == 3 { return Err(EINVAL); }
         let id = (!(clock >> 3)) as u32;
         if clock & 4 != 0 {
@@ -67,7 +67,7 @@ impl Kernel {
     }
 
     /// times, getrusage, clock_gettime and clock_getres of the CPU clocks.
-    pub(super) fn cpu_call(&mut self, tid: u32, space: space::SpaceId, nr: u64, [a, b, ..]: [u64; 6]) -> Result<(i64, Change), i32> {
+    pub(super) fn cpu_call(&mut self, tid: u32, space: space::SpaceId, nr: u64, [a, b, ..]: [u64; 6]) -> Result<(i64, Change), Fail> {
         let tgid = self.threads[&tid].pid;
         let own = || self.threads[&tid].cpu.and_then(|c| c.ns()).unwrap_or(0);
         let (value, bytes) = match nr {
@@ -85,7 +85,7 @@ impl Kernel {
                     0 => self.process_cpu_ns(tgid),
                     1 => own(),
                     -1 => self.procs[&tgid].cpu.children,
-                    _ => return Err(EINVAL),
+                    _ => return Err(EINVAL.into()),
                 };
                 (0, (b, rusage(ns).to_vec()))
             }
@@ -110,7 +110,7 @@ impl Kernel {
 
     /// pidfd_open: a descriptor for a process that reads as ready once the
     /// process has exited (and stays so after it is reaped).
-    pub(super) fn pidfd_open(&mut self, tgid: u32, [pid, flags, ..]: [u64; 6]) -> Result<i64, i32> {
+    pub(super) fn pidfd_open(&mut self, tgid: u32, [pid, flags, ..]: [u64; 6]) -> Result<i64, Errno> {
         const PIDFD_NONBLOCK: u64 = O_NONBLOCK as u64;
         if flags & !PIDFD_NONBLOCK != 0 || pid as i32 <= 0 { return Err(EINVAL); }
         let target = self.procs.get_mut(&(pid as u32)).ok_or(ESRCH)?;

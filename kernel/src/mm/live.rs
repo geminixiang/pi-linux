@@ -1,6 +1,6 @@
 pub(super) mod profile;
 
-use super::{PAGE, PoolFrames, page_down, file::read_page, owned::OwnedPage};
+use super::{Fault, PAGE, PoolFrames, page_down, file::read_page, owned::OwnedPage};
 use crate::host::map_error;
 use std::{fs::File, os::unix::fs::FileExt, sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}}};
 
@@ -103,12 +103,12 @@ impl LiveFile {
         self.size.load(Relaxed)
     }
 
-    pub(super) fn frame(&self, off: u64) -> Result<OwnedPage, i32> {
+    pub(super) fn frame(&self, off: u64) -> Result<OwnedPage, Fault> {
         let off = page_down(off);
         let size = self.size.load(Relaxed);
-        if off >= size { return Err(super::FILE_BUS); }
+        if off >= size { return Err(Fault::BeyondEof); }
         let file = match &self.pages {
-            LivePages::Tmp(object) => return object.frame(&self.pool, off),
+            LivePages::Tmp(object) => return Ok(object.frame(&self.pool, off)?),
             LivePages::Store { file, .. } => file,
         };
         let key = self.key(off);

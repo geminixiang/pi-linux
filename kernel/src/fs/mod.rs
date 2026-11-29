@@ -1,5 +1,5 @@
 //! Guest path walk and open descriptions shared by all filesystem backends.
-use crate::abi::{self, Stat};
+use crate::abi::{self, Errno, Stat};
 use crate::host::{HostDirent, HostFile};
 use crate::mm::{FileReader, FileSource, LiveFile, PoolFrames};
 use std::{collections::{BTreeMap, VecDeque}, path::Path, sync::Arc};
@@ -36,11 +36,11 @@ pub(crate) enum Reader { Open(Arc<std::fs::File>), Path(std::path::PathBuf) }
 
 trait Fs: Send {
     fn root(&self) -> Node;
-    fn lookup(&self, dir: &Node, name: &[u8]) -> Result<Node, i32>;
-    fn getattr(&self, n: &Node) -> Result<Stat, i32>;
-    fn path(&self, n: &Node) -> Result<Vec<u8>, i32>;
-    fn readlink(&self, n: &Node) -> Result<Vec<u8>, i32>;
-    fn open(&self, n: Node, ty: u32) -> Result<(Node, OpenData), i32>;
+    fn lookup(&self, dir: &Node, name: &[u8]) -> Result<Node, Errno>;
+    fn getattr(&self, n: &Node) -> Result<Stat, Errno>;
+    fn path(&self, n: &Node) -> Result<Vec<u8>, Errno>;
+    fn readlink(&self, n: &Node) -> Result<Vec<u8>, Errno>;
+    fn open(&self, n: Node, ty: u32) -> Result<(Node, OpenData), Errno>;
     fn writable(&self) -> bool { false }
     fn proc_table(&mut self) -> Option<&mut BTreeMap<u32, ProcInfo>> { None }
     fn statfs(&self) -> (u64, u64) { (0x01021994, 0) }
@@ -51,44 +51,44 @@ trait Fs: Send {
     fn fs_type(&self) -> &'static str { "tmpfs" }
     /// ProcFs keeps the mount table text; others ignore it.
     fn set_mounts(&mut self, _: Vec<u8>) {}
-    fn anonymous(&mut self) -> Result<Node, i32> { Err(abi::ENOSYS) }
+    fn anonymous(&mut self) -> Result<Node, Errno> { Err(abi::ENOSYS) }
     fn pin(&self, _: &Node) -> Option<Arc<crate::mm::TmpObject>> { None }
-    fn create(&mut self, _: &Node, _: &[u8], _: u32, _: Vec<u8>, _: u64) -> Result<Node, i32> { Err(abi::EROFS) }
-    fn unlink(&mut self, _: &Node, _: &[u8], _: bool) -> Result<(), i32> { Err(abi::EROFS) }
-    fn rename(&mut self, _: &Node, _: &[u8], _: &Node, _: &[u8]) -> Result<(), i32> { Err(abi::EROFS) }
-    fn link(&mut self, _: &Node, _: &Node, _: &[u8]) -> Result<(), i32> { Err(abi::EROFS) }
-    fn setattr(&mut self, _: &Node, _: SetAttr) -> Result<(), i32> { Err(abi::EROFS) }
-    fn list(&self, _: &Node) -> Result<Vec<HostDirent>, i32> { Err(abi::ENOTDIR) }
-    fn map_file(&self, _: &Node) -> Result<FileReader, i32> { Err(abi::ENOTSUP) }
+    fn create(&mut self, _: &Node, _: &[u8], _: u32, _: Vec<u8>, _: u64) -> Result<Node, Errno> { Err(abi::EROFS) }
+    fn unlink(&mut self, _: &Node, _: &[u8], _: bool) -> Result<(), Errno> { Err(abi::EROFS) }
+    fn rename(&mut self, _: &Node, _: &[u8], _: &Node, _: &[u8]) -> Result<(), Errno> { Err(abi::EROFS) }
+    fn link(&mut self, _: &Node, _: &Node, _: &[u8]) -> Result<(), Errno> { Err(abi::EROFS) }
+    fn setattr(&mut self, _: &Node, _: SetAttr) -> Result<(), Errno> { Err(abi::EROFS) }
+    fn list(&self, _: &Node) -> Result<Vec<HostDirent>, Errno> { Err(abi::ENOTDIR) }
+    fn map_file(&self, _: &Node) -> Result<FileReader, Errno> { Err(abi::ENOTSUP) }
     fn writable_shared_maps(&self) -> bool { false }
-    fn map_live(&self, _: &Node, _: PoolFrames) -> Result<Arc<LiveFile>, i32> { Err(abi::ENOTSUP) }
-    fn read_at(&self, _: &Node, _: &mut [u8], _: u64) -> Result<usize, i32> { Err(abi::EBADF) }
+    fn map_live(&self, _: &Node, _: PoolFrames) -> Result<Arc<LiveFile>, Errno> { Err(abi::ENOTSUP) }
+    fn read_at(&self, _: &Node, _: &mut [u8], _: u64) -> Result<usize, Errno> { Err(abi::EBADF) }
     /// A host file whose bytes from offset 0 are this node's, to read without
     /// the instance lock (`OpenNode::read_plan`); None if there is none.
     fn reader(&self, _: &Node) -> Option<Reader> { None }
     /// Keep a handle that a `Reader::Path` was opened to, for later reads.
     fn keep_reader(&self, _: &Node, _: Arc<std::fs::File>) {}
-    fn write_at(&mut self, _: &Node, _: &[u8], _: u64) -> Result<usize, i32> { Err(abi::EROFS) }
-    fn truncate(&mut self, _: &Node, _: u64) -> Result<(), i32> { Err(abi::EROFS) }
-    fn allocate(&mut self, _: &Node, _: u64, _: u64) -> Result<(), i32> { Err(abi::ENOTSUP) }
-    fn sync(&mut self) -> Result<(), i32> { Ok(()) }
-    fn maintain(&mut self, _: bool) -> Result<(), i32> { Ok(()) }
-    fn close(&mut self, _: bool) -> Result<(), i32> { Ok(()) }
+    fn write_at(&mut self, _: &Node, _: &[u8], _: u64) -> Result<usize, Errno> { Err(abi::EROFS) }
+    fn truncate(&mut self, _: &Node, _: u64) -> Result<(), Errno> { Err(abi::EROFS) }
+    fn allocate(&mut self, _: &Node, _: u64, _: u64) -> Result<(), Errno> { Err(abi::ENOTSUP) }
+    fn sync(&mut self) -> Result<(), Errno> { Ok(()) }
+    fn maintain(&mut self, _: bool) -> Result<(), Errno> { Ok(()) }
+    fn close(&mut self, _: bool) -> Result<(), Errno> { Ok(()) }
 }
 
 pub(crate) struct Vfs { mounts: Vec<Mount>, covers: BTreeMap<CoverKey, usize>, pid: u32, anon_mount: Option<usize>, proc_mount: Option<usize> }
 enum Walk { Found(Node), Missing(Node, Vec<u8>) }
 
 impl Vfs {
-    pub(crate) fn open_root(path: &Path) -> Result<Self, i32> {
+    pub(crate) fn open_root(path: &Path) -> Result<Self, Errno> {
         Ok(Self::root_fs(HostFs::new_mode(path, false)?))
     }
-    pub(crate) fn open_store(path: &Path) -> Result<(Self, store::Recovery), i32> {
+    pub(crate) fn open_store(path: &Path) -> Result<(Self, store::Recovery), Errno> {
         let (store, recovery) = StoreFs::open(path)?;
         Ok((Self::root_fs(store), recovery))
     }
 
-    fn walk(&self, base: Option<&Node>, path: &[u8], follow: bool, create: bool) -> Result<Walk, i32> {
+    fn walk(&self, base: Option<&Node>, path: &[u8], follow: bool, create: bool) -> Result<Walk, Errno> {
         if path.is_empty() { return Err(abi::ENOENT); }
         if path.len() >= abi::PATH_MAX { return Err(abi::ENAMETOOLONG); }
         if path.contains(&0) { return Err(abi::EINVAL); }
@@ -117,17 +117,17 @@ impl Vfs {
         Ok(Walk::Found(dir))
     }
 
-    pub(crate) fn resolve(&self, base: Option<&Node>, path: &[u8], follow: bool) -> Result<Node, i32> {
+    pub(crate) fn resolve(&self, base: Option<&Node>, path: &[u8], follow: bool) -> Result<Node, Errno> {
         match self.walk(base, path, follow, false)? {
             Walk::Found(n) => Ok(n),
             Walk::Missing(..) => unreachable!(),
         }
     }
 
-    pub(crate) fn stat(&self, base: Option<&Node>, path: &[u8], follow: bool) -> Result<Stat, i32> {
+    pub(crate) fn stat(&self, base: Option<&Node>, path: &[u8], follow: bool) -> Result<Stat, Errno> {
         self.getattr(&self.resolve(base, path, follow)?)
     }
-    pub(crate) fn statfs(&self, base: Option<&Node>, path: &[u8]) -> Result<[u8; 120], i32> {
+    pub(crate) fn statfs(&self, base: Option<&Node>, path: &[u8]) -> Result<[u8; 120], Errno> {
         Ok(self.statfs_node(&self.resolve(base, path, true)?))
     }
 
@@ -145,16 +145,16 @@ impl Vfs {
 
     pub(crate) fn set_pid(&mut self, pid: u32) { self.pid = pid; }
 
-    fn link_target(&self, node: &Node) -> Result<Vec<u8>, i32> {
+    fn link_target(&self, node: &Node) -> Result<Vec<u8>, Errno> {
         let st = self.getattr(node)?;
         if procfs::is_self(st) { return Ok(self.pid.max(1).to_string().into_bytes()); }
         self.backend(node).readlink(node.local())
     }
 
-    pub(crate) fn readlink(&self, base: Option<&Node>, path: &[u8]) -> Result<Vec<u8>, i32> {
+    pub(crate) fn readlink(&self, base: Option<&Node>, path: &[u8]) -> Result<Vec<u8>, Errno> {
         self.link_target(&self.resolve(base, path, false)?)
     }
-    pub(crate) fn read_elf(&self, base: Option<&Node>, path: &[u8]) -> Result<(Vec<u8>, Arc<FileSource>), i32> {
+    pub(crate) fn read_elf(&self, base: Option<&Node>, path: &[u8]) -> Result<(Vec<u8>, Arc<FileSource>), Errno> {
         let node = self.resolve(base, path, true)?;
         let st = self.getattr(&node)?;
         if st.mode & S_IFMT != S_IFREG { return Err(abi::EACCES); }
@@ -168,7 +168,7 @@ impl Vfs {
         let source = FileSource::new(source, st);
         Ok((source.read_all()?, source))
     }
-    pub(crate) fn cwd(&self, base: Option<&Node>) -> Result<Vec<u8>, i32> {
+    pub(crate) fn cwd(&self, base: Option<&Node>) -> Result<Vec<u8>, Errno> {
         base.map_or_else(|| Ok(b"/".to_vec()), |n| self.node_path(n))
     }
 }

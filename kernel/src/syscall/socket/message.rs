@@ -121,7 +121,7 @@ fn receive(s: Receiver<'_>, iov: &[(u64, u64)], flags: u32, want_name: bool) -> 
         name: if want_name { from.linux()? } else { Vec::new() }, flags: output, rights: local::Rights::None })
 }
 
-fn check_receive_data(mm: &Mm, iov: &[(u64, u64)]) -> Result<(), i32> {
+fn check_receive_data(mm: &Mm, iov: &[(u64, u64)]) -> Result<(), Fail> {
     let mut cap = SOCKET_CAP as usize;
     // recv consumes data, so check the bounded span before calling it. Other
     // read sources either defer consumption or retain bytes across a retry.

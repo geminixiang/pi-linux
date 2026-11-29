@@ -113,7 +113,7 @@ impl Syscalls {
     }
 }
 
-fn range(base: i64, start: i64, len: i64) -> Result<(u64, u64), i32> {
+fn range(base: i64, start: i64, len: i64) -> Result<(u64, u64), Errno> {
     let point = i128::from(base) + i128::from(start);
     let bound = point + i128::from(len);
     let (start, end) = match len {

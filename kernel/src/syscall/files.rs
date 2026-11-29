@@ -199,9 +199,9 @@ fn insert<T>(slots: &mut Vec<Option<T>>, value: T) -> usize {
 impl Syscalls {
     fn fd_limit(&self) -> usize { self.limits.soft(rlimit::NOFILE) as usize }
 
-    pub(super) fn slots<const N: usize>(&self) -> Result<[usize; N], i32> { self.slots_from(0) }
+    pub(super) fn slots<const N: usize>(&self) -> Result<[usize; N], Errno> { self.slots_from(0) }
 
-    fn slots_from<const N: usize>(&self, min: usize) -> Result<[usize; N], i32> {
+    fn slots_from<const N: usize>(&self, min: usize) -> Result<[usize; N], Errno> {
         let mut out = [0; N];
         let mut i = 0;
         let max = self.fd_limit();
@@ -219,7 +219,7 @@ impl Syscalls {
         self.fds[fd].replace(d)
     }
 
-    pub(super) fn fstat(&self, files: &Files, fs: &Vfs, fd: u64) -> Result<Stat, i32> {
+    pub(super) fn fstat(&self, files: &Files, fs: &Vfs, fd: u64) -> Result<Stat, Errno> {
         let d = self.fd(fd)?;
         match files.kind(d) {
             Fd::Host(s, _) => s.stat(),
@@ -233,7 +233,7 @@ impl Syscalls {
         }
     }
 
-    pub(super) fn fcntl(&mut self, files: &mut Files, fd: u64, cmd: u32, arg: u64) -> Result<u64, i32> {
+    pub(super) fn fcntl(&mut self, files: &mut Files, fd: u64, cmd: u32, arg: u64) -> Result<u64, Errno> {
         let d = self.fd(fd)?;
         let mask = O_APPEND | O_NONBLOCK;
         if matches!(files.kind(d), Fd::File(f) if f.flags & O_PATH != 0) &&
@@ -282,7 +282,7 @@ impl Syscalls {
         }
     }
 
-    pub(super) fn dup(&mut self, files: &mut Files, old: u64, min: usize, cloexec: bool) -> Result<u64, i32> {
+    pub(super) fn dup(&mut self, files: &mut Files, old: u64, min: usize, cloexec: bool) -> Result<u64, Errno> {
         let mut from = self.fd(old)?;
         let [new] = self.slots_from(min)?;
         from.cloexec = cloexec;
@@ -291,7 +291,7 @@ impl Syscalls {
         Ok(new as u64)
     }
 
-    pub(super) fn lseek(&self, files: &mut Files, fs: &Vfs, fd: u64, off: i64, whence: u32) -> Result<u64, i32> {
+    pub(super) fn lseek(&self, files: &mut Files, fs: &Vfs, fd: u64, off: i64, whence: u32) -> Result<u64, Errno> {
         let Fd::File(f) = files.kind_mut(self.fd(fd)?) else { return Err(ESPIPE); };
         if f.flags & O_PATH != 0 { return Err(EBADF); }
         if f.dir.is_some() {
@@ -304,7 +304,7 @@ impl Syscalls {
         Ok(f.offset)
     }
 
-    pub(super) fn dup3(&mut self, files: &mut Files, old: u64, new: u64, flags: u32) -> Result<u64, i32> {
+    pub(super) fn dup3(&mut self, files: &mut Files, old: u64, new: u64, flags: u32) -> Result<u64, Errno> {
         let new = new as u32 as usize;
         if new == old as u32 as usize || flags & !O_CLOEXEC != 0 { return Err(EINVAL); }
         if new >= self.fd_limit() { return Err(EBADF); }

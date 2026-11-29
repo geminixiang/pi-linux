@@ -105,7 +105,7 @@ Full design and measurements: [kernel-lock.md](kernel-lock.md).
 A task holds a run lease on its `Space` while inside `xl_run` (and across a fast-path fault). Operations that remove or weaken PTEs, flush/invalidate code, or fork/exec/exit_group in a multi-threaded mm set `stop`, call `xl_kick` on running siblings, wait until only the caller's lease remains (parked tasks hold no lease and are not waited for), perform the change + TLB/code flush, and resume.
 
 - **Safe points:** `xl_kick` stores `1` to `cpu->poll`. Generated code checks this byte without modifying NZCV at every backward direct branch and every indirect branch, plus at dispatcher entry, bounding stop latency to one loop iteration.
-- **Direct copy-out and signal-frame fast path:** Syscall outputs and signal-frame writes first check under the lock whether all destination pages are present, writable, private, and free of `CODE` (and fork-shared exec). When true, they copy directly without stopping siblings; otherwise they retry under a lease stop. Additive VM changes (`brk` growth, non-overlapping `mmap`, widening `mprotect`) also skip stops when safe.
+- **Direct copy-out and signal-frame fast path:** Syscall outputs and signal-frame writes first check under the lock whether all destination pages are present, writable, private, and free of `CODE` (and fork-shared exec). When true, they copy directly without stopping siblings; otherwise the handler fails with `mm::Fail::RetryStopped`, which reaches the task loop as `Outcome::RetryStopped` (never as a number), and the whole call runs again under a lease stop. Additive VM changes (`brk` growth, non-overlapping `mmap`, widening `mprotect`) also skip stops when safe.
 
 ### Code arenas and threads
 

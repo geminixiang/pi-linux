@@ -81,7 +81,7 @@ impl Space {
     /// change names. Any other space gives up all of them: it detaches from
     /// an arena that has another owner, or flushes in place the arena it kept
     /// after a fork sibling left. Both end the shared state.
-    pub fn flush(&mut self, change: Change, dual: bool, profile: bool, cause: Cause) -> Result<(), i32> {
+    pub fn flush(&mut self, change: Change, dual: bool, profile: bool, cause: Cause) -> Result<(), Errno> {
         if !change.code.any() && !change.flush_tlb { return Ok(()); }
         assert!(self.leases.drained());
         let mut mm = self.mm.lock();

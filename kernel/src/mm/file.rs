@@ -1,5 +1,5 @@
-use super::{PAGE, page_down};
-use crate::{abi, host::{HostFile, map_error}};
+use super::{Fault, PAGE, page_down};
+use crate::{abi::{self, Errno}, host::{HostFile, map_error}};
 use std::{fs::File, os::unix::fs::FileExt, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,7 +42,7 @@ impl FileSource {
         PageKey { dev: st.dev, ino: st.ino, times: [st.times[1], st.times[2]], size: st.size.max(0) as u64, revision: self.revision, offset }
     }
 
-    pub(crate) fn read_all(&self) -> Result<Vec<u8>, i32> {
+    pub(crate) fn read_all(&self) -> Result<Vec<u8>, Errno> {
         let size = usize::try_from(self.st.size).ok().filter(|&n| n <= 128 << 20).ok_or(abi::EOVERFLOW)?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(size).map_err(|_| abi::ENOMEM)?;
@@ -56,7 +56,7 @@ impl FileSource {
         Ok(bytes)
     }
 
-    pub(crate) fn read_at(&self, data: &mut [u8], off: u64) -> Result<usize, i32> {
+    pub(crate) fn read_at(&self, data: &mut [u8], off: u64) -> Result<usize, Errno> {
         match &self.reader {
             Reader::Host(f) => f.read_at(data, off),
             Reader::Store { file, .. } => {
@@ -67,14 +67,14 @@ impl FileSource {
         }
     }
 
-    pub(super) fn load(&self, key: PageKey) -> Result<[u8; PAGE as usize], i32> {
+    pub(super) fn load(&self, key: PageKey) -> Result<[u8; PAGE as usize], Errno> {
         if key.offset >= key.size { return Err(abi::EFAULT); }
         read_page(key.offset, key.size, |buf, at| self.read_at(buf, at))
     }
 }
 
-pub(super) fn read_page(off: u64, size: u64, read: impl Fn(&mut [u8], u64) -> Result<usize, i32>)
-    -> Result<[u8; PAGE as usize], i32>
+pub(super) fn read_page(off: u64, size: u64, read: impl Fn(&mut [u8], u64) -> Result<usize, Errno>)
+    -> Result<[u8; PAGE as usize], Errno>
 {
     let mut data = [0; PAGE as usize];
     let len = (size - off).min(PAGE) as usize;
@@ -92,8 +92,8 @@ pub(super) struct Backing { pub file: Arc<FileSource>, pub offset: u64, pub shar
 impl Backing {
     pub fn page(&self, delta: u64) -> Option<PageKey> { Some(self.file.page(self.offset.checked_add(page_down(delta))?)) }
 
-    pub fn load(&self, key: PageKey) -> Result<[u8; PAGE as usize], i32> {
-        if self.shared && key.offset >= key.size { return Err(super::FILE_BUS); }
-        self.file.load(key)
+    pub fn load(&self, key: PageKey) -> Result<[u8; PAGE as usize], Fault> {
+        if self.shared && key.offset >= key.size { return Err(Fault::BeyondEof); }
+        Ok(self.file.load(key)?)
     }
 }

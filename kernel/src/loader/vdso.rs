@@ -1,4 +1,5 @@
 //! Instance-wide vvar clock calibration. Guest code never writes this frame.
+use crate::abi::Errno;
 use crate::{host::clock, mm::{LiveFile, Mm, OwnedPage}};
 use std::sync::{Arc, atomic::{AtomicU64, Ordering::{Relaxed, Release}, fence}};
 use std::time::Duration;
@@ -25,7 +26,7 @@ fn counter() -> u64 {
 fn nanos(time: Duration) -> Option<u64> { time.as_nanos().try_into().ok() }
 
 impl Vdso {
-    pub(crate) fn new(mm: &Mm) -> Result<Option<Self>, i32> {
+    pub(crate) fn new(mm: &Mm) -> Result<Option<Self>, Errno> {
         // A host must pass the native counter probe (tests/counter-native.c)
         // before it is added here. macOS: Apple M4. Android: the S24, both app
         // processes, each core they may use (docs/results.md); other Linux: not yet.

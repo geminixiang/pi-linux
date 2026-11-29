@@ -22,14 +22,14 @@ impl Vfs {
     pub(super) fn backend_mut(&mut self, n: &Node) -> &mut dyn Fs { &mut *self.mounts[n.mount()].fs }
     pub(super) fn root_node(&self, mount: usize) -> Node { Node::in_mount(mount, self.mounts[mount].fs.root()) }
 
-    pub(super) fn getattr(&self, node: &Node) -> Result<Stat, i32> { self.backend(node).getattr(node.local()) }
+    pub(super) fn getattr(&self, node: &Node) -> Result<Stat, Errno> { self.backend(node).getattr(node.local()) }
 
-    pub(super) fn lookup_child(&self, parent: &Node, name: &[u8]) -> Result<Node, i32> {
+    pub(super) fn lookup_child(&self, parent: &Node, name: &[u8]) -> Result<Node, Errno> {
         let mount = parent.mount();
         let local = self.backend(parent).lookup(parent.local(), name)?;
         Ok(Node::in_mount(mount, local))
     }
-    pub(super) fn lookup_mounted(&self, parent: &Node, name: &[u8]) -> Result<Node, i32> {
+    pub(super) fn lookup_mounted(&self, parent: &Node, name: &[u8]) -> Result<Node, Errno> {
         if name == b".." && parent.mount() != 0 && self.is_root(parent)? {
             return Ok(self.mounts[parent.mount()].parent.as_ref().unwrap().0.clone());
         }
@@ -39,19 +39,19 @@ impl Vfs {
         Ok(self.covers.get(&(child.mount(), st.dev, st.ino)).map_or_else(|| child, |&idx| self.root_node(idx)))
     }
 
-    pub(super) fn check_not_mounted(&self, n: &Node) -> Result<(), i32> {
+    pub(super) fn check_not_mounted(&self, n: &Node) -> Result<(), Errno> {
         if self.covers.is_empty() { return Ok(()); }
         let st = self.getattr(n)?;
         if self.covers.contains_key(&(n.mount(), st.dev, st.ino)) { Err(abi::EBUSY) } else { Ok(()) }
     }
 
-    fn is_root(&self, n: &Node) -> Result<bool, i32> {
+    fn is_root(&self, n: &Node) -> Result<bool, Errno> {
         let st = self.getattr(n)?;
         let root = self.getattr(&self.root_node(n.mount()))?;
         Ok((st.dev, st.ino) == (root.dev, root.ino))
     }
 
-    pub(crate) fn attach_system(&mut self, mm: &crate::mm::Mm, bytes: usize) -> Result<(), i32> {
+    pub(crate) fn attach_system(&mut self, mm: &crate::mm::Mm, bytes: usize) -> Result<(), Errno> {
         for (p, mode) in [(b"/tmp".as_slice(), 0o1777), (b"/run", 0o755), (b"/dev", 0o755), (b"/proc", 0o755)] {
             match self.stat(None, p, true) {
                 Err(abi::ENOENT) => self.create(None, p, S_IFDIR | mode, vec![], 0)?,
@@ -78,11 +78,11 @@ impl Vfs {
         self.mounts[self.proc_mount?].fs.proc_table()
     }
 
-    pub(crate) fn attach_host(&mut self, guest: &[u8], host: &Path, no_mode: bool) -> Result<(), i32> {
+    pub(crate) fn attach_host(&mut self, guest: &[u8], host: &Path, no_mode: bool) -> Result<(), Errno> {
         self.attach(guest, HostFs::new_mode(host, no_mode)?)
     }
 
-    pub(super) fn attach(&mut self, path: &[u8], fs: impl Fs + 'static) -> Result<(), i32> {
+    pub(super) fn attach(&mut self, path: &[u8], fs: impl Fs + 'static) -> Result<(), Errno> {
         if !path.starts_with(b"/") { return Err(abi::EINVAL); }
         let (parent, name) = self.parent(None, path)?;
         if matches!(name, b"." | b"..") { return Err(abi::EINVAL); }
@@ -121,7 +121,7 @@ impl Vfs {
         self.mounts[proc].fs.set_mounts(text);
     }
 
-    pub(super) fn node_path(&self, n: &Node) -> Result<Vec<u8>, i32> {
+    pub(super) fn node_path(&self, n: &Node) -> Result<Vec<u8>, Errno> {
         let mut prefix = Vec::new();
         let mut node = n;
         let mut pieces = Vec::new();
@@ -137,18 +137,18 @@ impl Vfs {
         Ok(prefix)
     }
 
-    pub(crate) fn maintain(&mut self, periodic: bool) -> Result<(), i32> {
+    pub(crate) fn maintain(&mut self, periodic: bool) -> Result<(), Errno> {
         for mount in &mut self.mounts { mount.fs.maintain(periodic)?; }
         Ok(())
     }
-    pub(crate) fn close(&mut self, reliable: bool) -> Result<(), i32> {
+    pub(crate) fn close(&mut self, reliable: bool) -> Result<(), Errno> {
         let mut result = Ok(());
         for mount in self.mounts.iter_mut().rev() {
             if let Err(e) = mount.fs.close(reliable) { result = Err(e); }
         }
         result
     }
-    pub(crate) fn sync(&mut self) -> Result<(), i32> {
+    pub(crate) fn sync(&mut self) -> Result<(), Errno> {
         for mount in &mut self.mounts { mount.fs.sync()?; }
         Ok(())
     }

@@ -18,7 +18,7 @@ const FPSIMD_MAGIC: u32 = 0x4650_8001;
 const FPSIMD_SIZE: u32 = 16 + 32 * 16;
 const NZCV: u64 = 0xf000_0000;
 
-pub(crate) fn map_trampoline(mm: &mut Mm) -> Result<(), i32> {
+pub(crate) fn map_trampoline(mm: &mut Mm) -> Result<(), Errno> {
     mm.map_elf(TRAMPOLINE, TRAMPOLINE + PAGE, READ | EXEC)?;
     // mov x8, #139; svc #0; brk #0 (rt_sigreturn never returns here).
     let code = [0xd280_1168u32, 0xd400_0001, 0xd420_0000].map(u32::to_le_bytes);
@@ -87,13 +87,14 @@ impl Signals {
         let Some(sp) = sp else { return Delivery::Terminate(SIGSEGV); };
         if blocked {
             if action.flags & SA_RESTART != 0 { cpu.pc -= 4; }
-            else { cpu.x[0] = (-i64::from(abi::EINTR)) as u64; }
+            else { cpu.x[0] = abi::EINTR.ret() as u64; }
         }
         let saved_mask = self.wait_saved_mask.take().unwrap_or(self.mask);
         let bytes = frame(cpu, event, saved_mask, self.altstack);
         let change = match mm.copy_out(sp, &bytes) {
             Ok(change) => change,
-            Err(abi::ENOMEM) => return Delivery::Terminate(SIGKILL),
+            Err(Fail::Errno(abi::ENOMEM)) => return Delivery::Terminate(SIGKILL),
+            // No retry comes back here: the frame's range passed check_copy_out above.
             Err(_) => return Delivery::Terminate(SIGSEGV),
         };
         self.altstack = self.altstack.disarm();
@@ -109,7 +110,7 @@ impl Signals {
         Delivery::Handler(change)
     }
 
-    pub(crate) fn sigreturn(&mut self, mm: &mut Mm, cpu: &mut xl::Cpu) -> Result<(), i32> {
+    pub(crate) fn sigreturn(&mut self, mm: &mut Mm, cpu: &mut xl::Cpu) -> Result<(), Errno> {
         // The guest may change its saved registers and mask. Check the whole
         // frame before committing; reject non-EL0 state and malformed records.
         if cpu.sp & 15 != 0 { return Err(abi::EFAULT); }

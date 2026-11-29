@@ -164,7 +164,7 @@ impl Drop for Local {
 /// A sockaddr_un from the guest.
 enum Address { Unnamed, Abstract(Vec<u8>), Path(Vec<u8>) }
 
-fn read_address(mm: &mut Mm, ptr: u64, len: u64) -> Result<Address, i32> {
+fn read_address(mm: &mut Mm, ptr: u64, len: u64) -> Result<Address, Errno> {
     let len = len as u32 as usize;
     if !(2..=MAX_ADDRESS).contains(&len) { return Err(EINVAL); }
     let mut buf = [0; MAX_ADDRESS];
@@ -224,7 +224,7 @@ impl Local {
         (if hup { 16 } else { 0 }) | (if eof { events & 0x2000 } else { 0 })
     }
 
-    fn shutdown(&self, how: i32) -> Result<(), i32> {
+    fn shutdown(&self, how: i32) -> Result<(), Errno> {
         if !(0..=2).contains(&how) { return Err(EINVAL); }
         // Linux accepts shutdown on any AF_UNIX socket; only a connection has a peer to tell.
         let Conn::Pair { pair, side } = &self.conn else { return Ok(()); };
@@ -319,7 +319,7 @@ impl Local {
         })
     }
 
-    fn send_data(&self, total: u64, flags: u32, fds: Vec<InFlight>, read: impl FnOnce(usize) -> Result<Vec<Vec<u8>>, i32>) -> IoResult {
+    fn send_data(&self, total: u64, flags: u32, fds: Vec<InFlight>, read: impl FnOnce(usize) -> Result<Vec<Vec<u8>>, Errno>) -> IoResult {
         if self.by_name() {
             let port = match self.peer.as_ref().and_then(|p| p.port.as_ref()) {
                 Some(weak) => weak.upgrade().ok_or(ECONNREFUSED)?,
@@ -359,7 +359,7 @@ impl Local {
         Ok((n as u64, Change::default()))
     }
 
-    fn send_datagram(&self, port: &Port, total: u64, flags: u32, fds: Vec<InFlight>, read: impl FnOnce(usize) -> Result<Vec<Vec<u8>>, i32>) -> IoResult {
+    fn send_datagram(&self, port: &Port, total: u64, flags: u32, fds: Vec<InFlight>, read: impl FnOnce(usize) -> Result<Vec<Vec<u8>>, Errno>) -> IoResult {
         if port.kind != Kind::Datagram { return Err(EPROTOTYPE.into()); }
         if total as usize > CAP { return Err(EMSGSIZE.into()); }
         let mut state = port.state.lock().unwrap();
@@ -566,7 +566,7 @@ impl Syscalls {
             if wanted.len() > MAX_RIGHTS { return Err(EINVAL.into()); }
             rest = &rest[((len + 7) & !7).min(rest.len())..];
         }
-        let descriptors = wanted.into_iter().map(|fd| self.fd(fd as u32 as u64)).collect::<Result<Vec<_>, i32>>()?;
+        let descriptors = wanted.into_iter().map(|fd| self.fd(fd as u32 as u64)).collect::<Result<Vec<_>, Errno>>()?;
         Ok(descriptors.into_iter().map(|d| files.in_flight(d)).collect())
     }
 
@@ -658,7 +658,7 @@ impl Syscalls {
     }
 }
 
-fn parse_kind(kind: u32, proto: u64) -> Result<Kind, i32> {
+fn parse_kind(kind: u32, proto: u64) -> Result<Kind, Errno> {
     let kind = match kind { 1 => Kind::Stream, 2 | 3 => Kind::Datagram, 5 => Kind::SeqPacket, _ => return Err(ESOCKTNOSUPPORT) };
     if !matches!(proto as i32, 0 | 1) { return Err(EPROTONOSUPPORT); }
     Ok(kind)

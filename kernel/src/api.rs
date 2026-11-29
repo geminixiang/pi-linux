@@ -1,5 +1,5 @@
 //! C callers own the pointers and must not free a handle while a call uses it.
-use crate::{abi, fs::Vfs, host, task::{Command, Config, FAILED, Instance, Proc, Setup, TEST_PANIC, TEST_WILD, panic_message}};
+use crate::{abi::{self, Errno}, fs::Vfs, host, task::{self, Command, Config, Instance, Proc, Setup, TEST_PANIC, TEST_WILD, panic_message}};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
@@ -12,8 +12,9 @@ mod file;
 // The numbers of include/pilinux.h (PL_E_ARG is -ARG, and so on). The header and this file
 // are written by hand; tests/embed.c compares the two through pl_test_abi.
 const ABI_VERSION: u32 = 1;
-const ARG: i32 = 4096;
-const ABI: i32 = 4097;
+const E_ARG: c_int = 4096;
+const E_ABI: c_int = 4097;
+const E_FAILED: c_int = 4098;
 const MOUNT_RDONLY: u32 = 1;
 const MOUNT_NOMODE: u32 = 2;
 const FAULT_GUARD: u32 = 1;
@@ -36,6 +37,43 @@ pub struct Spawn {
 // The handle wraps the Arc rather than exposing an Arc raw pointer to C.
 pub struct Handle(Arc<Instance>);
 
+/// What a `pl_*` call fails with: one of pilinux.h's own codes, which lie above every
+/// errno, or a Linux errno from the guest kernel. C sees `code()`.
+#[derive(Clone, Copy)]
+enum ApiError {
+    /// PL_E_ARG
+    Arg,
+    /// PL_E_ABI
+    Abi,
+    /// PL_E_FAILED
+    Failed,
+    Errno(Errno),
+}
+// The two that only this file raises, under the names the header gives them.
+const ARG: ApiError = ApiError::Arg;
+const ABI: ApiError = ApiError::Abi;
+
+impl ApiError {
+    fn code(self) -> c_int {
+        match self {
+            Self::Arg => -E_ARG,
+            Self::Abi => -E_ABI,
+            Self::Failed => -E_FAILED,
+            Self::Errno(errno) => -errno.number(),
+        }
+    }
+}
+
+impl From<Errno> for ApiError {
+    fn from(errno: Errno) -> Self { Self::Errno(errno) }
+}
+
+impl From<task::Error> for ApiError {
+    fn from(error: task::Error) -> Self {
+        match error { task::Error::Failed => Self::Failed, task::Error::Errno(errno) => Self::Errno(errno) }
+    }
+}
+
 fn error(message: String) -> *const c_char {
     ERROR.with(|v| {
         *v.borrow_mut() = CString::new(message.replace('\0', " ")).unwrap();
@@ -43,15 +81,15 @@ fn error(message: String) -> *const c_char {
     })
 }
 
-fn boundary<T>(inst: Option<&Instance>, op: impl FnOnce() -> Result<T, i32>) -> Result<T, i32> {
+fn boundary<T>(inst: Option<&Instance>, op: impl FnOnce() -> Result<T, ApiError>) -> Result<T, ApiError> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(op)) {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => {
             error(match e {
-                ARG => "invalid argument".into(),
-                ABI => "ABI version mismatch".into(),
-                FAILED => inst.and_then(Instance::failure).unwrap_or_else(|| "instance closed or failed".into()),
-                _ => format!("Linux errno {e}"),
+                ApiError::Arg => "invalid argument".into(),
+                ApiError::Abi => "ABI version mismatch".into(),
+                ApiError::Failed => inst.and_then(Instance::failure).unwrap_or_else(|| task::Error::Failed.to_string()),
+                ApiError::Errno(errno) => task::Error::Errno(errno).to_string(),
             });
             Err(e)
         }
@@ -59,18 +97,18 @@ fn boundary<T>(inst: Option<&Instance>, op: impl FnOnce() -> Result<T, i32>) -> 
             let msg = panic_message(&panic);
             if let Some(inst) = inst { inst.fail(msg.clone()); }
             error(msg);
-            Err(FAILED)
+            Err(ApiError::Failed)
         }
     }
 }
 
-fn call(inst: Option<&Instance>, op: impl FnOnce() -> Result<(), i32>) -> c_int {
-    boundary(inst, op).map_or_else(|e| -e, |()| 0)
+fn call(inst: Option<&Instance>, op: impl FnOnce() -> Result<(), ApiError>) -> c_int {
+    boundary(inst, op).map_or_else(ApiError::code, |()| 0)
 }
-unsafe fn bytes<'a>(p: *const c_char) -> Result<&'a [u8], i32> {
+unsafe fn bytes<'a>(p: *const c_char) -> Result<&'a [u8], ApiError> {
     if p.is_null() { Err(ARG) } else { Ok(unsafe { CStr::from_ptr(p) }.to_bytes()) }
 }
-unsafe fn strings<'a>(mut p: *const *const c_char) -> Result<Vec<&'a [u8]>, i32> {
+unsafe fn strings<'a>(mut p: *const *const c_char) -> Result<Vec<&'a [u8]>, ApiError> {
     let mut values = Vec::new();
     if p.is_null() { return Ok(values); }
     let mut left: usize = 2 << 20;
@@ -131,7 +169,7 @@ pub extern "C" fn pl_open(cfg: *const Open, out: *mut *mut Handle) -> c_int {
         if config.fault_guard {
             let failure = crate::xl::xl_guard_init();
             if failure != 0 {
-                return Err(host::map_error(std::io::Error::from_raw_os_error(failure)));
+                return Err(host::map_error(std::io::Error::from_raw_os_error(failure)).into());
             }
         }
         let log = if cfg.log == -1 { None } else { Some(host::dup_file(cfg.log)?) };
@@ -153,7 +191,7 @@ pub extern "C" fn pl_close(handle: *mut Handle) -> c_int {
     if handle.is_null() { return call(None, || Err(ARG)); }
     // Retain a reference for marking failure if closing unwinds.
     let h = unsafe { Box::from_raw(handle) };
-    call(Some(&h.0), || h.0.close())
+    call(Some(&h.0), || Ok(h.0.close()?))
 }
 
 #[unsafe(no_mangle)]
@@ -246,7 +284,7 @@ pub extern "C" fn pl_kill(proc: *const Proc, signo: c_int) -> c_int {
     let p = unsafe { proc.as_ref() };
     call(p.map(|p| p.instance.as_ref()), || {
         if !(0..=64).contains(&signo) { return Err(ARG); }
-        p.ok_or(ARG)?.kill(signo as u8)
+        Ok(p.ok_or(ARG)?.kill(signo as u8)?)
     })
 }
 
@@ -258,7 +296,7 @@ pub extern "C" fn pl_proc_free(proc: *mut Proc) {
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_test_fault(handle: *const Handle, kind: c_int) -> c_int {
     let h = unsafe { handle.as_ref() };
-    call(h.map(|h| h.0.as_ref()), || h.ok_or(ARG)?.0.test_fault(kind))
+    call(h.map(|h| h.0.as_ref()), || Ok(h.ok_or(ARG)?.0.test_fault(kind)?))
 }
 
 /// Test only: this library's copy of the numbers in include/pilinux.h, for tests/embed.c to
@@ -267,7 +305,7 @@ pub extern "C" fn pl_test_fault(handle: *const Handle, kind: c_int) -> c_int {
 #[unsafe(no_mangle)]
 pub extern "C" fn pl_test_abi(out: *mut u64, n: usize) -> c_int {
     use std::mem::{offset_of, size_of};
-    if out.is_null() { return -ARG; }
+    if out.is_null() { return ARG.code(); }
     let layout = [
         size_of::<Mount>(), offset_of!(Mount, host), offset_of!(Mount, guest), offset_of!(Mount, flags),
         size_of::<Open>(), offset_of!(Open, abi), offset_of!(Open, store), offset_of!(Open, ram), offset_of!(Open, max_tasks),
@@ -277,7 +315,7 @@ pub extern "C" fn pl_test_abi(out: *mut u64, n: usize) -> c_int {
         offset_of!(Spawn, stdout), offset_of!(Spawn, stderr),
     ];
     let constants = [
-        ABI_VERSION, ARG as u32, ABI as u32, FAILED as u32, MOUNT_RDONLY, MOUNT_NOMODE, FAULT_GUARD, CACHE_DUAL, STORE_BOOTSTRAP,
+        ABI_VERSION, E_ARG as u32, E_ABI as u32, E_FAILED as u32, MOUNT_RDONLY, MOUNT_NOMODE, FAULT_GUARD, CACHE_DUAL, STORE_BOOTSTRAP,
         abi::O_RDONLY, abi::O_WRONLY, abi::O_RDWR, abi::O_CREAT, abi::O_EXCL, abi::O_TRUNC, abi::O_APPEND,
         TEST_PANIC as u32, TEST_WILD as u32,
     ];

@@ -18,14 +18,14 @@ pub(crate) struct HeldKey {
     _frame: Option<Arc<OwnedPage>>,
 }
 
-fn check_alignment(addr: u64) -> Result<(), i32> {
-    if addr & 3 != 0 { return Err(errno::EINVAL); }
-    if !(FLOOR..LIMIT).contains(&addr) { return Err(errno::EFAULT); }
+fn check_alignment(addr: u64) -> Result<(), Errno> {
+    if addr & 3 != 0 { return Err(abi::EINVAL); }
+    if !(FLOOR..LIMIT).contains(&addr) { return Err(abi::EFAULT); }
     Ok(())
 }
 
 impl Mm {
-    pub(crate) fn futex_key(&mut self, id: u64, addr: u64, private: bool) -> Result<HeldKey, i32> {
+    pub(crate) fn futex_key(&mut self, id: u64, addr: u64, private: bool) -> Result<HeldKey, Errno> {
         check_alignment(addr)?;
         // One lookup: anonymous shared memory keys by frame, a shared file mapping by file and offset.
         // A private futex (Go, threads) skips the lookup entirely.
@@ -35,7 +35,7 @@ impl Mm {
         };
         if anon_shared {
             let prot = self.check(addr, READ)?;
-            let frame = self.ensure(addr, prot)? & !FLAGS;
+            let frame = self.ensure(addr, prot).map_err(Fault::for_kernel)? & !FLAGS;
             Ok(HeldKey { key: Key::Shared { frame, offset: addr & FLAGS }, _frame: Some(Arc::new(OwnedPage::retain(&self.pt.pool, frame))) })
         } else if let Some(((dev, ino), offset)) = file {
             // The key names the file, not a frame: nothing to retain while queued.
@@ -47,18 +47,18 @@ impl Mm {
         }
     }
 
-    pub(crate) fn futex_value(&mut self, addr: u64) -> Result<u32, i32> {
+    pub(crate) fn futex_value(&mut self, addr: u64) -> Result<u32, Errno> {
         check_alignment(addr)?;
         let prot = self.check(addr, READ)?;
-        self.ensure(addr, prot)?;
+        self.ensure(addr, prot).map_err(Fault::for_kernel)?;
         // An aligned Linux futex word can change in translated code while we
         // own the kernel lock. Load it as a single host atomic word.
         Ok(unsafe { AtomicU32::from_ptr(self.host_addr(addr).cast()).load(Acquire) })
     }
 
-    pub(crate) fn futex_store(&mut self, addr: u64, value: u32) -> Result<Change, i32> {
+    pub(crate) fn futex_store(&mut self, addr: u64, value: u32) -> Result<Change, Errno> {
         check_alignment(addr)?;
-        let change = self.fault(addr, WRITE)?;
+        let change = self.fault(addr, WRITE).map_err(Fault::for_kernel)?;
         unsafe { AtomicU32::from_ptr(self.host_addr(addr).cast()).store(value, Release); }
         Ok(change)
     }

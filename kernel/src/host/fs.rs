@@ -1,5 +1,5 @@
 use super::{errno, map_error};
-use crate::abi::{self, Stat};
+use crate::abi::{self, Errno, Stat};
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
@@ -9,14 +9,14 @@ use std::ptr::NonNull;
 
 pub(crate) struct HostFile(File);
 
-pub(crate) fn open_root(path: &Path) -> Result<HostFile, i32> {
+pub(crate) fn open_root(path: &Path) -> Result<HostFile, Errno> {
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| abi::EINVAL)?;
     // The mount source is trusted CLI input, not a guest path.
     let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
     owned(fd)
 }
 
-pub(crate) fn open_at(parent: &HostFile, name: &CStr, dir: bool) -> Result<HostFile, i32> {
+pub(crate) fn open_at(parent: &HostFile, name: &CStr, dir: bool) -> Result<HostFile, Errno> {
     let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
     if dir {
         flags |= libc::O_DIRECTORY;
@@ -26,7 +26,7 @@ pub(crate) fn open_at(parent: &HostFile, name: &CStr, dir: bool) -> Result<HostF
     owned(fd)
 }
 
-pub(crate) fn search_at(parent: &HostFile, name: &CStr) -> Result<HostFile, i32> {
+pub(crate) fn search_at(parent: &HostFile, name: &CStr) -> Result<HostFile, Errno> {
     // A directory may be searchable without being listable (Android /data).
     #[cfg(any(target_os = "android", target_os = "linux"))]
     const ACCESS: i32 = libc::O_PATH;
@@ -36,7 +36,7 @@ pub(crate) fn search_at(parent: &HostFile, name: &CStr) -> Result<HostFile, i32>
     owned(unsafe { libc::openat(parent.0.as_raw_fd(), name.as_ptr(), flags) })
 }
 
-fn owned(fd: i32) -> Result<HostFile, i32> {
+fn owned(fd: i32) -> Result<HostFile, Errno> {
     if fd < 0 {
         Err(errno())
     } else {
@@ -45,7 +45,7 @@ fn owned(fd: i32) -> Result<HostFile, i32> {
     }
 }
 
-pub(crate) fn read_link_at(parent: &HostFile, name: &CStr) -> Result<Vec<u8>, i32> {
+pub(crate) fn read_link_at(parent: &HostFile, name: &CStr) -> Result<Vec<u8>, Errno> {
     let mut buf = vec![0; abi::PATH_MAX];
     let n = unsafe {
         libc::readlinkat(parent.0.as_raw_fd(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
@@ -60,7 +60,7 @@ pub(crate) fn read_link_at(parent: &HostFile, name: &CStr) -> Result<Vec<u8>, i3
     Ok(buf)
 }
 
-pub(crate) fn stat_at(parent: &HostFile, name: &CStr) -> Result<Stat, i32> {
+pub(crate) fn stat_at(parent: &HostFile, name: &CStr) -> Result<Stat, Errno> {
     let mut st = std::mem::MaybeUninit::uninit();
     let ret = unsafe {
         libc::fstatat(parent.0.as_raw_fd(), name.as_ptr(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW)
@@ -72,7 +72,7 @@ pub(crate) fn stat_at(parent: &HostFile, name: &CStr) -> Result<Stat, i32> {
     }
 }
 
-pub(super) fn fstat(fd: i32) -> Result<Stat, i32> {
+pub(super) fn fstat(fd: i32) -> Result<Stat, Errno> {
     let mut st = std::mem::MaybeUninit::uninit();
     if unsafe { libc::fstat(fd, st.as_mut_ptr()) } < 0 {
         Err(errno())
@@ -82,9 +82,9 @@ pub(super) fn fstat(fd: i32) -> Result<Stat, i32> {
 }
 
 impl HostFile {
-    pub(crate) fn stat(&self) -> Result<Stat, i32> { fstat(self.0.as_raw_fd()) }
+    pub(crate) fn stat(&self) -> Result<Stat, Errno> { fstat(self.0.as_raw_fd()) }
 
-    pub(crate) fn read_at(&self, out: &mut [u8], offset: u64) -> Result<usize, i32> {
+    pub(crate) fn read_at(&self, out: &mut [u8], offset: u64) -> Result<usize, Errno> {
         self.0.read_at(out, offset).map_err(map_error)
     }
 
@@ -132,7 +132,7 @@ pub(crate) struct HostDirent {
 }
 
 impl DirStream {
-    pub(crate) fn new(file: &HostFile) -> Result<Self, i32> {
+    pub(crate) fn new(file: &HostFile) -> Result<Self, Errno> {
         let fd = unsafe { libc::fcntl(file.0.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
         let dup = owned(fd)?;
         // fdopendir transfers fd ownership on success only.
@@ -141,7 +141,7 @@ impl DirStream {
         Ok(Self(dir))
     }
 
-    pub(crate) fn next(&mut self) -> Result<Option<HostDirent>, i32> {
+    pub(crate) fn next(&mut self) -> Result<Option<HostDirent>, Errno> {
         // readdir returns NULL for both end of stream and error.
         let entry = unsafe {
             let errno = errno_addr();

@@ -138,6 +138,14 @@ int guest_main(void) {
     T("futex_wake_neg", 98, (long)&word, 1, -1, 0, 0, 0);
     T("futex_bad_op", 98, (long)&word, 77, 0, 0, 0, 0);
     T("futex_unaligned", 98, (long)&word + 1, 1, 1, 0, 0, 0);
+    /* A futex word in a shared file mapping, on a page wholly beyond the end of the file. */
+    long shm = call(56, -100, (long)"/tmp/boundary-shm", 0x242, 0644, 0, 0);
+    out("shm_ok", shm >= 0 && call(46, shm, 4096, 0, 0, 0, 0) == 0);
+    long beyond = call(222, 0, 8192, 3, 1, shm, 0) + 4096;
+    ts[0] = 0; ts[1] = 1000000;
+    T("futex_wait_beyond_eof", 98, beyond, 0, 0, (long)ts, 0, 0);
+    T("futex_wait_private_beyond_eof", 98, beyond, 128, 0, (long)ts, 0, 0);
+    T("futex_wake_beyond_eof", 98, beyond, 1, 1, 0, 0, 0);
     T("ppoll_nfds_huge", 73, (long)page, HUGE, 0, 0, 0, 0);
     T("ppoll_nfds_neg1", 73, (long)page, -1, 0, 0, 0, 0);
     T("pipe2_bad_flags", 59, (long)page, 0x7fffffff, 0, 0, 0, 0);

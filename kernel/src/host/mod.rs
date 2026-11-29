@@ -7,14 +7,14 @@ pub(crate) use stdio::{HostWait, Stdio};
 pub(crate) use stdio::WakeFd;
 pub(crate) use fs::{DirStream, HostDirent, HostFile, open_at, open_root, read_link_at, stat_at, search_at};
 
-use crate::abi;
+use crate::abi::{self, Errno};
 use std::io;
 
-fn errno() -> i32 {
+fn errno() -> Errno {
     map_error(io::Error::last_os_error())
 }
 
-pub(crate) fn map_error(err: io::Error) -> i32 {
+pub(crate) fn map_error(err: io::Error) -> Errno {
     match err.raw_os_error() {
         Some(libc::EPERM) => abi::EPERM,
         Some(libc::ENOENT) => abi::ENOENT,
@@ -129,7 +129,7 @@ pub(crate) fn block_sigpipe() {
     }
 }
 
-pub(crate) fn dup_file(fd: i32) -> Result<std::fs::File, i32> {
+pub(crate) fn dup_file(fd: i32) -> Result<std::fs::File, Errno> {
     use std::os::fd::FromRawFd;
     let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
     if copy < 0 { return Err(errno()); }

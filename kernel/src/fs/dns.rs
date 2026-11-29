@@ -3,7 +3,7 @@ use std::net::IpAddr;
 
 pub(crate) const MAX_SERVERS: usize = 16;
 
-pub(crate) fn resolv_conf<'a>(servers: impl IntoIterator<Item = &'a [u8]>) -> Result<Vec<u8>, i32> {
+pub(crate) fn resolv_conf<'a>(servers: impl IntoIterator<Item = &'a [u8]>) -> Result<Vec<u8>, Errno> {
     let mut contents = String::new();
     for (i, bytes) in servers.into_iter().enumerate() {
         if i >= MAX_SERVERS || bytes.len() > 64 { return Err(abi::EINVAL); }
@@ -23,7 +23,7 @@ pub(crate) fn resolv_conf<'a>(servers: impl IntoIterator<Item = &'a [u8]>) -> Re
 }
 
 impl Vfs {
-    pub(crate) fn write_resolv_conf(&mut self, contents: &[u8]) -> Result<(), i32> {
+    pub(crate) fn write_resolv_conf(&mut self, contents: &[u8]) -> Result<(), Errno> {
         if contents.is_empty() { return Ok(()); }
         let path = b"/etc/resolv.conf";
         // Do not dirty a clean store just to reinstall the same nameservers.

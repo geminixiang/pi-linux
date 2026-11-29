@@ -1,7 +1,7 @@
 use super::*;
 
 impl Syscalls {
-    pub(super) fn memfd(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, name: u64, flags: u64) -> Result<(u64, Change), i32> {
+    pub(super) fn memfd(&mut self, files: &mut Files, mm: &mut Mm, fs: &mut Vfs, name: u64, flags: u64) -> Result<(u64, Change), Errno> {
         // CLOEXEC is supported; file seals and hugetlb backing are not.
         if flags & !1 != 0 { return Err(EINVAL); }
         let name = user_path(mm, name)?;
@@ -32,7 +32,7 @@ impl Syscalls {
 
     pub(crate) fn proc_exe(&self, path: &[u8]) -> bool { self.proc_suffix(path) == Some(b"exe") }
 
-    pub(super) fn read_magic(&self, files: &Files, path: &[u8]) -> Option<Result<Vec<u8>, i32>> {
+    pub(super) fn read_magic(&self, files: &Files, path: &[u8]) -> Option<Result<Vec<u8>, Errno>> {
         if self.proc_exe(path) {
             return Some(if self.exe.is_empty() { Err(ENOENT) } else { Ok(self.exe.clone()) });
         }
@@ -55,7 +55,7 @@ impl Syscalls {
         }))
     }
 
-    pub(super) fn open_magic(&mut self, files: &mut Files, fs: &mut Vfs, path: &[u8], flags: u32) -> Option<Result<u64, i32>> {
+    pub(super) fn open_magic(&mut self, files: &mut Files, fs: &mut Vfs, path: &[u8], flags: u32) -> Option<Result<u64, Errno>> {
         let fd = self.proc_fd(path)?;
         Some((|| {
             let desc = self.fd(fd).map_err(|_| ENOENT)?;
@@ -86,12 +86,12 @@ impl Syscalls {
         })())
     }
 
-    pub(crate) fn exec_source(&self, files: &Files, fs: &Vfs, path: &[u8]) -> Result<Option<std::sync::Arc<crate::mm::FileSource>>, i32> {
+    pub(crate) fn exec_source(&self, files: &Files, fs: &Vfs, path: &[u8]) -> Result<Option<std::sync::Arc<crate::mm::FileSource>>, Errno> {
         let Some(fd) = self.proc_fd(path) else { return Ok(None); };
         self.file(files, fd)?.map_file(fs).map(Some)
     }
 
-    pub(super) fn magic_stat(&self, files: &Files, fs: &Vfs, path: &[u8], follow: bool) -> Option<Result<Stat, i32>> {
+    pub(super) fn magic_stat(&self, files: &Files, fs: &Vfs, path: &[u8], follow: bool) -> Option<Result<Stat, Errno>> {
         if follow {
             if self.proc_exe(path) { return Some(fs.stat(None, &self.exe, true)); }
             return self.proc_fd(path).map(|fd| self.fstat(files, fs, fd).map_err(|e| if e == EBADF { ENOENT } else { e }));

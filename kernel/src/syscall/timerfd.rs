@@ -59,24 +59,24 @@ impl Files {
 
 impl Syscalls {
     /// A pidfd (task/cputime.rs): always close-on-exec, as on Linux.
-    pub(crate) fn pidfd(&mut self, files: &mut Files, exited: Arc<std::sync::atomic::AtomicBool>, nonblock: bool) -> Result<u64, i32> {
+    pub(crate) fn pidfd(&mut self, files: &mut Files, exited: Arc<std::sync::atomic::AtomicBool>, nonblock: bool) -> Result<u64, Errno> {
         let [slot] = self.slots()?;
         self.set(slot, files.new_open(Fd::Pidfd { exited, nonblock }, true));
         Ok(slot as u64)
     }
 
-    pub(super) fn timerfd(&mut self, files: &mut Files, mm: &mut Mm, nr: u64, [fd, flags, new, old, ..]: [u64; 6]) -> Result<(u64, Change), i32> {
+    pub(super) fn timerfd(&mut self, files: &mut Files, mm: &mut Mm, nr: u64, [fd, flags, new, old, ..]: [u64; 6]) -> Result<(u64, Change), Fail> {
         if nr == TIMERFD_CREATE {
-            if !matches!(fd, 0 | 1 | 7) || flags & !u64::from(O_NONBLOCK | O_CLOEXEC) != 0 { return Err(EINVAL); }
+            if !matches!(fd, 0 | 1 | 7) || flags & !u64::from(O_NONBLOCK | O_CLOEXEC) != 0 { return Err(EINVAL.into()); }
             let [slot] = self.slots()?;
             let timer = TimerFd { timer: Timer::default(), nonblock: flags & u64::from(O_NONBLOCK) != 0, clock: fd };
             self.set(slot, files.new_open(Fd::Timer(timer), flags & u64::from(O_CLOEXEC) != 0));
             return Ok((slot as u64, Change::default()));
         }
-        let Fd::Timer(t) = files.kind_mut(self.fd(fd)?) else { return Err(EINVAL); };
+        let Fd::Timer(t) = files.kind_mut(self.fd(fd)?) else { return Err(EINVAL.into()); };
         let now = Instant::now();
         let next = if nr == TIMERFD_SETTIME {
-            if flags & !1 != 0 { return Err(EINVAL); }
+            if flags & !1 != 0 { return Err(EINVAL.into()); }
             let mut wire = [0; 32];
             mm.copy_in(new, &mut wire)?;
             let every = timespec(&wire[..16])?;
@@ -99,7 +99,7 @@ impl Syscalls {
     }
 }
 
-fn timespec(buf: &[u8]) -> Result<Duration, i32> {
+fn timespec(buf: &[u8]) -> Result<Duration, Errno> {
     let sec = i64::from_le_bytes(buf[..8].try_into().unwrap());
     let ns = i64::from_le_bytes(buf[8..16].try_into().unwrap());
     if sec < 0 || !(0..1_000_000_000).contains(&ns) { return Err(EINVAL); }

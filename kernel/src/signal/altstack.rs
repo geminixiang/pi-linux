@@ -26,7 +26,7 @@ impl AltStack {
         put(&mut bytes, 16, self.size);
         bytes
     }
-    pub(super) fn decode(bytes: &[u8], restore: bool) -> Result<Self, i32> {
+    pub(super) fn decode(bytes: &[u8], restore: bool) -> Result<Self, Errno> {
         let flags = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) & if restore { !ONSTACK } else { u32::MAX };
         if flags == DISABLE { return Ok(Self::default()); }
         if flags & !AUTODISARM != 0 { return Err(abi::EINVAL); }
@@ -39,9 +39,9 @@ impl AltStack {
 }
 
 impl Signals {
-    pub(crate) fn sigaltstack(&mut self, mm: &mut Mm, sp: u64, new: u64, old: u64) -> Result<Change, i32> {
+    pub(crate) fn sigaltstack(&mut self, mm: &mut Mm, sp: u64, new: u64, old: u64) -> Result<Change, Fail> {
         let next = if new == 0 { self.altstack } else {
-            if self.altstack.on_stack(sp) && self.altstack.flags & AUTODISARM == 0 { return Err(abi::EPERM); }
+            if self.altstack.on_stack(sp) && self.altstack.flags & AUTODISARM == 0 { return Err(abi::EPERM.into()); }
             let mut wire = [0; 24];
             mm.copy_in(new, &mut wire)?;
             AltStack::decode(&wire, false)?

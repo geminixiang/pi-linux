@@ -29,7 +29,7 @@ impl IntervalTimers {
     pub fn cpu_active(&self) -> bool { self.cpu.iter().any(|t| !t.remaining.is_zero()) }
     fn charge(&mut self, delta: Duration) -> [bool; 2] { self.cpu.each_mut().map(|t| t.elapse(delta)) }
 
-    pub fn call(&mut self, mm: &mut crate::mm::Mm, nr: u64, [which, new, old, ..]: [u64; 6]) -> Result<Change, i32> {
+    pub fn call(&mut self, mm: &mut crate::mm::Mm, nr: u64, [which, new, old, ..]: [u64; 6]) -> Result<Change, Fail> {
         let now = Instant::now();
         let (interval, remaining) = match which {
             0 => (self.real.every, self.real.remaining(now)),
@@ -37,7 +37,7 @@ impl IntervalTimers {
                 let t = &self.cpu[which as usize - 1];
                 (t.every, t.remaining)
             }
-            _ => return Err(EINVAL),
+            _ => return Err(EINVAL.into()),
         };
         let next = if nr == SETITIMER {
             let mut wire = [0; 32];
@@ -62,7 +62,7 @@ impl IntervalTimers {
     }
 }
 
-fn timeval(wire: &[u8]) -> Result<Duration, i32> {
+fn timeval(wire: &[u8]) -> Result<Duration, Errno> {
     let sec = i64::from_le_bytes(wire[..8].try_into().unwrap());
     let micros = i64::from_le_bytes(wire[8..16].try_into().unwrap());
     if sec < 0 || !(0..1_000_000).contains(&micros) { return Err(EINVAL); }
@@ -84,7 +84,7 @@ impl Kernel {
 }
 
 impl Instance {
-    pub(super) fn init_timer_worker(self: &Arc<Self>) -> Result<(), i32> {
+    pub(super) fn init_timer_worker(self: &Arc<Self>) -> Result<(), Errno> {
         let instance = Arc::downgrade(self);
         let worker = std::thread::Builder::new().name("pl-timer".into()).spawn(move || {
             let mut refreshed = None;

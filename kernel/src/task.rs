@@ -1,4 +1,4 @@
-use crate::{abi, fs::Vfs, host::WakeFd, loader, mm::Change, signal::{self, Actions, Delivery, Event, Signals}, syscall::{self, Files, Outcome, Syscalls}, xl};
+use crate::{abi::{self, Errno}, fs::Vfs, host::WakeFd, loader, mm::{Change, Fail}, signal::{self, Actions, Delivery, Event, Signals}, syscall::{self, Files, Outcome, Syscalls}, xl};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::path::Path;
@@ -22,7 +22,8 @@ mod control;
 mod timers;
 mod cputime;
 mod waker;
-pub(crate) use instance::{Command, Config, FAILED, Proc, Setup, TEST_PANIC, TEST_WILD, panic_message};
+pub use instance::Error;
+pub(crate) use instance::{Command, Config, Proc, Setup, TEST_PANIC, TEST_WILD, panic_message};
 
 pub struct Report {
     pub status: u8,
@@ -170,7 +171,7 @@ pub(crate) struct Instance {
     fast: fastfault::FastFaults,
 }
 
-pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, i32> {
+pub fn run(opts: Options<'_>, argv: &[&[u8]], env: &[&[u8]]) -> Result<Report, Error> {
     let start = Instant::now();
     let resolv = crate::fs::dns::resolv_conf(opts.dns.iter().copied())?;
     let mut fs = match opts.store { Some(path) => Vfs::open_store(path)?.0, None => Vfs::open_root(opts.root)? };
@@ -308,7 +309,7 @@ impl Instance {
                     match mask {
                         Ok(Some(mask)) => k.threads.get_mut(&pid).unwrap().signals.begin_wait_mask(mask),
                         Ok(None) => {},
-                        Err(e) => { unsafe { (*cpu).x[0] = neg(e) as u64; } continue 'run; }
+                        Err(e) => { unsafe { (*cpu).x[0] = e.ret() as u64; } continue 'run; }
                     }
                     k.take_process_signals(tgid, pid);
                 }
@@ -347,7 +348,7 @@ impl Instance {
                         if direct { k.spaces[space_id].mm.lock().set_try_copy_out(false); }
                         outcome
                     };
-                    if matches!(outcome, Call::Io(Outcome::Return(v, _)) if v == -i64::from(crate::mm::RETRY_COPY_OUT)) {
+                    if matches!(outcome, Call::Io(Outcome::RetryStopped)) {
                         assert!(direct && revoked.is_none());
                         stopped_for_copy = true;
                         continue;
@@ -395,14 +396,14 @@ impl Instance {
                             if !k.signal_ready(pid) {
                                 let wake = match WakeFd::new() {
                                     Ok(wake) => Arc::new(wake),
-                                    Err(e) => { unsafe { (*cpu).x[0] = neg(e) as u64; } break; }
+                                    Err(e) => { unsafe { (*cpu).x[0] = e.ret() as u64; } break; }
                                 };
                                 k.threads.get_mut(&pid).unwrap().host_wait = Some(wake.clone());
                                 drop(k);
                                 let result = { let _phase = profile::park(); wait.wait(&wake) };
                                 k = self.lock_at(|| Caller::HostWait);
                                 k.threads.get_mut(&pid).unwrap().host_wait = None;
-                                if let Err(e) = result { unsafe { (*cpu).x[0] = neg(e) as u64; } break; }
+                                if let Err(e) = result { unsafe { (*cpu).x[0] = e.ret() as u64; } break; }
                             }
                         }
                         Call::Io(Outcome::Return(v, _)) => {
@@ -429,15 +430,16 @@ impl Instance {
                         Call::Io(Outcome::Exit(code)) => break 'run self.exit_group(&mut k, tgid, i32::from(code) << 8),
                         Call::ThreadExit(code) => break 'run i32::from(code) << 8,
                         Call::Io(Outcome::Sigpipe) => {
-                            unsafe { (*cpu).x[0] = neg(abi::EPIPE) as u64; }
+                            unsafe { (*cpu).x[0] = abi::EPIPE.ret() as u64; }
                             k.post_thread(pid, Event::simple(signal::SIGPIPE));
                             break;
                         }
+                        Call::Io(Outcome::RetryStopped) => unreachable!("the attempt was repeated above"),
                         Call::Io(Outcome::Unsupported) => {
                             if k.log.len() < 64 * 1024 {
                                 let _ = writeln!(k.log, "ENOSYS nr={nr} pc={:#x}", unsafe { (*cpu).pc - 4 });
                             }
-                            unsafe { (*cpu).x[0] = neg(abi::ENOSYS) as u64; }
+                            unsafe { (*cpu).x[0] = abi::ENOSYS.ret() as u64; }
                             break;
                         }
                         Call::Gone => break,
@@ -447,7 +449,7 @@ impl Instance {
                         if poll {
                             // Linux never restarts these waits from a signal handler,
                             // even for SA_RESTART. Delivery saves the pre-wait mask.
-                            unsafe { (*cpu).x[0] = neg(abi::EINTR) as u64; }
+                            unsafe { (*cpu).x[0] = abi::EINTR.ret() as u64; }
                             interrupted_poll = true;
                         } else { blocked = true; }
                         break;
@@ -541,6 +543,5 @@ fn absolute_exe(fs: &Vfs, cwd: Option<&crate::fs::DirPath>, path: &[u8]) -> Vec<
     base
 }
 
-fn neg(errno: i32) -> i64 { -i64::from(errno) }
 use process::{Call, trace};
 use fastfault::Fast;

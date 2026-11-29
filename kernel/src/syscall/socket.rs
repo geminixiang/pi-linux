@@ -19,7 +19,7 @@ const FLAGS: u32 = O_NONBLOCK | O_CLOEXEC;
 /// unknown family (EAFNOSUPPORT), then a type past the last one Linux defines
 /// (SOCK_PACKET, 10: EINVAL). A defined type a family does not offer is the
 /// family's own error.
-pub(super) fn check_type(domain: u64, kind: u64) -> Result<(), i32> {
+pub(super) fn check_type(domain: u64, kind: u64) -> Result<(), Errno> {
     let kind = kind as u32;
     if kind & !(FLAGS | 0xf) != 0 { return Err(EINVAL); }
     if !matches!(domain as i32, 1 | 2 | 10) { return Err(EAFNOSUPPORT); }
@@ -48,7 +48,7 @@ impl Inet {
         Self { host, nonblock: flags & O_NONBLOCK != 0, datagram, domain, connecting: false, timeouts: [None; 2] }
     }
 
-    fn io<T>(&self, r: Result<T, i32>, write: bool, flags: u32) -> Result<T, IoError> {
+    fn io<T>(&self, r: Result<T, Errno>, write: bool, flags: u32) -> Result<T, IoError> {
         match r {
             Err(EPIPE) if flags & NOSIGNAL == 0 => Err(IoError::Sigpipe),
             Err(EAGAIN) if !self.nonblock && flags & NONBLOCK == 0 => Err(self.wait(write)),
@@ -66,8 +66,7 @@ impl Inet {
         if !self.nonblock && self.connecting {
             if self.host.ready(4)? == 0 { return Err(self.wait(true)); }
             self.connecting = false;
-            let err = self.host.get_option(1, 4)?;
-            if err != 0 { return Err(err.into()); }
+            if let Some(error) = self.host.take_error()? { return Err(error.into()); }
             return Ok(());
         }
         match self.host.connect(addr) {
@@ -83,7 +82,7 @@ impl Inet {
         self.io(self.host.send(data, None, flags), true, flags)
     }
 
-    pub(super) fn ready(&self, events: u16) -> Result<u16, i32> { self.host.ready(events) }
+    pub(super) fn ready(&self, events: u16) -> Result<u16, Errno> { self.host.ready(events) }
 }
 
 impl Syscalls {
@@ -175,7 +174,7 @@ impl Syscalls {
     }
 }
 
-fn input_address(mm: &mut Mm, ptr: u64, len: u64) -> Result<Address, i32> {
+fn input_address(mm: &mut Mm, ptr: u64, len: u64) -> Result<Address, Errno> {
     let len = len as u32 as usize;
     let mut buf = [0; 128];
     let input = buf.get_mut(..len).ok_or(EINVAL)?;
@@ -183,7 +182,7 @@ fn input_address(mm: &mut Mm, ptr: u64, len: u64) -> Result<Address, i32> {
     Address::from_linux(input)
 }
 
-fn read_u32(mm: &mut Mm, ptr: u64) -> Result<u32, i32> {
+fn read_u32(mm: &mut Mm, ptr: u64) -> Result<u32, Errno> {
     let mut b = [0; 4];
     mm.copy_in(ptr, &mut b)?;
     Ok(u32::from_le_bytes(b))
@@ -194,17 +193,17 @@ const MAX_INET_ADDRESS: usize = 28; // sockaddr_in6
 struct AddressOut { ptr: u64, len: u64, cap: usize }
 
 impl AddressOut {
-    fn optional(mm: &mut Mm, ptr: u64, len: u64) -> Result<Self, i32> {
+    fn optional(mm: &mut Mm, ptr: u64, len: u64) -> Result<Self, Errno> {
         if ptr == 0 { Ok(Self { ptr, len: 0, cap: 0 }) } else { Self::new(mm, ptr, len) }
     }
 
-    fn new(mm: &mut Mm, ptr: u64, len: u64) -> Result<Self, i32> {
+    fn new(mm: &mut Mm, ptr: u64, len: u64) -> Result<Self, Errno> {
         let cap = read_u32(mm, len)?;
         if cap > i32::MAX as u32 { return Err(EINVAL); }
         Ok(Self { ptr, len, cap: cap as usize })
     }
 
-    fn check_copy_out(&self, mm: &Mm, bytes: usize) -> Result<(), i32> {
+    fn check_copy_out(&self, mm: &Mm, bytes: usize) -> Result<(), Fail> {
         if self.len == 0 { return Ok(()); }
         mm.check_copy_out(self.ptr, self.cap.min(bytes))?;
         mm.check_copy_out(self.len, 4)

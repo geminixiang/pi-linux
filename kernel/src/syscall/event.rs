@@ -40,7 +40,7 @@ impl EventFd {
 }
 
 impl Syscalls {
-    pub(super) fn eventfd(&mut self, files: &mut Files, init: u32, flags: u32) -> Result<(u64, Change), i32> {
+    pub(super) fn eventfd(&mut self, files: &mut Files, init: u32, flags: u32) -> Result<(u64, Change), Errno> {
         if flags & !(SEMAPHORE | O_CLOEXEC | O_NONBLOCK) != 0 { return Err(EINVAL); }
         let [fd] = self.slots()?;
         let event = EventFd { count: u64::from(init), semaphore: flags & SEMAPHORE != 0, nonblock: flags & O_NONBLOCK != 0 };

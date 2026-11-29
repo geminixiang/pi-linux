@@ -1,17 +1,17 @@
 use super::errno;
-use crate::abi::{self, Stat};
+use crate::abi::{self, Errno, Stat};
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::Arc;
 
 pub(crate) struct Stdio(File, bool, i32);
 
-pub(super) fn status_flags(fd: i32) -> Result<i32, i32> {
+pub(super) fn status_flags(fd: i32) -> Result<i32, Errno> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 { Err(errno()) } else { Ok(flags) }
 }
 
-pub(super) fn nonblocking(fd: i32, flags: i32) -> Result<bool, i32> {
+pub(super) fn nonblocking(fd: i32, flags: i32) -> Result<bool, Errno> {
     if flags & libc::O_NONBLOCK != 0 { return Ok(false); }
     if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(errno());
@@ -29,13 +29,13 @@ impl Drop for Stdio {
 }
 
 impl Stdio {
-    pub(crate) fn dev_null(write: bool) -> Result<Self, i32> {
+    pub(crate) fn dev_null(write: bool) -> Result<Self, Errno> {
         let file = std::fs::OpenOptions::new().read(!write).write(write)
             .open("/dev/null").map_err(super::map_error)?;
         Ok(Self(file, false, if write { libc::O_WRONLY } else { libc::O_RDONLY }))
     }
 
-    pub(crate) fn capture(host_fd: i32) -> Result<Option<Self>, i32> {
+    pub(crate) fn capture(host_fd: i32) -> Result<Option<Self>, Errno> {
         let fd = unsafe { libc::fcntl(host_fd, libc::F_DUPFD_CLOEXEC, 3) };
         if fd < 0 {
             return match errno() { abi::EBADF => Ok(None), e => Err(e) };
@@ -46,22 +46,22 @@ impl Stdio {
         Ok(Some(Self(file, restore, flags & libc::O_ACCMODE)))
     }
 
-    pub(crate) fn stat(&self) -> Result<Stat, i32> { super::fs::fstat(self.0.as_raw_fd()) }
+    pub(crate) fn stat(&self) -> Result<Stat, Errno> { super::fs::fstat(self.0.as_raw_fd()) }
 
     pub(crate) fn can_read(&self) -> bool { self.2 != libc::O_WRONLY }
     pub(crate) fn can_write(&self) -> bool { self.2 != libc::O_RDONLY }
 
-    pub(crate) fn read(&self, data: &mut [u8]) -> Result<usize, i32> {
+    pub(crate) fn read(&self, data: &mut [u8]) -> Result<usize, Errno> {
         if data.is_empty() { return Ok(0); }
         let r = unsafe { libc::read(self.0.as_raw_fd(), data.as_mut_ptr().cast(), data.len()) };
         if r < 0 { Err(errno()) } else { Ok(r as usize) }
     }
 
-    pub(crate) fn ready(&self, guest: u16) -> Result<u16, i32> { ready(self.as_raw_fd(), guest) }
+    pub(crate) fn ready(&self, guest: u16) -> Result<u16, Errno> { ready(self.as_raw_fd(), guest) }
 
     pub(crate) fn wait_for(self: &Arc<Self>, write: bool) -> HostWait { HostWait::new(self.clone(), write) }
 
-    pub(crate) fn writev(&self, data: &[Vec<u8>]) -> Result<usize, i32> {
+    pub(crate) fn writev(&self, data: &[Vec<u8>]) -> Result<usize, Errno> {
         if data.is_empty() { return Ok(0); }
         let vec: Vec<_> = data.iter().map(|buf| libc::iovec {
             iov_base: buf.as_ptr().cast_mut().cast(), iov_len: buf.len(),
@@ -75,7 +75,7 @@ impl AsRawFd for Stdio {
     fn as_raw_fd(&self) -> i32 { self.0.as_raw_fd() }
 }
 
-pub(super) fn ready(fd: i32, guest: u16) -> Result<u16, i32> {
+pub(super) fn ready(fd: i32, guest: u16) -> Result<u16, Errno> {
     let flags = [(1, libc::POLLIN), (2, libc::POLLPRI), (4, libc::POLLOUT),
         (8, libc::POLLERR), (16, libc::POLLHUP), (32, libc::POLLNVAL)].into_iter()
         .chain(std::iter::once((0x2000, rdhup())));
@@ -100,7 +100,7 @@ impl HostWait {
         Self(fd, if write { libc::POLLOUT } else { libc::POLLIN }, None, None)
     }
 
-    pub(crate) fn wait(self, wake: &WakeFd) -> Result<(), i32> {
+    pub(crate) fn wait(self, wake: &WakeFd) -> Result<(), Errno> {
         let mut fds = [
             libc::pollfd { fd: self.0.as_raw_fd(), events: self.1, revents: 0 },
             libc::pollfd { fd: wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
@@ -119,7 +119,7 @@ impl HostWait {
 pub(crate) struct WakeFd(File, File);
 
 impl WakeFd {
-    pub(crate) fn new() -> Result<Self, i32> {
+    pub(crate) fn new() -> Result<Self, Errno> {
         let mut fds = [-1; 2];
         #[cfg(target_os = "macos")]
         let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
