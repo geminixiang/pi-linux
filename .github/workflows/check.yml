@@ -1,0 +1,80 @@
+# `make check` on every push to main and every pull request, with the toolchains of
+# embed-release.yml. macos-latest is Apple Silicon, so the whole of it runs: `make lint`
+# (clippy for the Mac and Android targets, scripts/check-repo.py), the kernel's unit tests,
+# the decoder sweep against LLVM, T1 against the runner's own CPU, the translator tests
+# plain and under ThreadSanitizer, the guest fixtures, and the Android cross-build.
+#
+# The second job is the other half of the fixtures' claim, "the same ELF on pi-linux and
+# the reference VM": it runs them on a Linux arm64 runner, natively
+# (scripts/check-fixtures-native.sh).
+#
+# Not run here, because no hosted runner has them:
+# - the parity gates that compare pi-linux with the aarch64 Alpine VM in one place
+#   (scripts/gates.sh: BusyBox suite, libc-test, step 7), and the Go, Cargo and npm
+#   comparisons: pi-linux runs on macOS and Android, the reference on Linux, and a macOS
+#   runner cannot nest the VM;
+# - the ten-minute eight-thread stress and the 100 install cycles (time);
+# - T1 and everything else on Android: the 16 KiB emulator and the S24.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: "1.98.0"
+  NDK_VERSION: "30.0.16248370"
+
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust ${{ env.RUST_VERSION }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target aarch64-linux-android,aarch64-apple-darwin
+          rustup default "$RUST_VERSION"
+          rustc -V && cargo clippy -V
+
+      - name: Android NDK ${{ env.NDK_VERSION }}
+        run: |
+          sdkmanager=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -1)
+          yes | "$sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Host
+        run: |
+          uname -a
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize hw.pagesize
+          cc --version | head -1
+
+      - name: make lint
+        run: make lint
+
+      - name: make check
+        run: make check
+
+  reference:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compiler
+        run: |
+          command -v clang ld.lld > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q clang lld; }
+          clang --version | head -1
+
+      - name: Fixtures on Linux aarch64
+        run: CLANG=clang scripts/check-fixtures-native.sh
