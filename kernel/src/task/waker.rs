@@ -1,4 +1,4 @@
-//! Where blocked tasks park (docs/kernel-wakeups.md). Most waits share one
+//! Where blocked tasks park (docs/kernel-lock.md §1). Most waits share one
 //! condition variable and every event wakes them all. A narrow waiter parks
 //! on its own and says what can end its wait, so that an event which names
 //! its targets (a futex wake, one pipe) leaves the others asleep.

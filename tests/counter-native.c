@@ -1,5 +1,5 @@
 // Native check of the generic timer registers that the guest vDSO reads.
-// A host passes before the loader advertises the vDSO there (docs/perf-results.md).
+// A host passes before the loader advertises the vDSO there (docs/results.md).
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif

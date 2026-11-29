@@ -340,7 +340,7 @@ impl Instance {
                         woken = parks;
                     }
                     // A wait that few events can end parks narrow, and the events
-                    // that name their targets skip it (docs/kernel-wakeups.md):
+                    // that name their targets skip it (docs/kernel-lock.md §1):
                     // a child, a signal or the deadline; a futex wake naming this
                     // task; or the one pipe a blocking read or write waits for.
                     let blocked_pipe = k.files.blocked_pipe();

@@ -1,4 +1,4 @@
-# Sourced by check-s24.sh. Row 1 of docs/hosting-recommendation.md §4: does
+# Sourced by check-s24.sh. Screen-off long-run check (docs/results.md): does
 # :linux keep foreground priority alone, screen off, for an hour? The service
 # owns the run (no activity, client or pipe reader); main is started and then
 # killed at minute two. The screen is turned off only after five idle minutes.

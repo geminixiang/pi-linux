@@ -28,7 +28,7 @@ impl Vdso {
     pub(crate) fn new(mm: &Mm) -> Result<Option<Self>, i32> {
         // A host must pass the native counter probe (tests/counter-native.c)
         // before it is added here. macOS: Apple M4. Android: the S24, both app
-        // processes, each core they may use (docs/s24-results.md); other Linux: not yet.
+        // processes, each core they may use (docs/results.md); other Linux: not yet.
         let tested = cfg!(any(target_os = "macos", target_os = "android"));
         if !tested || std::env::var_os("PL_DISABLE_VDSO").is_some() { return Ok(None); }
         let hz: u64;

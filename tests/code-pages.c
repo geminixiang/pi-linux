@@ -1,7 +1,7 @@
 /* Guest code that is rewritten, unmapped and mapped again while it runs.
  * The same freestanding Linux arm64 ELF on pi-linux and the reference VM.
  * Under pi-linux every case ends in an invalidation of code by guest page
- * (docs/code-invalidation.md §5, test 4). */
+ * (docs/code-invalidation.md). */
 typedef unsigned long u64;
 typedef unsigned int u32;
 #define PAGE 4096

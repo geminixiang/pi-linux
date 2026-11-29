@@ -4,7 +4,7 @@ pi-linux runs unmodified Alpine aarch64 programs inside an Android app: a C tran
 
 ## Hard rules
 
-- **Clean room.** Permissive projects (FEX-Emu, Box64, dynarmic, gVisor, Starnix) may be read and cited in `docs/references.md`, never copied. GPL projects (QEMU, Linux, iSH, proot): documentation only. Never read Appine or `/tmp/research`. The code stays MIT. (`docs/probe.md`, last section.)
+- **Clean room.** Permissive projects (FEX-Emu, Box64, dynarmic, gVisor, Starnix) may be read and cited in `docs/references.md`, never copied. GPL projects (QEMU, Linux, iSH, proot): documentation only. Never read Appine or `/tmp/research`. The code stays MIT. (`docs/references.md`, Clean-room rule.)
 - **The user decides structure.** A design question, a budget miss or a change of plan is written up with options and stops for an answer; the answer goes into `docs/decisions.md`. Briefs say where to stop; stop there, and write the done file they ask for.
 - **Never switch the main tree's branch.** Other agents work in it. Use a worktree under `build/` from `origin/main`, merge fast-forward.
 
@@ -17,13 +17,13 @@ pi-linux runs unmodified Alpine aarch64 programs inside an Android app: a C tran
 
 ## Measuring
 
-- **Measure the share before building the fix.** The Go lock wait was mostly futile wake-ups, not work ([kernel-wakeups.md](docs/kernel-wakeups.md)); then 64% of what remained was page faults, and a one-commit measurement showed 84–87% of those waited behind other processes before the per-space lock was built ([kernel-lock.md](docs/kernel-lock.md) §4). Counters first, as their own commit, behind a profile flag.
-- **Fewer events is not faster.** The shallow indirect probe cut full exits 70% and wall time did not move ([perf-results.md](docs/perf-results.md)); on the Mac a check that is 18% of host instructions took 2% of the time (translation-cost.md, branch `xlat-quality`). Report counts and time separately; claim a speedup only from time.
+- **Measure the share before building the fix.** The Go lock wait was mostly futile wake-ups, not work ([kernel-lock.md](docs/kernel-lock.md) §1); then 64% of what remained was page faults, and a one-commit measurement showed 84–87% of those waited behind other processes before the per-space lock was built ([kernel-lock.md](docs/kernel-lock.md) §2). Counters first, as their own commit, behind a profile flag.
+- **Fewer events is not faster.** The shallow indirect probe cut full exits 70% and wall time did not move ([results.md](docs/results.md#translator)); on the Mac a check that is 18% of host instructions took 2% of the time ([translation-cost.md](docs/translation-cost.md)). Report counts and time separately; claim a speedup only from time.
 - **A/B means alternating frozen runners** (before-after, after-before, before-after), quiet host, same store clone (`scripts/perf-freeze-runner.sh`, `scripts/step8-pairs.sh`). Profiled runs are not quiet runs.
-- **When wall time is noisy, compare profile shares.** On the S24 translated code alone varied 94–150 s between runs as the phone warmed; the lock-wait share halved cleanly while wall medians moved 1–4% (kernel-lock.md step 3).
-- **Emulator and Mac numbers are not phone numbers.** The emulator's 84× `bc` was the emulator; the S24 ran it at 10× ([s24-results.md](docs/s24-results.md) §7). Holds are 4–10× longer on the phone. Shares travel better than seconds.
-- **Native baselines come from the same session.** `busybox true` looked 0.85× native on the S24 because native `fork` there cost 6 ms that hour (s24-results.md §2).
-- **Estimates say so.** Mark numbers *measured* or *estimate*; when an estimate was wrong, say by how much (code-invalidation.md expected "a few percent" repeats and got 65%).
+- **When wall time is noisy, compare profile shares.** On the S24 translated code alone varied 94–150 s between runs as the phone warmed; the lock-wait share halved cleanly while wall medians moved 1–4% ([kernel-lock.md](docs/kernel-lock.md) §2).
+- **Emulator and Mac numbers are not phone numbers.** The emulator's 84× `bc` was the emulator; the S24 ran it at 10× ([results.md](docs/results.md#android-hosting-and-s24)). Holds are 4–10× longer on the phone. Shares travel better than seconds.
+- **Native baselines come from the same session.** `busybox true` looked 0.85× native on the S24 because native `fork` there cost 6 ms that hour ([results.md](docs/results.md#android-hosting-and-s24)).
+- **Estimates say so.** Mark numbers *measured* or *estimate*; when an estimate was wrong, say by how much ([code-invalidation.md](docs/code-invalidation.md) expected "a few percent" repeats and got 65%).
 
 ## Performance-sensitive paths
 
@@ -54,11 +54,11 @@ A change here needs counted and sampled runs before and after (`PL_WALL_PROFILE`
 
 | What we believed | What was true | Rule |
 | --- | --- | --- |
-| An idle `:linux` lives five minutes ([hosting-recommendation.md](docs/hosting-recommendation.md)) | Android killed it within seconds of a command (decisions 2026-11-23) | Hosting assumptions are tested on the real phone with the user's apps open |
+| An idle `:linux` lives five minutes ([results.md](docs/results.md#android-hosting-and-s24)) | Android killed it within seconds of a command (decisions D16) | Hosting assumptions are tested on the real phone with the user's apps open |
 | `:linux` lost throughput only behind a visible activity | A quarter of the app process in both states; corrected the same day (`da0af32`) | Report only the comparison that was run; name the one that was not |
 | A block that stores into its own page runs its old instructions to the end | The store never completed (code-invalidation.md U4, `1de9df9`) | Statements about behaviour get a fixture |
-| `code_shared` clears when the fork child is gone | It stayed set forever, forcing whole flushes (code-invalidation.md §4) | Check that every flag has a way back |
+| `code_shared` clears when the fork child is gone | It stayed set forever, forcing whole flushes (code-invalidation.md §2) | Check that every flag has a way back |
 | The CODE bit could be set with a blind store | It raced with the fault path setting W (`941d9a8`) | Shared PTE bits change by compare-and-swap |
-| The bytes of unlinked files could wait for the next reopen | A long-lived instance kept every replaced file; now reclaimed after the last reference by ext4's orphan model (`95360ee`, design-notes.md) | Take durability semantics from a documented real file system, not from what is convenient |
-| The register map from static counts suits all code | Go names x27 and x28 constantly; both are spilled (translation-cost.md, branch `xlat-quality`) | Re-check static choices with dynamic counts of the real workload |
-| The lock was busy with work | It was busy with futile wake-ups (kernel-wakeups.md) | Measure who waits and why before splitting a lock |
+| The bytes of unlinked files could wait for the next reopen | A long-lived instance kept every replaced file; now reclaimed after the last reference by ext4's orphan model (`95360ee`, design.md §4) | Take durability semantics from a documented real file system, not from what is convenient |
+| The register map from static counts suits all code | Go names x27 and x28 constantly; both are spilled ([translation-cost.md](docs/translation-cost.md)) | Re-check static choices with dynamic counts of the real workload |
+| The lock was busy with work | It was busy with futile wake-ups ([kernel-lock.md](docs/kernel-lock.md) §1) | Measure who waits and why before splitting a lock |

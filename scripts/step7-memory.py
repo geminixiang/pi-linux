@@ -10,7 +10,7 @@ MAPPING_CALLS = {'munmap', 'mremap', 'mprotect', 'madvise', 'mmap', 'brk'}
 
 
 def flush_bucket(cause, mode, shared):
-    """The causes of a whole-arena flush in docs/code-invalidation.md §6."""
+    """The causes of a whole-arena flush in docs/code-invalidation.md §2."""
     if mode in ('bound', 'error'):
         return 'retired_' + mode
     if shared == '1':

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measure the staged Step 8 roots. See docs/step8-results.md for preparation.
+# Measure the staged Step 8 roots (see docs/results.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=$(cd "${1:?usage: step8-pairs.sh EVIDENCE_DIRECTORY [CASE...]}" && pwd)

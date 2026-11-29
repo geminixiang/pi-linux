@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize S24 wall profiles for docs/kernel-wakeups.md and docs/kernel-lock.md.
+"""Summarize S24 wall profiles for docs/kernel-lock.md.
 
 Usage: s24-lock-summary.py split WALL.tsv...    one row per profile: the wall split
                                                 and the syscall attempt counters
@@ -70,7 +70,7 @@ def holds(path):
     waiters = sorted(labels, key=lambda l: -labels[l].get('lock_caller_wall', 0.0))[:8]
     print(f'# sampled lock wait {sampled:.1f} s by caller: '
           + ', '.join(f"{l} {labels[l].get('lock_caller_wall', 0.0):.1f}" for l in waiters))
-    # Step 1 of docs/kernel-lock.md §4: whose holds the faults waited behind, and
+    # Step 1 of docs/kernel-lock.md §2: whose holds the faults waited behind, and
     # the timed steps inside the execve and task-exit holds.
     behind = {k.split(':', 1)[1]: v for k, v in rows.items() if k.startswith('fault_wait_sum:')}
     if behind:

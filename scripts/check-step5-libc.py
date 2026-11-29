@@ -10,7 +10,7 @@ import tarfile
 
 
 # Each entry applies to the static and dynamic binaries. Keep this list tied
-# to the Step 5 gate in docs/design.md; never suppress the full comparison.
+# to the scoped libc-test gate (docs/results.md); never suppress the full comparison.
 DEFERRED = {
     "src/functional/pthread_mutex_pi": "§3 Futex and time: priority inheritance",
     "src/functional/pthread_robust": "§3 Futex and time: robust lists",

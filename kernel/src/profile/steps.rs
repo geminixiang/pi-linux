@@ -1,4 +1,4 @@
-//! Two questions for docs/kernel-lock.md §4 step 1, profile only:
+//! Two questions for docs/kernel-lock.md §2, profile only:
 //! - When a page fault waits for the kernel lock, was the holder in the same
 //!   address space? Each worker names its space in a thread-local; the hold
 //!   records the holder's, and the contended fault compares it with its own.

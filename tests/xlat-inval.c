@@ -1,4 +1,4 @@
-// Code invalidation by guest page (docs/code-invalidation.md §5, tests 1 and 2).
+// Code invalidation by guest page (docs/code-invalidation.md).
 // Built with XL_TEST_HOOKS: retired code is filled with BRK and every
 // invalidation ends with the audit in xlat/page.c.
 #include "../xlat/emit.h"

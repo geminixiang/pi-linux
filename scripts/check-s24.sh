@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The deferred S24 cases (docs/s24-results.md), one phase per call. The phone
+# The S24 verification cases (docs/results.md), one phase per call. The phone
 # is the user's own: this touches the test package and /data/local/tmp/pi-linux/s24
 # and nothing else, changes no setting, and removes both in the cleanup phase.
 set -euo pipefail

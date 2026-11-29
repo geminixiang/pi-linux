@@ -15,7 +15,7 @@ public final class LinuxService extends LocalForeground {
     static final int REQUEST = 1;
     static final int RESULT = 2;
     private final Messenger incoming = new Messenger(new Handler(Looper.getMainLooper(), this::receive));
-    // docs/hosting-recommendation.md: :linux holds its own partial wake lock while
+    // docs/design.md §7 (decision D2): :linux holds its own partial wake lock while
     // a command runs; the screen-off S24 runs slept without it. Held while at
     // least one command runs; the timeout only bounds a lost release.
     private PowerManager.WakeLock awake;

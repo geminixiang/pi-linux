@@ -1,5 +1,5 @@
 # Sourced by check-s24.sh after the :linux store is bootstrapped. The Step 8
-# tools in one store, installed from the signed snapshot of docs/step8-results.md,
+# tools in one store, installed from the signed snapshot (docs/results.md),
 # at the S24's default pool (MemTotal / 8). S24_STEP8_CASES limits the cases.
 step8=${S24_STEP8:-build/step8}
 host=${S24_STEP8_HOST:-service}
