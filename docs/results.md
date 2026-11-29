@@ -239,6 +239,25 @@ This established the `:linux` service process, APK-bundled rootfs, and `clamp(Me
    - Cold `go build` (alternating A/B, 2026-11-27): **165.1 s** median in `:linux` foreground service vs **105.1 s** in the visible app process (1.6× slower). `:linux` threads ran 59% of samples on small cores 0–1 (2.27 GHz) and spent a third of samples in Samsung's `moderate` cpuset, while the visible app ran in `top-app` on big/prime cores 2–7. Whether a background app foreground service (no visible activity) differs from `:linux` was not measured.
 4. **Screen-off long-run survival:** Four starts totaled 74 minutes (longest single run 33.1 minutes, charger connected, main killed at minute 2): `:linux` held `oom_score_adj = 200` throughout, kept heartbeats within 2 s, and sustained 93% of one core. A full 60-minute battery-only screen-off run was not completed.
 
+### Performance directions on the S24: native baseline and spikes (2026-11-30)
+
+Plan and spikes of the user's speed direction (reach native on the S24 without the computer, guest data never leaving the phone). S24 SM-S9210, Android 17, 4 KiB pages, on battery, thermal status 0; native is the same Alpine and official Go binaries started from `adb shell` (through `ld-musl --library-path`, since stock Android has no `/lib/ld-musl-aarch64.so.1`), pi-linux the test app's `:linux` service; three runs, medians.
+
+| Workload | Native | v0.1.3 | Gap |
+| --- | ---: | ---: | ---: |
+| Cold `go build` of a small program | 3.53 s | 33.6 s | 9.5× |
+| `go test`, cache primed | 0.53 s | 4.58 s | 8.7× |
+| `bc \| bc \| md5sum` (bound 4096) | 1.65 s | 15.0 s | 9.1× |
+| Python loop (2 M iterations) | 0.34 s | 2.48 s | 7.3× |
+| `python3 -c pass` | 48 ms | 162 ms | 3.4× |
+| `rg -j1` / `-j8`, Go source tree | 0.35 / 0.27 s | 4.32 / 10.8 s (main with lock-free reads: 1.66 / 6.29 s) | 12× / 40× |
+| `git status` / `log` / `diff` (small repository) | 16–21 ms | 40–93 ms | 2–5× |
+
+Native `pip install` cannot run on stock Android (pip starts children through `/lib/ld-musl-aarch64.so.1`); pi-linux can.
+
+- **E, scheduling:** with the app open on the home screen, the same commands in the visible main process (top-app) against `:linux`, two sessions: cold `go build` −41 and −47%, Python −32 and −41%, `bc` −34 and −28%. Thread samples (field 39 of each `stat`, 1 Hz): `:linux` about half on the small cores 0–1, the main process 14%. An ADPF hint session over every `:linux` thread changed neither (D24).
+- **B, native execution inside an app (targetSdk 36):** an executable in the APK's library directory may run, a file in the app's data may not (`execute_no_trans`), but may be mapped executable. A loader that maps a guest ELF from a memfd ran Alpine's Python at native speed: the Python loop 341 ms against 338 ms native (2.48 s under pi-linux v0.1.3); `rg`, git and static Go run too. A trapped syscall costs 1.1 µs in the guest process, a round trip to another process 24–41 µs. Two limits from Android: the phantom process killer trimmed 41 processes of one app to 32 within about 25 s, and the app seccomp filter traps set-id calls, which musl makes with all signals blocked, so Alpine's BusyBox is killed at its `setgid`. Hence the hybrid of D23.
+
 ### S24 workload timings (`:linux` foreground service, 889 MiB pool)
 
 | Workload | S24 time | Reference / notes |
