@@ -74,8 +74,13 @@ impl Pipe {
 
     pub(super) fn peek(&self, count: usize, nonblock: bool) -> Result<Vec<u8>, IoError> {
         if count != 0 && self.data.is_empty() && self.writers > 0 { return Err(IoError::would_block(nonblock)); }
-        let mut out = io::buffer(count.min(self.data.len()))?;
-        for (byte, source) in out.iter_mut().zip(&self.data) { *byte = *source; }
+        let n = count.min(self.data.len());
+        let mut out = io::buffer(n)?;
+        // Copy by slices: a byte at a time this was a quarter of native throughput.
+        let (front, back) = self.data.as_slices();
+        let split = front.len().min(n);
+        out[..split].copy_from_slice(&front[..split]);
+        out[split..].copy_from_slice(&back[..n - split]);
         Ok(out)
     }
 
@@ -93,7 +98,13 @@ impl Pipe {
 
     pub(super) fn write(&mut self, data: &[Vec<u8>], bytes: usize) -> IoResult {
         self.data.try_reserve(bytes).map_err(|_| ENOMEM)?;
-        self.data.extend(data.iter().flatten().copied().take(bytes));
+        let mut left = bytes;
+        for chunk in data {
+            let n = chunk.len().min(left);
+            self.data.extend(chunk[..n].iter());
+            left -= n;
+            if left == 0 { break; }
+        }
         Ok((bytes as u64, Change::default()))
     }
 }
