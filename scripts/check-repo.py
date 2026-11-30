@@ -9,8 +9,9 @@
             listed in tests/syscalls-untested.txt (calls arrived as ENOSYS fixes, late)
   fixtures  every tests/ fixture is built by the Makefile or a script, and the guest fixtures
             `make check` builds (GUEST_FIXTURES) are the ones its recipe runs
+  prose     numbered prose rules for README.md, AGENTS.md and Markdown under docs/
 
-usage: check-repo.py [CHECK...]    (all four by default; exit 1 if any reports)"""
+usage: check-repo.py [CHECK...]    (all checks by default; exit 1 if any reports)"""
 import collections
 import ipaddress
 import os
@@ -85,13 +86,19 @@ CODE_SPAN = re.compile(r'`([^`\s]+)`')
 
 def prose(path):
     """Markdown lines with fenced code blanked: a fence holds neither headings nor links."""
-    fenced = False
+    fence = ''
     for line in lines(path):
-        if re.match(r'^\s*(```|~~~)', line):
-            fenced = not fenced
+        marker = re.match(r'^\s*(`{3,}|~{3,})(.*)$', line)
+        if fence:
+            if (marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence)
+                    and not marker[2].strip()):
+                fence = ''
+            yield ''
+        elif marker and (marker[1][0] == '~' or '`' not in marker[2]):
+            fence = marker[1]
             yield ''
         else:
-            yield '' if fenced else line
+            yield line
 
 
 def slug(heading):
@@ -258,7 +265,42 @@ def check_fixtures(files):
         yield 'Makefile', 1, f'`check` runs build/{name} and does not build it: add it to GUEST_FIXTURES'
 
 
-CHECKS = {'private': check_private, 'links': check_links, 'syscalls': check_syscalls, 'fixtures': check_fixtures}
+# --- prose ---------------------------------------------------------------------------
+
+# An em dash alone in a table cell marks a missing or inapplicable value.
+EMPTY_CELL = re.compile(r'(?<=\|)[ \t]*—[ \t]*(?=\|)')
+# Vector memory and registers describe literal SIMD operations, not abstractions.
+SIMD_VECTOR = re.compile(r'\bvector[ \t]+(?:registers?|memory|loads?|stores?|lanes?|classes?)\b', re.I)
+PROSE_RULES = [(rule, re.compile(pattern, re.I)) for rule, pattern in (
+    (7, r'\b(?:additionally|crucial|delve|enhance|foster|landscape|pivotal|showcase|testament|underscore|vibrant)\b'),
+    (13, r'—|(?<=\s)–|–(?=\s)'),
+    (18, r'[\U0001f300-\U0001faff\u2600-\u27bf]'),
+    (19, r'[“”‘’]'),
+    (26, r'\b(?:substrates?|wedges?|vectors?|nex(?:us|uses)|primitives?|harness(?:es)?|surfaces?|'
+         r'scaffolding|paradigms?|ratchets?|north[ \t]+stars?|flywheels?)\b'),
+)]
+# Closing backticks must have the same run length. A span may cross a line, not a blank paragraph.
+INLINE_CODE = re.compile(r'(?<![`\\])(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)')
+
+
+def check_prose(files):
+    for path in files:
+        if path not in ('README.md', 'AGENTS.md') and not (path.startswith('docs/') and path.endswith('.md')):
+            continue
+        body = '\n'.join(prose(path))
+        # Retain line breaks for diagnostics. A span is opaque, not a source of words or table cells.
+        body = INLINE_CODE.sub(lambda m: re.sub(r'[^\n]', '\0', m[0]), body)
+        for n, line in enumerate(body.split('\n'), 1):
+            if line.lstrip().startswith('|'):
+                line = EMPTY_CELL.sub(' ', line)
+            for rule, pattern in PROSE_RULES:
+                candidate = SIMD_VECTOR.sub(' ', line) if rule == 26 else line
+                for hit in pattern.finditer(candidate):
+                    yield path, n, f'unslop rule {rule}: {hit[0]!r}'
+
+
+CHECKS = {'private': check_private, 'links': check_links, 'syscalls': check_syscalls,
+          'fixtures': check_fixtures, 'prose': check_prose}
 
 
 def main():
