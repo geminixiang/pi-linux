@@ -1,8 +1,8 @@
 # Capability boundary
 
-Where pi-linux stops: for each dimension, the last thing that works, the first
-thing that does not, and why, measured against the same Alpine v3.24 binaries
-natively in a Linux aarch64 VM on macOS (`alpine:3.24`, colima, 4 CPUs).
+These probes show what works in pi-linux, what fails, and why.
+The native reference ran the same Alpine v3.24 binaries in a Linux aarch64 VM
+on macOS (`alpine:3.24`, colima, 4 CPUs).
 
 Marks: **run** (measured directly), **read** (from an earlier measured
 document), **assumed** (not measured; says why).
@@ -35,14 +35,14 @@ measurements.
 | pip install orjson, pydantic, cryptography (musl wheels) in a venv | 20.2 s | 6.4 s | ok, identical | 3.1× |
 | npm install better-sqlite3 + sharp (prebuilt musl addons) | 10.4 s | 4.2 s | ok, identical | 2.5× |
 | `tmux new-session` | fails | ok | originally failed `EAFNOSUPPORT`; named Unix sockets and `SCM_RIGHTS` landed in `b4087ca`/`6ff4395` (not re-run since), still blocked by missing `/dev/ptmx` (ptys excluded by design, **assumed**) | — |
-| Chromium 158 headless (`--dump-dom`, screenshot) | fails | ok (90 s incl. apk) | `execve` returns `EOVERFLOW` (265 MiB binary exceeds 128 MiB loader cap); see below | — |
+| Chromium 158 headless (`--dump-dom`, screenshot) | fails | ok (90 s including apk) | `execve` returns `EOVERFLOW` (265 MiB binary exceeds 128 MiB loader cap); see below | — |
 
 ### Breaks found, with cause
 
-- **SQLite in WAL mode on a store file (decided boundary):** `mmap(MAP_SHARED, PROT_WRITE)` of the `-shm` file returns `EINVAL` (`kernel/src/fs/open.rs`), by the decision of 2026-11-21 ([decisions.md](decisions.md): writable shared file maps are allowed only on TmpFs). WAL works in `/tmp`, and with `PRAGMA locking_mode=EXCLUSIVE` (no shared map) in the store.
-- **Chromium (open edge):** the 265 MiB executable exceeds the loader's 128 MiB whole-file read cap (`EOVERFLOW`, `kernel/src/mm/file.rs` `read_all`). In an earlier throwaway build with the cap raised, Chromium next hit Unix socket `setsockopt`, `prctl(PR_SET_NO_NEW_PRIVS)`, and `sendmsg` — all three of which have since been implemented (`b4087ca`, `aaa3dd1`, `86457b9`, `6ff4395`). Chromium has not been re-tested past the 128 MiB cap since those fixes.
-- **ripgrep is 49× native:** measured at `7dc1a5e` when `sched_yield` was ENOSYS (2,184 calls); `sched_yield` now returns 0 (`3f6c3c7`). The real bottleneck is parallel file reads failing to scale past two threads (see [Concurrency and duration](#concurrency-and-duration-run-mac-host)). On 2026-11-29 store reads moved out of the kernel lock: `rg -j8` 5.5 → 3.0 s against 0.25 s native ([results.md](results.md#parallel-file-reads-store-reads-without-the-kernel-lock-mac-2026-11-29)).
-- **Fixed on `main` since the baseline run:**
+- **SQLite in WAL mode on a store file (decided boundary).** `mmap(MAP_SHARED, PROT_WRITE)` of the `-shm` file returns `EINVAL` (`kernel/src/fs/open.rs`), by the decision of 2026-11-21 ([decisions.md](decisions.md): writable shared file maps are allowed only on TmpFs). WAL works in `/tmp`, and with `PRAGMA locking_mode=EXCLUSIVE` (no shared map) in the store.
+- The 265 MiB Chromium executable exceeds the loader's 128 MiB whole-file read cap (`EOVERFLOW`, `kernel/src/mm/file.rs` `read_all`). In an earlier throwaway build with the cap raised, Chromium next hit Unix socket `setsockopt`, `prctl(PR_SET_NO_NEW_PRIVS)`, and `sendmsg`. pi-linux has since implemented all three (`b4087ca`, `aaa3dd1`, `86457b9`, `6ff4395`). Chromium has not been re-tested past the 128 MiB cap since those fixes.
+- The ripgrep probe took 49× as long as native at `7dc1a5e`, when 2,184 calls to `sched_yield` returned `ENOSYS`. `sched_yield` now returns 0 (`3f6c3c7`). The real bottleneck is parallel file reads failing to scale past two threads (see [Concurrency and duration](#concurrency-and-duration-run-mac-host)). On 2026-11-29 store reads moved out of the kernel lock: `rg -j8` fell from 5.5 to 3.0 s against 0.25 s native ([results.md](results.md#parallel-file-reads-store-reads-without-the-kernel-lock-mac-2026-11-29)).
+- **Fixed on `main` since the baseline run.**
   - `statx` and `AT_NO_AUTOMOUNT` in `newfstatat` (`7dc1a5e`): fixed coreutils `ls` failing on every file.
   - Mac `TCP_CORK` emulation (`4a974fe`): fixed `apk add` stalling 5.05 s per package on macOS from Darwin's `TCP_NOPUSH` (Android passes `TCP_CORK` through).
   - `fchmodat2` (`85ea59d`): fixed `apk` failing to set modes on set-uid files (`sudo`, `shadow`, `chromium`), which previously left the package database returning exit 1 on every later `apk add`. `apk fix` clears an affected store; `/proc/self/fd` paths in `chmod`-family calls are still unresolved.
@@ -55,8 +55,8 @@ measurements.
 ## Syscall and kernel coverage (run)
 
 Two standard-library test suites, the same commands on both sides: CPython
-3.14.10's `python3 -m test -j4` over 93 test files chosen for the kernel
-surface (`os`, `posix`, `shutil`, `tempfile`, `fcntl`, `select`, `selectors`,
+3.14.10's `python3 -m test -j4` over 93 test files chosen because they exercise kernel
+interfaces (`os`, `posix`, `shutil`, `tempfile`, `fcntl`, `select`, `selectors`,
 `poll`, `epoll`, `socket`, `socketserver`, `subprocess`, `signal`, `threading`,
 `time`, `mmap`, `pty`, `termios`, `resource`, `pathlib`, `io`, `asyncio`,
 `concurrent.futures`, `sqlite3`, `zipfile`, `tarfile`, `logging`,
@@ -85,7 +85,7 @@ since landed with VM-checked tests and targeted suite reruns:
 
 | Former failure at `b41165a` | Commit | Verified result |
 | --- | --- | --- |
-| Named and abstract `AF_UNIX` sockets (154 CPython cases; Go `net` unix/unixpacket, `os` `sendfile` to unix) | `b4087ca` | `tests/unix-socket.c`; CPython `test_socket` dropped 133 → 73 failures, `test_asyncio.test_unix_events` passed; `sendfile` to `AF_UNIX` supported (`kernel/src/syscall/transfer.rs`) |
+| Named and abstract `AF_UNIX` sockets (154 CPython cases; Go `net` unix/unixpacket, `os` `sendfile` to unix) | `b4087ca` | `tests/unix-socket.c`; CPython `test_socket` failures fell from 133 to 73, `test_asyncio.test_unix_events` passed; `sendfile` to `AF_UNIX` supported (`kernel/src/syscall/transfer.rs`) |
 | `SCM_RIGHTS` descriptor passing (31 of the 36 CPython ancillary-data cases; Go `syscall` `PassFD`) and `SO_PASSCRED` get/set | `b4087ca`, `6ff4395` | `tests/unix-rights.c`; all 31 CPython `test_socket` `SCM_RIGHTS` failures pass; Python `send_fds` and Go `UnixRights` work |
 | Process pools dying and leaking `sem_open` semaphores (136 + 74 + 28 CPython cases) | `091b588` | `tests/futex-shared-file.c`; full CPython `test_multiprocessing_forkserver` passes (445 run, 59 skipped, matching native) with a 4 GiB pool (1 GiB runs out of pool) |
 | `rt_sigtimedwait` ENOSYS (4 CPython cases) and `SI_USER` sender PID in `kill(2)` | `07ca8b8` | `tests/sigtimedwait.c` |
@@ -103,15 +103,15 @@ Counts below are from the `b41165a` sweep for the causes that remain open:
 | `/dev/ptmx` and ptys (`posix_openpt`, `pty.fork`, termios on a pty) | 3 + termios/tty files | `os/signal` `TerminalSignal` | medium (excluded by the 2026-11-20 decision) |
 | `pidfd` (`clone` with `CLONE_PIDFD` is `EINVAL`; `pidfd_open` works since 2026-11-29, D22) | in `subprocess`/`os` | `syscall` `PidFD` | small to medium |
 | `ptrace` | remote exec (8) | `syscall` `ExecPtrace` | large; not planned |
-| `if_nameindex` (netlink route socket `AF_NETLINK` unsupported; musl surfaces `ENOBUFS`) | 4 | — | medium |
+| `if_nameindex` (netlink route socket `AF_NETLINK` unsupported; musl returns `ENOBUFS`) | 4 | — | medium |
 | `readv` on non-sockets returns after the first non-empty iovec (sockets scatter across iovecs) | 1 | — | small |
 | `sethostname`, `pthread_getcpuclockid`, interrupted unbuffered write (`EINTR` partial write) | 4 | — | small each |
 
-**Boundary:** the Python and Go standard libraries work — including named
-`AF_UNIX` sockets, `SCM_RIGHTS` fd passing, `sem_open` / `multiprocessing`,
-`rt_sigtimedwait`, `statfs`, and `/proc/mounts` — except where they reach for
-unimplemented local IPC (`SCM_CREDENTIALS`, named FIFOs, ptys), netlink route
-queries (`if_nameindex`), or process introspection (`pidfd`, `ptrace`).
+The Python and Go standard libraries support named `AF_UNIX` sockets,
+`SCM_RIGHTS` descriptor passing, `sem_open`, `multiprocessing`,
+`rt_sigtimedwait`, `statfs`, and `/proc/mounts`. The remaining failures in
+this summary involve local IPC (`SCM_CREDENTIALS`, named FIFOs, ptys), netlink
+route queries (`if_nameindex`), or process introspection (`pidfd`, `ptrace`).
 
 ## Concurrency and duration (run, Mac host)
 
@@ -126,11 +126,11 @@ queries (`if_nameindex`), or process introspection (`pidfd`, `ptrace`).
 
 Where a compile goes (10 × `gcc -O2 -c`, `PL_WALL_PROFILE`, 9.1 s): translated
 code 7.76 s (85%), translation 0.90 s, dispatcher 0.26 s, store I/O 0.07 s,
-`execve` under the kernel lock 46 ms for 20 execs. So `cc1` is about 8× native
-in translated code itself; process creation and the loader are not the cost on
+`execve` under the kernel lock 46 ms for 20 execs. Translated code itself takes about 8× as long as native `cc1`.
+Process creation and the loader account for little of the time on
 the Mac.
 
-**Boundary:** CPU-bound threads and goroutines scale like native; file-heavy
+CPU-bound threads and goroutines scale like native; file-heavy
 parallel work (search, indexing) is capped near one thread's throughput, and
 GNU make's default FIFO jobserver fails unless `--jobserver-style=pipe` is
 passed.
@@ -149,7 +149,7 @@ passed.
 | IPv6 to the internet | not testable | not testable | the test network had no IPv6 route (the VM failed the same way) |
 | QUIC / HTTP/3 | not testable | not testable | Alpine's curl is built without HTTP/3 |
 
-**Boundary:** TCP, UDP, TLS, DNS, named/abstract `AF_UNIX` sockets
+TCP, UDP, TLS, DNS, named/abstract `AF_UNIX` sockets
 (`b4087ca`), and `SCM_RIGHTS` fd passing (`6ff4395`) work, with internet I/O at
 native throughput. The open edges are non-`SCM_RIGHTS` control data
 (`SCM_CREDENTIALS`, `IP_PKTINFO` / RFC 3542 IPv6 cmsgs), netlink route sockets
@@ -168,7 +168,7 @@ native throughput. The open edges are non-`SCM_RIGHTS` control data
 | SQLite, 2,000 autocommit inserts, `synchronous=full`, rollback journal | 31/s (63.7 s) | 1,300/s | fsync-bound as above: about 4 durable flushes per commit |
 | Crash: `kill -9` of `pilinux` during SQLite commits and file rewrites, then `pilinux fsck` and reopen | fsck `journal_tail=0 garbage=0 torn=0 missing=0`; SQLite `integrity_check` ok, 242 rows (all committed ones); the 50 rewritten files readable | — | durable and consistent on the Mac |
 
-**Boundary:** correctness holds (crash recovery, large files, many files); the
+The store passed the crash-recovery, large-file, and many-file probes. The
 costs are durable `fsync` at about 120/s on macOS (an fsync-per-commit database
 manages about 30 commits/s) and one host file per guest file, which makes
 hundreds of thousands of tiny files expensive in disk space, not in time.
@@ -189,7 +189,7 @@ then with every optional extension enabled.
 | --- | ---: | ---: | --- | --- |
 | `HLT #0` (Chromium's crash trap) | 233,405 | 1 | chromium | only on a crash; Linux also delivers `SIGILL` for `HLT` at EL0 |
 | Other baseline rejected by design (`MRS`/`MSR` of system registers, constrained-unpredictable exclusives, `SMSTART`/`SMSTOP` aliases) | 887 + 165 | 28 | chrome_crashpad_handler, libatomic, libgcc_s, gcc | not reached in any probe |
-| SVE / SVE2 (incl. `movprfx`, `incb`, predicated `ldr`/`str`) | 31,757 | 83 | libaom, chromium, SVT-AV1, libyuv, dav1d, x265 | not advertised (`AT_HWCAP`), so dispatchers do not select them |
+| SVE / SVE2 (including `movprfx`, `incb`, predicated `ldr`/`str`) | 31,757 | 83 | libaom, chromium, SVT-AV1, libyuv, dav1d, x265 | not advertised (`AT_HWCAP`), so dispatchers do not select them |
 | Dot product | 26,294 | 11 | x265, chromium, libaom, SVT-AV1, libvpx | not advertised |
 | I8MM | 12,006 | 9 | x265, libaom, chromium, SVT-AV1, libavcodec | not advertised |
 | Data or unallocated in `.text` (`cccccccc` padding, jump tables) | 25,294 | 12 | chromium, node, rav1e | never executed |
@@ -197,16 +197,16 @@ then with every optional extension enabled.
 | SME | 327 | 21 | libgcc_s (`__arm_sme_state`), gcc | not advertised |
 | RDM, RCPC, FCMA, MTE, PAuth | 49 | 5 | glycin, gnutls, chromium | not advertised |
 
-**Run-time hits in every probe of [Workloads](#workloads-run):** six `SIGILL`s,
-all in the `pip` probe (the `cryptography` wheel's feature probe: SM4, SHA3,
-SVE, `MRS RNDR`), each once and caught by the program's handler. No probe died
+Across the [workload probes](#workloads-run), only `pip` raised `SIGILL`, six
+times during feature checks in the `cryptography` wheel (SM4, SHA3, SVE,
+`MRS RNDR`). Each hit its instruction once, and the program caught all six. No probe died
 on an instruction. The codecs with the most SVE/dot-product/I8MM code (x265,
 libaom, SVT-AV1) select their kernels from `AT_HWCAP`; ffmpeg's x264 encode ran
 clean. A program built with `-march=armv8.2-a+dotprod` or `+sve` *without* a
 runtime check would die; none was found among Alpine's packages here (**assumed**
 for the rest of Alpine: Alpine builds for `armv8-a`).
 
-**Boundary:** the advertised baseline (Armv8.0-A + LSE) is fully decoded for
+The advertised baseline (Armv8.0-A + LSE) is fully decoded for
 everything installed here; the edge is the unadvertised extensions, which cost
 codec speed (x265, AV1 encoders fall back to NEON), not correctness.
 
@@ -239,9 +239,9 @@ the program per concurrent `execve` (four parallel `cc1` starts: about 150 MB
 outside the guest pool, which on a phone counts against Android's LMK rather
 than the guest pool).
 
-Change (not built): read only the first page plus the program-header table and
+The proposed loader would read only the first page plus the program-header table and
 `PT_INTERP` (bounded by `PATH_MAX`), read each segment's partial tail page with
-`FileSource::read_at`, and drop `read_all` from `execve`. Because it touches
+`FileSource::read_at`, and drop `read_all` from `execve`. The change has not been built. Because it touches
 the `execve` path, per [AGENTS.md](../AGENTS.md) it needs counted and sampled
 runs before and after (`PL_WALL_PROFILE` on cold `go build` at 889 MiB and on a
 `node`-heavy run), plus S24 store-read measurements.
