@@ -38,8 +38,11 @@ impl Mm {
             let frame = self.ensure(addr, prot).map_err(Fault::for_kernel)? & !FLAGS;
             Ok(HeldKey { key: Key::Shared { frame, offset: addr & FLAGS }, _frame: Some(Arc::new(OwnedPage::retain(&self.pt.pool, frame))) })
         } else if let Some(((dev, ino), offset)) = file {
-            // The key names the file, not a frame: nothing to retain while queued.
-            self.check(addr, READ)?;
+            // The key names the file, not a frame: nothing to retain while queued. Linux faults
+            // the page in to key it, so a word beyond the end of the file is EFAULT, for a wake
+            // as for a wait (tests/boundary-args.c, futex_wake_beyond_eof).
+            let prot = self.check(addr, READ)?;
+            self.ensure(addr, prot).map_err(Fault::for_kernel)?;
             Ok(HeldKey { key: Key::File { dev, ino, offset }, _frame: None })
         } else {
             if !private { self.check(addr, READ)?; }

@@ -2,5 +2,5 @@
 # each side returned on 2026-11-29 (Linux 6.8 in the Alpine container; errnos are negative).
 # scripts/check-boundary.sh fails on a difference that is not here and on a line that no
 # longer differs: a row arrives only with a new probe and leaves with its fix. None is known
-# to break a program. The first 24 rows were fixed by a131d07 and c99c08e.
-futex_wake_beyond_eof   # Linux -14, pi-linux 0: Linux looks the page up to key a shared futex; we key by file and offset
+# to break a program. The first 24 rows were fixed by a131d07 and c99c08e; the 25th,
+# futex_wake_beyond_eof (probe added in bc4f596), by keying a shared file futex as Linux does.

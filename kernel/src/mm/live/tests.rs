@@ -117,5 +117,10 @@ fn first_fault_past_eof_is_bus_even_if_a_peer_retains_the_page() {
     // The kernel's own read of a futex word there is a failed copy too. It used to hand the
     // guest the fault's internal number, -4097 in x0.
     assert_eq!(b.futex_value(FLOOR + PAGE), Err(abi::EFAULT));
+    // So is keying a shared futex there, as Linux does by faulting the page in; a private
+    // futex is keyed by address alone, on Linux too.
+    assert_eq!(b.futex_key(2, FLOOR + PAGE, false).map(|k| k.key), Err(abi::EFAULT));
+    assert!(b.futex_key(2, FLOOR + PAGE, true).is_ok());
+    assert!(a.futex_key(1, FLOOR + PAGE, false).is_ok());
     assert_eq!(b.pt.get(FLOOR + PAGE), 0);
 }
