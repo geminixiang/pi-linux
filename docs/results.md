@@ -1,6 +1,6 @@
 # Measurements, findings, and limits
 
-For designs and ongoing work, see [design.md](design.md), [kernel-lock.md](kernel-lock.md), [page-cache.md](page-cache.md), [code-invalidation.md](code-invalidation.md), and [translation-cost.md](translation-cost.md). For capability limits, see [boundary.md](boundary.md) and JNI startup timings in [embedding.md](embedding.md).
+For designs and ongoing work, see [design.md](design.md), [kernel-lock.md](kernel-lock.md), [page-cache.md](page-cache.md), [code-invalidation.md](code-invalidation.md), and [translation-cost.md](translation-cost.md). For capability limits, see [boundary.md](boundary.md); for JNI startup timings, see [embedding.md](embedding.md).
 
 The measurements use these hosts:
 - The S24 is a Samsung Galaxy S24 (Snapdragon 8 Gen 3, 4 KiB host pages, 39-bit user VA, `MemTotal` 6.95 GiB, default pool 889 MiB, Android 16/17).
@@ -90,7 +90,7 @@ Seconds; the change is of the medians. The second pair ran fast in v0.1.3 and sl
 
 Counted cold `go build` (Mac M4, `PL_XLAT_PROFILE` with the translator-mutex counters of branch `spike-f`): 13.9 M blocks translated; 0.8 M acquisitions found the mutex held and waited 37 thread-seconds, 41% of it for a block another thread was translating. Inside the mutex, placing a block (13.3 M placements, 9.0 thread-seconds) was 43% cache maintenance, 27% publication and link patching (each patch also maintains the cache), 17% copying and resolving edges. Emitting a block before taking the mutex (spike) therefore changed nothing (−1% / +1%, noise) and was dropped.
 
-`xl_sync_code` cleaned and invalidated both views of each written range; one pass over the executed view does both, since data cache maintenance by any alias reaches the physically indexed lines and instruction cache invalidation must name the executed address (`766c4ec`). Quiet A/B of frozen runners under the timing lock, three rounds alternating, medians, main (`bc4f596`) against main with this commit: cold `go build` 21.52 to 20.92 s (−2.8%), `go test` 25.52 to 24.25 s (−5.0%). On the spike branch (with the emitting change) the same pass gave `go build` 21.58 to 20.41 s and cut the sampled mutex wait 4.61 to 3.78 s. **Mac only; the S24 run (memfd dual view, Android `__clear_cache`) comes in the next slot.**
+`xl_sync_code` cleaned and invalidated both views of each written range; one pass over the executed view does both, since data cache maintenance by any alias reaches the physically indexed lines and instruction cache invalidation must name the executed address (`766c4ec`). Quiet A/B of frozen runners under the timing lock, three rounds alternating, medians, main (`bc4f596`) against main with this commit: cold `go build` fell from 21.52 to 20.92 s (−2.8%), and `go test` fell from 25.52 to 24.25 s (−5.0%). On the spike branch (with the emitting change) the same pass cut `go build` from 21.58 to 20.41 s and cut the sampled mutex wait from 4.61 to 3.78 s. **Mac only; the S24 run (memfd dual view, Android `__clear_cache`) comes in the next slot.**
 
 ---
 
@@ -139,7 +139,7 @@ D21; fixture `tests/fifo.c` (in `make check`, on TmpFs and StoreFs). It passes n
 ### Pipe copy, CPU time and `pidfd_open` (2026-11-29)
 
 D22 and A4 of [kernel-lock.md](kernel-lock.md#3-rejected-and-deferred-alternatives). Fixture `tests/cpu-times.c` (in `make check`) passes natively in `alpine:3.24` and failed before; `tests/cpu-bench.c` times the calls. Mac; native is the colima VM, same session; medians of 5 alternating runs.
-- Copying by slices raised pipe throughput from 877 to 3,371 MiB/s (native 2,436 that session, 3,182 the session before). FIFO throughput rose from 921 to 3,401 MiB/s. Round trip 8.15 to 8.24 µs and FIFO opens 426k to 424k/s, unchanged. BusyBox `bc | bc | md5sum`, three alternating pairs: 57.7 to 56.1 s (−3%), same output.
+- Copying by slices raised pipe throughput from 877 to 3,371 MiB/s (native 2,436 that session, 3,182 the session before). FIFO throughput rose from 921 to 3,401 MiB/s. Round-trip time (8.15 to 8.24 µs) and FIFO opens (426k to 424k/s) were unchanged. In three alternating pairs, BusyBox `bc | bc | md5sum` fell from 57.7 to 56.1 s (−3%) with the same output.
 - **Cost of the calls.** `getrusage(RUSAGE_SELF)` 527 ns with one thread and 3.35 µs with eight (native 192 and 260 ns); each live thread is one host clock read (`thread_info` on macOS). `times` 542 ns, `CLOCK_PROCESS_CPUTIME_ID` 519 ns. Task exit adds one clock read: fork + exit + wait 29.0 to 28.2 µs (noise).
 - **Real programs before and after (native the same as after).**
   - ImageMagick 7.1.2 `-bench` printed `3553570.02u` or `-2001599.94u`, now `2.07u`.

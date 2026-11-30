@@ -107,10 +107,10 @@ Counts below are from the `b41165a` sweep for the causes that remain open:
 | `readv` on non-sockets returns after the first non-empty iovec (sockets scatter across iovecs) | 1 | — | small |
 | `sethostname`, `pthread_getcpuclockid`, interrupted unbuffered write (`EINTR` partial write) | 4 | — | small each |
 
-The Python and Go standard libraries support named `AF_UNIX` sockets,
+The Python and Go standard libraries work on pi-linux, including named `AF_UNIX` sockets,
 `SCM_RIGHTS` descriptor passing, `sem_open`, `multiprocessing`,
 `rt_sigtimedwait`, `statfs`, and `/proc/mounts`. The remaining failures in
-this summary involve local IPC (`SCM_CREDENTIALS`, named FIFOs, ptys), netlink
+this summary involve unimplemented local IPC (`SCM_CREDENTIALS`, named FIFOs, ptys), netlink
 route queries (`if_nameindex`), or process introspection (`pidfd`, `ptrace`).
 
 ## Concurrency and duration (run, Mac host)

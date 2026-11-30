@@ -122,7 +122,7 @@ Every change below keeps the generated code's contract with the rest of the syst
 - The estimate is a drop from 15.7 to about 10.5 host words per access (−33%), mostly from the dependent instruction sequence. That would reduce row 1 by 25–40%: **−2.0 to −3.2 s Mac, −11 to −17 s S24 `go build`** (−12 to −20 s `go test`, −18 to −29 s `bc`).
 - **Effort, risk.** Two to four days: `memory_insn`, `cold_paths` and the refill in `mmu.c`, the TLB layout and `xl_tlb_flush_range`. Low to medium risk: what can go wrong is a crossing or a permission that is not caught, and both have tests.
 - **Proven by.** T1's memory classes (128 memory, 80 vector memory, 152 structure cases) plus a new T1 case for every access size at every offset within 64 bytes of a page end, read and write, with the second page absent and read-only; `tests/check.sh` (`BAD_SPLIT`, `BAD_WRITE`, `TLB_COLLISION`); the BusyBox suite, libc-test, the ten-minute stress, `go build` and `go test` against the VM.
-- **Built** (`2361a8c`, §7). The refill never caches a page in its lower neighbour's slot (2 pages in 2^(2 × `TLB_BITS`)), else a crossing access would hit the next page's entry; T1 has a fixture for that pair and the page-end sweep. Measured 15.7 to 11.1 words per access; translated code of the profiled cold `go build` 20.9 to 17.2 s (−3.7 s Mac, above the estimate).
+- **Built** (`2361a8c`, §7). The refill never caches a page in its lower neighbour's slot (2 pages in 2^(2 × `TLB_BITS`)), else a crossing access would hit the next page's entry; T1 has a fixture for that pair and the page-end sweep. Measured words per access fell from 15.7 to 11.1, and translated code of the profiled cold `go build` fell from 20.9 to 17.2 s (−3.7 s Mac, above the estimate).
 - **Similar.** dynarmic's page-table fast path can route page-crossing accesses to its slow path from the same lookup (`detect_misaligned_access_via_page_table` with `only_detect_misalignment_via_page_table_on_page_boundary`, 0BSD). Tong, Koju, Kawahito and Moshovos measured QEMU's software TLB at 38% of emulation time and gained 24% by shortening lookup and refill (TACO 2015). [References](references.md#translation-cost).
 
 ### 4.2 One check for accesses off the same base (cost 1, after 4.1)
@@ -154,7 +154,7 @@ Every change below keeps the generated code's contract with the rest of the syst
 - **Expected.** Most of row 4 and of the 0.4 s dispatcher bucket: **−1.0 to −1.5 s Mac, −5 to −8 s S24 `go build`.** Little for `bc` (7.5 M full exits).
 - **Effort, risk.** One to three days. Low to medium: the probe reads a table that a translator may grow; the rules for that exist and are tested.
 - **Proven by.** The publication pauses and table growth of `xlat-shared`, `xlat-inval` plain and under ThreadSanitizer, the T1 indirect test, the B patch stress, Go against the VM; full exits counted before and after.
-- **Only (a) was built** (§7). Full exits of `go build` 91 to 3.2 M, its dispatcher C 0.37 to 0.05 s and the exit code 1.47 to 0.03 s, while the longer probe went 0.33 to 0.62 s. (b) is not worth building now: what still leaves is the 10.4 M direct exits and 13.8 M table misses, which translate, and about 2 M lookups that hit.
+- **Only (a) was built** (§7). Full exits of `go build` fell from 91 M to 3.2 M, its dispatcher C from 0.37 to 0.05 s, and the exit code from 1.47 to 0.03 s, while the longer probe rose from 0.33 to 0.62 s. (b) is not worth building now: what still leaves is the 10.4 M direct exits and 13.8 M table misses, which translate, and about 2 M lookups that hit.
 - **Similar.** FEX-Emu's dispatcher does its second-level lookup inline in assembly and calls into C only when that misses (`LookupCache.h`, MIT).
 
 ### 4.6 Returns predicted (cost 5)
@@ -204,7 +204,7 @@ Mac M4, frozen runners of main plus each step, the Step 8 Go store and the `bc` 
 | Dispatcher C, sampled | 0.40 s | 0.43 s | 0.37 s | 0.05 s |
 | Translation and waiting for its mutex, sampled | 8.9 s | 8.8 s | 8.7 s | 8.7 s |
 
-In `go test`, translated-code time fell from 21.9 to 17.1 s, refills from 640 M to 92 M, and full exits from 107 M to 3.8 M. In `bc` only 4.1 matters (6.31 to 5.08 words per guest instruction); its full exits fell from 6.3 M to none.
+In `go test`, translated-code time fell from 21.9 to 17.1 s, refills from 640 M to 92 M, and full exits from 107 M to 3.8 M. In `bc` only 4.1 matters (down from 6.31 to 5.08 words per guest instruction); its full exits fell from 6.3 M to none.
 
 **What is left.** The check is still 40% of Go's translated code (5.5 of 13.7 s), the share it had before, because the other costs fell as much. The largest cost outside translated code is now translation and its mutex: 8.7 s of the 24.6 s sampled wall of a cold `go build`, more than the check.
 

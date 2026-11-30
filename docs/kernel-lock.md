@@ -56,7 +56,7 @@ Inspired by Linux `lock_vma_under_rcu()` and gVisor `MemoryManager` ([references
 | Measurement | Before | After B | After A1 + A2 |
 | --- | ---: | ---: | ---: |
 | Mac `go build` / `go test` quiet medians | 29.15 / 33.83 s | 28.12 (−3.5%) / 32.17 s (−4.9%) | 28.2 / 32.6 s (Mac lock wait < 1 s) |
-| Mac sampled lock wait, `go build` / `go test` | 2.2 / 3.5 s | 0.8 (−64%) / 1.3 s (−63%) | 0.7–0.9 s (`go build` exit hold 0.44 to 0.08 s, −82%) |
+| Mac sampled lock wait, `go build` / `go test` | 2.2 / 3.5 s | 0.8 (−64%) / 1.3 s (−63%) | 0.7–0.9 s (`go build` exit hold fell from 0.44 to 0.08 s, −82%) |
 | S24 `go build` sampled lock wait (medians, alternating) | 20.9 s (13.0%) | **10.2 s (6.7%, −51%)** | Not measured on S24 |
 | S24 `go test` sampled lock wait (medians, alternating) | 32.9 s (17.0%) | **17.6 s (9.2%, −47%)** | Not measured on S24 |
 | Go faults handled without kernel lock | 0% | **92%** (1.56 M / 2.33 M) | 92% |
@@ -69,5 +69,5 @@ On the S24, thermal variation moved translated-code time by 94–150 s across ru
 
 - **Option C (lock per pipe) was rejected.** Moving pipe I/O off the kernel lock only helps `bc`-like pipe workloads (≤ 2.5–3.8 s in Go) while introducing per-pipe condition variables, two-pipe lock ordering (`splice`), and lost-wakeup hazards with `poll`/`epoll`/`close`/`dup3` (decision D17).
 - **Lockless syscalls under the run lease were rejected.** Every syscall touching descriptors, processes, futexes, or the store would need its own lock anyway (C + B without clean boundaries).
-- **A4 (bulk pipe copy & narrow `Proc::wait`).** The bulk pipe copy (`VecDeque` slices instead of byte-by-byte, `kernel/src/syscall/pipe.rs`) was done on 2026-11-29: pipe throughput 0.9 to 3.4 GiB/s on the Mac, `bc` wall −3% ([results.md](results.md#pipe-copy-cpu-time-and-pidfd_open-2026-11-29)). Parking `Proc::wait` on its own `Completion` instead of `Instance::wake` (`kernel/src/task/instance.rs:254-267`) remains a small deferred cleanup.
+- **A4 (bulk pipe copy & narrow `Proc::wait`).** The bulk pipe copy (`VecDeque` slices instead of byte-by-byte, `kernel/src/syscall/pipe.rs`) was done on 2026-11-29: pipe throughput rose from 0.9 to 3.4 GiB/s on the Mac, and `bc` wall time fell 3% ([results.md](results.md#pipe-copy-cpu-time-and-pidfd_open-2026-11-29)). Parking `Proc::wait` on its own `Completion` instead of `Instance::wake` (`kernel/src/task/instance.rs:254-267`) remains a small deferred cleanup.
 - Named wake-ups for `epoll_pwait`, `poll`, and `select` would eliminate most of the roughly 71 k remaining futile wake-ups in Go. This change is deferred because these wake-ups take little time after option B.
