@@ -12,7 +12,7 @@ and host socket limits (`kern.ipc.somaxconn = 128`) differ from Android
 - Rust toolchain (edition 2024; CI pins `rustc 1.98.0`) with the
   `aarch64-apple-darwin` target (add `aarch64-linux-android` if you also run
   `make check` or build for Android).
-- Android NDK r30 (`30.0.16248370`) — required even for the Mac CLI because
+- Android NDK r30 (`30.0.16248370`). The Mac CLI needs it too, because the
   `Makefile` cross-compiles the embedded guest vDSO (`build/linux-vdso.so.1`)
   for `aarch64-linux-gnu` with the NDK's `clang` and `lld`. Override the
   default path (`$HOME/Library/Android/sdk/ndk/30.0.16248370`) by passing
@@ -54,8 +54,8 @@ Linux pilinux 6.6.0-pilinux #1 aarch64 Linux
 ```
 
 `--root DIR` exposes a host directory read-only at `/` without virtual mounts
-(`/proc`, `/dev`, `/tmp`). It is useful for running standalone binaries or
-quick read-only checks.
+(`/proc`, `/dev`, `/tmp`). Use it to run standalone binaries or for read-only
+checks.
 
 ## 3. Writable persistent Linux (`--store`)
 
@@ -89,15 +89,15 @@ With `--dns` set, you can install packages inside the store:
 
 ## Useful CLI subcommands and flags
 
-- **Syscall trace / log file:** pass `--strace` and/or `--log build/guest.log`
-  to `pilinux-mac run`.
-- **Store consistency check:** verify a store directory after a crash or kill:
+- To trace syscalls or write a log file, pass `--strace`, `--log build/guest.log`
+  or both to `pilinux-mac run`.
+- `fsck` checks a store directory after a crash or kill:
   ```sh
   ./build/pilinux-mac fsck /tmp/alpine-store
   # journal_tail=0 garbage=0 torn=0 missing=0
   ```
-- **Instruction coverage check:** scan any AArch64 ELF binary against the
-  translator's decoder (`--unknown-words` prints every undecoded word):
+- `census` checks AArch64 ELF binaries against the translator's decoder
+  (`--unknown-words` prints every undecoded word):
   ```sh
   ./build/pilinux-mac census \
     /tmp/alpine-rootfs/bin/busybox \
