@@ -57,7 +57,7 @@ See [docs/boundary.md](docs/boundary.md) and
   isolation comes from the Android app sandbox hosting it.
 - **`aarch64` Alpine and musl only.** The baseline is Armv8.0-A with LSE.
   Binaries compiled unconditionally for unadvertised extensions (for example
-  SVE or dot-product without a runtime `AT_HWCAP` check) stop with `SIGILL`.
+  SVE or dot product without a runtime `AT_HWCAP` check) stop with `SIGILL`.
   There is no glibc rootfs.
 - **Unimplemented kernel interfaces:** `tmux` cannot allocate a pty because
   there is no `/dev/ptmx`. `clone` rejects `CLONE_PIDFD` with `EINVAL`.
