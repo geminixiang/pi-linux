@@ -17,7 +17,8 @@ enum { MAX_STRINGS = 256, LINUX_ETIMEDOUT = 110 };
 
 static void throw_io(JNIEnv *env, int rc) {
     char text[1200];
-    snprintf(text, sizeof text, "%s (pi-linux %d)", *pe_last_error() ? pe_last_error() : "failed", rc);
+    const char *detail = pe_last_error();
+    snprintf(text, sizeof text, "%s (pi-linux %d)", *detail ? detail : "failed", rc);
     jclass cls = (*env)->FindClass(env, "java/io/IOException");
     if (cls) (*env)->ThrowNew(env, cls, text);
 }
@@ -52,13 +53,13 @@ static void strings_release(JNIEnv *env, struct strings *s) {
     }
 }
 
-static long asset_read(void *ctx, void *buf, size_t n) {
-    int got = AAsset_read(ctx, buf, n);
+static long asset_read(void *asset, void *buf, size_t n) {
+    int got = AAsset_read(asset, buf, n);
     return got < 0 ? -EIO : got;
 }
-static int asset_rewind(void *ctx) { return AAsset_seek64(ctx, 0, SEEK_SET) == 0 ? 0 : -EIO; }
+static int asset_rewind(void *asset) { return AAsset_seek64(asset, 0, SEEK_SET) == 0 ? 0 : -EIO; }
 
-static int asset(AAssetManager *assets, const char *dir, const char *name, struct pe_source *out) {
+static int open_asset(AAssetManager *assets, const char *dir, const char *name, struct pe_source *out) {
     char path[512];
     if (dir && *dir) snprintf(path, sizeof path, "%s/%s", dir, name);
     else snprintf(path, sizeof path, "%s", name);
@@ -76,39 +77,39 @@ JNIEXPORT jlongArray JNICALL JNI_METHOD(open)(JNIEnv *env, jclass cls, jstring s
                                                jobjectArray dns, jint log_fd) {
     (void)cls;
     struct strings servers;
-    struct pe_open_config cfg = {.ram_bytes = ram > 0 ? (uint64_t)ram : 0, .log_fd = log_fd};
+    struct pe_open_config options = {.ram_bytes = ram > 0 ? (uint64_t)ram : 0, .log_fd = log_fd};
     struct pe_open_result result = {0};
     const char *dir = NULL, *env_name = NULL;
     AAssetManager *assets = manager ? AAssetManager_fromJava(env, manager) : NULL;
     int rc = strings_get(env, dns, &servers);
     if (!store || !asset_dir || !assets) rc = PL_E_ARG;
-    if (!rc && !(cfg.store = (*env)->GetStringUTFChars(env, store, NULL))) rc = -ENOMEM;
+    if (!rc && !(options.store = (*env)->GetStringUTFChars(env, store, NULL))) rc = -ENOMEM;
     if (!rc && !(dir = (*env)->GetStringUTFChars(env, asset_dir, NULL))) rc = -ENOMEM;
     if (!rc && pi_env && !(env_name = (*env)->GetStringUTFChars(env, pi_env, NULL))) rc = -ENOMEM;
     if (!rc) {
         // A missing rootfs asset fails only if the store is not installed yet.
-        asset(assets, dir, "rootfs.tgz", &cfg.rootfs);
-        asset(assets, dir, "busybox", &cfg.busybox);
-        asset(assets, dir, "ld-musl-aarch64.so.1", &cfg.loader);
-        if (!cfg.rootfs.ctx || !cfg.busybox.ctx || !cfg.loader.ctx) {
-            asset_close(&cfg.rootfs); asset_close(&cfg.busybox); asset_close(&cfg.loader);
-            cfg.rootfs = cfg.busybox = cfg.loader = (struct pe_source){0};
+        open_asset(assets, dir, "rootfs.tgz", &options.rootfs);
+        open_asset(assets, dir, "busybox", &options.busybox);
+        open_asset(assets, dir, "ld-musl-aarch64.so.1", &options.loader);
+        if (!options.rootfs.ctx || !options.busybox.ctx || !options.loader.ctx) {
+            asset_close(&options.rootfs); asset_close(&options.busybox); asset_close(&options.loader);
+            options.rootfs = options.busybox = options.loader = (struct pe_source){0};
         }
-        if (env_name && asset(assets, NULL, env_name, &cfg.pi_env)) {
+        if (env_name && open_asset(assets, NULL, env_name, &options.pi_env)) {
             jclass io = (*env)->FindClass(env, "java/io/IOException");
             if (io) (*env)->ThrowNew(env, io, "pi-env asset not found");
             rc = -ENOENT;
         }
     }
     if (!rc) {
-        cfg.dns = servers.values;
-        cfg.ndns = (size_t)servers.n;
-        rc = pe_open(&cfg, &result);
+        options.dns = servers.values;
+        options.ndns = (size_t)servers.n;
+        rc = pe_open(&options, &result);
     }
-    asset_close(&cfg.rootfs); asset_close(&cfg.busybox); asset_close(&cfg.loader); asset_close(&cfg.pi_env);
+    asset_close(&options.rootfs); asset_close(&options.busybox); asset_close(&options.loader); asset_close(&options.pi_env);
     if (env_name) (*env)->ReleaseStringUTFChars(env, pi_env, env_name);
     if (dir) (*env)->ReleaseStringUTFChars(env, asset_dir, dir);
-    if (cfg.store) (*env)->ReleaseStringUTFChars(env, store, cfg.store);
+    if (options.store) (*env)->ReleaseStringUTFChars(env, store, options.store);
     strings_release(env, &servers);
     if ((*env)->ExceptionCheck(env)) return NULL;
     if (rc) {

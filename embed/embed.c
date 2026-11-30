@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <zlib.h>
 
+#define ROOTFS_ARCHIVE "/.rootfs.tar.gz"
 #define MARKER "/etc/pi-linux/install"
 #define MARKER_HEAD "pi-linux install 1\n"
 #define PI_ENV "/usr/local/bin/pi-env"
@@ -34,7 +35,7 @@ static int fail(int rc, const char *format, ...) {
 }
 
 // A failed pl_* call: its own message (the calling thread's) after our context.
-static int fail_pl(int rc, const char *what) {
+static int report_kernel_error(int rc, const char *what) {
     const char *detail = pl_last_error(NULL);
     return fail(rc, "%s: %s", what, detail && *detail ? detail : "failed");
 }
@@ -56,32 +57,32 @@ uint64_t pe_default_ram(void) {
  * A handle is generation << 32 | kind << 16 | slot. Calls hold a reference to
  * their slot; closing marks it and the last reference frees it. The table lock
  * is held only for bookkeeping, never across a pl_* call. */
-enum { SLOTS = 256, INSTANCE = 1, PROC = 2 };
+enum { SLOTS = 256, INSTANCE = 1, PROCESS = 2 };
 struct slot {
-    uint32_t gen, refs;
+    uint32_t generation, references;
     uint8_t kind, closing;
-    void *ptr;
+    void *object;
 };
 static struct slot table[SLOTS];
 static pthread_mutex_t table_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t table_idle = PTHREAD_COND_INITIALIZER;
 
-static uint64_t handle_of(unsigned i) {
-    return (uint64_t)table[i].gen << 32 | (uint64_t)table[i].kind << 16 | i;
+static uint64_t slot_handle(unsigned i) {
+    return (uint64_t)table[i].generation << 32 | (uint64_t)table[i].kind << 16 | i;
 }
 
-static uint64_t slot_alloc(int kind, void *ptr) {
+static uint64_t slot_allocate(int kind, void *object) {
     uint64_t handle = 0;
     pthread_mutex_lock(&table_lock);
     for (unsigned i = 0; i < SLOTS; i++) {
         if (table[i].kind) continue;
-        table[i].gen = (table[i].gen + 1) & 0x7fffffff;
-        if (!table[i].gen) table[i].gen = 1;
+        table[i].generation = (table[i].generation + 1) & 0x7fffffff;
+        if (!table[i].generation) table[i].generation = 1;
         table[i].kind = (uint8_t)kind;
         table[i].closing = 0;
-        table[i].refs = 0;
-        table[i].ptr = ptr;
-        handle = handle_of(i);
+        table[i].references = 0;
+        table[i].object = object;
+        handle = slot_handle(i);
         break;
     }
     pthread_mutex_unlock(&table_lock);
@@ -90,32 +91,32 @@ static uint64_t slot_alloc(int kind, void *ptr) {
 
 static int slot_find(uint64_t handle, int kind) {
     unsigned i = handle & 0xffff;
-    if (i >= SLOTS || table[i].kind != kind || table[i].closing || handle_of(i) != handle) return -1;
+    if (i >= SLOTS || table[i].kind != kind || table[i].closing || slot_handle(i) != handle) return -1;
     return (int)i;
 }
 
 // Takes a reference; returns the slot or -1 for a stale handle.
-static int slot_get(uint64_t handle, int kind) {
+static int slot_acquire(uint64_t handle, int kind) {
     pthread_mutex_lock(&table_lock);
     int i = slot_find(handle, kind);
-    if (i >= 0) table[i].refs++;
+    if (i >= 0) table[i].references++;
     pthread_mutex_unlock(&table_lock);
     return i;
 }
 
 static void slot_clear(unsigned i) {
     table[i].kind = 0;
-    table[i].ptr = NULL;
+    table[i].object = NULL;
     pthread_cond_broadcast(&table_idle);
 }
 
 // Drops a reference; a released process is freed by its last user.
-static void slot_put(int i) {
+static void slot_release(int i) {
     void *dead = NULL;
     pthread_mutex_lock(&table_lock);
-    if (--table[i].refs == 0 && table[i].closing) {
-        if (table[i].kind == PROC) {
-            dead = table[i].ptr;
+    if (--table[i].references == 0 && table[i].closing) {
+        if (table[i].kind == PROCESS) {
+            dead = table[i].object;
             slot_clear((unsigned)i);
         } else {
             pthread_cond_broadcast(&table_idle);
@@ -135,18 +136,18 @@ int pe_spawn(uint64_t instance, const char *const *argv, const char *const *envp
              int stdin_fd, int stdout_fd, int stderr_fd, uint64_t *out) {
     if (!out || !argv || !argv[0]) return fail(PL_E_ARG, "spawn: no command");
     *out = 0;
-    int i = slot_get(instance, INSTANCE);
+    int i = slot_acquire(instance, INSTANCE);
     if (i < 0) return fail(-EBADF, "spawn: instance closed");
     const struct pl_spawn args = {
         .argv = argv, .envp = envp ? envp : default_env, .cwd = cwd ? cwd : "/",
         .stdin_fd = stdin_fd, .stdout_fd = stdout_fd, .stderr_fd = stderr_fd,
     };
     pl_proc *proc = NULL;
-    int rc = pl_spawn(table[i].ptr, &args, &proc);
-    if (rc) rc = fail_pl(rc, argv[0]);
-    slot_put(i);
+    int rc = pl_spawn(table[i].object, &args, &proc);
+    if (rc) rc = report_kernel_error(rc, argv[0]);
+    slot_release(i);
     if (rc) return rc;
-    if (!(*out = slot_alloc(PROC, proc))) {
+    if (!(*out = slot_allocate(PROCESS, proc))) {
         pl_kill(proc, 9);
         int status;
         pl_wait(proc, -1, &status);
@@ -157,33 +158,33 @@ int pe_spawn(uint64_t instance, const char *const *argv, const char *const *envp
 }
 
 int pe_wait(uint64_t proc, int64_t timeout_ms, int *status) {
-    int i = slot_get(proc, PROC);
+    int i = slot_acquire(proc, PROCESS);
     if (i < 0) return fail(-EBADF, "wait: process released");
-    int rc = pl_wait(table[i].ptr, timeout_ms, status);
-    if (rc) rc = fail_pl(rc, "wait");
-    slot_put(i);
+    int rc = pl_wait(table[i].object, timeout_ms, status);
+    if (rc) rc = report_kernel_error(rc, "wait");
+    slot_release(i);
     return rc;
 }
 
 int pe_kill(uint64_t proc, int signo) {
-    int i = slot_get(proc, PROC);
+    int i = slot_acquire(proc, PROCESS);
     if (i < 0) return fail(-EBADF, "kill: process released");
-    int rc = pl_kill(table[i].ptr, signo);
-    if (rc) rc = fail_pl(rc, "kill");
-    slot_put(i);
+    int rc = pl_kill(table[i].object, signo);
+    if (rc) rc = report_kernel_error(rc, "kill");
+    slot_release(i);
     return rc;
 }
 
 int pe_release(uint64_t proc) {
     pthread_mutex_lock(&table_lock);
-    int i = slot_find(proc, PROC);
+    int i = slot_find(proc, PROCESS);
     if (i >= 0) {
         table[i].closing = 1;
-        table[i].refs++;
+        table[i].references++;
     }
     pthread_mutex_unlock(&table_lock);
     if (i < 0) return fail(-EBADF, "release: process released");
-    slot_put(i);
+    slot_release(i);
     return 0;
 }
 
@@ -192,14 +193,14 @@ int pe_close(uint64_t instance) {
     int i = slot_find(instance, INSTANCE);
     if (i >= 0) {
         table[i].closing = 1;
-        while (table[i].refs) pthread_cond_wait(&table_idle, &table_lock);
+        while (table[i].references) pthread_cond_wait(&table_idle, &table_lock);
     }
-    pl_instance *inst = i >= 0 ? table[i].ptr : NULL;
+    pl_instance *inst = i >= 0 ? table[i].object : NULL;
     if (i >= 0) slot_clear((unsigned)i);
     pthread_mutex_unlock(&table_lock);
     if (!inst) return fail(-EBADF, "close: instance closed");
     int rc = pl_close(inst);
-    return rc ? fail_pl(rc, "close") : 0;
+    return rc ? report_kernel_error(rc, "close") : 0;
 }
 
 /* ---- Install ---- */
@@ -237,7 +238,7 @@ static int copy_source(pl_instance *inst, const char *path, int mode, struct pe_
                        int gunzip, struct identity *id) {
     pl_file *dst;
     int rc = pl_file_open(inst, path, PL_O_WRONLY | PL_O_CREAT | PL_O_TRUNC, mode, &dst);
-    if (rc) return fail_pl(rc, path);
+    if (rc) return report_kernel_error(rc, path);
     unsigned char *in = malloc(2 * CHUNK), *out = in + CHUNK;
     if (!in) {
         pl_file_close(dst);
@@ -264,7 +265,7 @@ static int copy_source(pl_instance *inst, const char *path, int mode, struct pe_
         }
         first = 0;
         if (!inflating) {
-            if ((rc = write_all(dst, in, (size_t)n, &off))) { rc = fail_pl(rc, path); break; }
+            if ((rc = write_all(dst, in, (size_t)n, &off))) { rc = report_kernel_error(rc, path); break; }
             continue;
         }
         z.next_in = in;
@@ -276,7 +277,7 @@ static int copy_source(pl_instance *inst, const char *path, int mode, struct pe_
             z_rc = inflate(&z, Z_NO_FLUSH);
             if (z_rc == Z_BUF_ERROR) z_rc = Z_OK; // no progress without more input
             else if (z_rc != Z_OK && z_rc != Z_STREAM_END) { rc = fail(-EIO, "%s: bad gzip source", path); break; }
-            if ((rc = write_all(dst, out, CHUNK - z.avail_out, &off))) { rc = fail_pl(rc, path); break; }
+            if ((rc = write_all(dst, out, CHUNK - z.avail_out, &off))) { rc = report_kernel_error(rc, path); break; }
             if (z_rc == Z_STREAM_END || (!z.avail_in && z.avail_out)) break;
         }
         if (rc) break;
@@ -294,7 +295,7 @@ static int copy_source(pl_instance *inst, const char *path, int mode, struct pe_
     if (inflating) inflateEnd(&z);
     free(in);
     int close_rc = pl_file_close(dst);
-    if (!rc && close_rc) rc = fail_pl(close_rc, path);
+    if (!rc && close_rc) rc = report_kernel_error(close_rc, path);
     return rc;
 }
 
@@ -306,31 +307,20 @@ static int mkdir_p(pl_instance *inst, const char *dir) {
         char end = *p;
         *p = 0;
         int rc = pl_mkdir(inst, path, 0755);
-        if (rc && rc != -LINUX_EEXIST) return fail_pl(rc, path);
+        if (rc && rc != -LINUX_EEXIST) return report_kernel_error(rc, path);
         if (!end) return 0;
         *p = end;
     }
-}
-
-static int write_text(pl_instance *inst, const char *path, const char *text) {
-    pl_file *f;
-    int rc = pl_file_open(inst, path, PL_O_WRONLY | PL_O_CREAT | PL_O_TRUNC, 0644, &f);
-    if (rc) return fail_pl(rc, path);
-    int64_t off = 0;
-    rc = write_all(f, (const unsigned char *)text, strlen(text), &off);
-    if (rc) rc = fail_pl(rc, path);
-    int close_rc = pl_file_close(f);
-    return rc ? rc : close_rc ? fail_pl(close_rc, path) : 0;
 }
 
 // Reads the marker; -ENOENT if the store has none.
 static int read_marker(pl_instance *inst, char *buf, size_t size) {
     pl_file *f;
     int rc = pl_file_open(inst, MARKER, PL_O_RDONLY, 0, &f);
-    if (rc) return rc == -LINUX_ENOENT ? -ENOENT : fail_pl(rc, MARKER);
+    if (rc) return rc == -LINUX_ENOENT ? -ENOENT : report_kernel_error(rc, MARKER);
     long n = pl_file_read(f, buf, size - 1, 0);
     pl_file_close(f);
-    if (n < 0) return fail_pl((int)n, MARKER);
+    if (n < 0) return report_kernel_error((int)n, MARKER);
     buf[n] = 0;
     return 0;
 }
@@ -345,30 +335,39 @@ static int write_marker(pl_instance *inst, const char *rootfs_line, const struct
     marker_line(line, sizeof line, "pi-env", pi_env);
     snprintf(text, sizeof text, "%s%s%s", MARKER_HEAD, rootfs_line, line);
     int rc = mkdir_p(inst, "/etc/pi-linux");
-    if (!rc) rc = write_text(inst, MARKER ".new", text);
-    if (!rc && (rc = pl_rename(inst, MARKER ".new", MARKER))) rc = fail_pl(rc, MARKER);
-    return rc;
+    if (rc) return rc;
+    pl_file *file;
+    rc = pl_file_open(inst, MARKER ".new", PL_O_WRONLY | PL_O_CREAT | PL_O_TRUNC, 0644, &file);
+    if (rc) return report_kernel_error(rc, MARKER ".new");
+    int64_t offset = 0;
+    rc = write_all(file, (const unsigned char *)text, strlen(text), &offset);
+    if (rc) rc = report_kernel_error(rc, MARKER ".new");
+    int close_rc = pl_file_close(file);
+    if (rc) return rc;
+    if (close_rc) return report_kernel_error(close_rc, MARKER ".new");
+    rc = pl_rename(inst, MARKER ".new", MARKER);
+    return rc ? report_kernel_error(rc, MARKER) : 0;
 }
 
 static int install_pi_env(pl_instance *inst, struct pe_source *src, struct identity *id) {
     int rc = mkdir_p(inst, "/usr/local/bin");
     if (!rc) rc = copy_source(inst, PI_ENV ".new", 0755, src, 1, id);
-    if (!rc && (rc = pl_rename(inst, PI_ENV ".new", PI_ENV))) rc = fail_pl(rc, PI_ENV);
+    if (!rc && (rc = pl_rename(inst, PI_ENV ".new", PI_ENV))) rc = report_kernel_error(rc, PI_ENV);
     return rc;
 }
 
-static int unpack(pl_instance *inst, const char *archive, int log) {
-    const char *argv[] = {"/bin/busybox", "tar", "-xzf", archive, NULL};
+static int extract_rootfs(pl_instance *inst, int log) {
+    const char *argv[] = {"/bin/busybox", "tar", "-xzf", ROOTFS_ARCHIVE, NULL};
     const struct pl_spawn args = {
         .argv = argv, .envp = default_env, .cwd = "/", .stdin_fd = -1, .stdout_fd = log, .stderr_fd = log,
     };
     pl_proc *proc;
     int rc = pl_spawn(inst, &args, &proc);
-    if (rc) return fail_pl(rc, "unpack the rootfs");
+    if (rc) return report_kernel_error(rc, "unpack the rootfs");
     int status = -1;
     rc = pl_wait(proc, -1, &status);
     pl_proc_free(proc);
-    if (rc) return fail_pl(rc, "unpack the rootfs");
+    if (rc) return report_kernel_error(rc, "unpack the rootfs");
     if (status) {
         char text[512] = "";
         ssize_t n = pread(log, text, sizeof text - 1, 0);
@@ -393,14 +392,14 @@ static int sync_dir(const char *dir) {
 
 /* First run: build the whole tree in "<store>.install" and rename it into place,
  * so a store either exists complete with its marker or not at all. */
-static int install(const struct pe_open_config *cfg, uint32_t *installed) {
+static int install(const struct pe_open_config *options, uint32_t *installed) {
     char staging[PATH_MAX], log_path[PATH_MAX], parent[PATH_MAX];
-    if (snprintf(staging, sizeof staging, "%s.install", cfg->store) >= (int)sizeof staging ||
-        snprintf(log_path, sizeof log_path, "%s.install.log", cfg->store) >= (int)sizeof log_path) {
+    if (snprintf(staging, sizeof staging, "%s.install", options->store) >= (int)sizeof staging ||
+        snprintf(log_path, sizeof log_path, "%s.install.log", options->store) >= (int)sizeof log_path) {
         return fail(-ENAMETOOLONG, "store path too long");
     }
-    if (!cfg->rootfs.read || !cfg->busybox.read || !cfg->loader.read) {
-        return fail(PL_E_ARG, "%s is not installed and no rootfs was given", cfg->store);
+    if (!options->rootfs.read || !options->busybox.read || !options->loader.read) {
+        return fail(PL_E_ARG, "%s is not installed and no rootfs was given", options->store);
     }
     struct stat st;
     if (lstat(staging, &st) == 0 && nftw(staging, remove_entry, 16, FTW_DEPTH | FTW_PHYS)) {
@@ -412,33 +411,33 @@ static int install(const struct pe_open_config *cfg, uint32_t *installed) {
     unlink(log_path);
 
     const struct pl_config config = {
-        .abi = PL_ABI_VERSION, .store_dir = staging, .log_fd = cfg->log_fd, .flags = PL_STORE_BOOTSTRAP,
+        .abi = PL_ABI_VERSION, .store_dir = staging, .log_fd = options->log_fd, .flags = PL_STORE_BOOTSTRAP,
     };
     pl_instance *inst = NULL;
     int rc = pl_open(&config, &inst);
     if (rc) {
         close(log);
-        return fail_pl(rc, "open the staged store");
+        return report_kernel_error(rc, "open the staged store");
     }
     struct identity rootfs, unused, pi_env;
-    struct pe_source busybox = cfg->busybox, loader = cfg->loader, archive = cfg->rootfs, env = cfg->pi_env;
+    struct pe_source busybox = options->busybox, loader = options->loader, archive = options->rootfs, env = options->pi_env;
     char rootfs_line[96];
     if (!(rc = mkdir_p(inst, "/bin")) && !(rc = mkdir_p(inst, "/lib")) &&
         !(rc = copy_source(inst, "/bin/busybox", 0755, &busybox, 0, &unused)) &&
         !(rc = copy_source(inst, "/lib/ld-musl-aarch64.so.1", 0755, &loader, 0, &unused)) &&
-        !(rc = copy_source(inst, "/.rootfs.tar.gz", 0600, &archive, 0, &rootfs)) &&
-        !(rc = unpack(inst, "/.rootfs.tar.gz", log))) {
-        if ((rc = pl_remove(inst, "/.rootfs.tar.gz"))) rc = fail_pl(rc, "remove the archive");
+        !(rc = copy_source(inst, ROOTFS_ARCHIVE, 0600, &archive, 0, &rootfs)) &&
+        !(rc = extract_rootfs(inst, log))) {
+        if ((rc = pl_remove(inst, ROOTFS_ARCHIVE))) rc = report_kernel_error(rc, "remove the archive");
         marker_line(rootfs_line, sizeof rootfs_line, "rootfs", &rootfs);
         if (!rc && env.read && !(rc = install_pi_env(inst, &env, &pi_env))) *installed |= PE_INSTALLED_PI_ENV;
         if (!rc) rc = write_marker(inst, rootfs_line, env.read ? &pi_env : NULL);
     }
     close(log);
     int close_rc = pl_close(inst);
-    if (!rc && close_rc) rc = fail_pl(close_rc, "close the staged store");
+    if (!rc && close_rc) rc = report_kernel_error(close_rc, "close the staged store");
     if (rc) return rc;
-    if (rename(staging, cfg->store)) return fail(-errno, "rename %s: %s", staging, strerror(errno));
-    snprintf(parent, sizeof parent, "%s", cfg->store);
+    if (rename(staging, options->store)) return fail(-errno, "rename %s: %s", staging, strerror(errno));
+    snprintf(parent, sizeof parent, "%s", options->store);
     char *slash = strrchr(parent, '/');
     if (slash) *(slash == parent ? slash + 1 : slash) = 0;
     if ((rc = sync_dir(slash ? parent : "."))) return fail(rc, "fsync %s", parent);
@@ -446,35 +445,35 @@ static int install(const struct pe_open_config *cfg, uint32_t *installed) {
     return 0;
 }
 
-static int open_store(const struct pe_open_config *cfg, uint64_t ram, pl_instance **inst) {
+static int open_store(const struct pe_open_config *options, uint64_t ram, pl_instance **inst) {
     const struct pl_config config = {
-        .abi = PL_ABI_VERSION, .store_dir = cfg->store, .ram_bytes = ram, .log_fd = cfg->log_fd,
-        .dns = cfg->dns, .ndns = cfg->ndns,
+        .abi = PL_ABI_VERSION, .store_dir = options->store, .ram_bytes = ram, .log_fd = options->log_fd,
+        .dns = options->dns, .ndns = options->ndns,
     };
     int rc = pl_open(&config, inst);
-    return rc ? fail_pl(rc, cfg->store) : 0;
+    return rc ? report_kernel_error(rc, options->store) : 0;
 }
 
-int pe_open(const struct pe_open_config *cfg, struct pe_open_result *out) {
-    if (!cfg || !out || !cfg->store || !*cfg->store) return fail(PL_E_ARG, "open: no store");
+int pe_open(const struct pe_open_config *options, struct pe_open_result *out) {
+    if (!options || !out || !options->store || !*options->store) return fail(PL_E_ARG, "open: no store");
     memset(out, 0, sizeof out[0]);
-    uint64_t start = now_ns(), ram = cfg->ram_bytes ? cfg->ram_bytes : pe_default_ram();
+    uint64_t start = now_ns(), ram = options->ram_bytes ? options->ram_bytes : pe_default_ram();
     struct stat st;
-    int rc = 0;
-    if (stat(cfg->store, &st) != 0) {
-        if (errno != ENOENT) return fail(-errno, "stat %s: %s", cfg->store, strerror(errno));
-        if ((rc = install(cfg, &out->installed))) return rc;
+    int rc;
+    if (stat(options->store, &st) != 0) {
+        if (errno != ENOENT) return fail(-errno, "stat %s: %s", options->store, strerror(errno));
+        if ((rc = install(options, &out->installed))) return rc;
     }
     uint64_t opened = now_ns();
     pl_instance *inst = NULL;
-    if ((rc = open_store(cfg, ram, &inst))) return rc;
+    if ((rc = open_store(options, ram, &inst))) return rc;
     char marker[512];
     if ((rc = read_marker(inst, marker, sizeof marker)) || strncmp(marker, MARKER_HEAD, strlen(MARKER_HEAD))) {
         pl_close(inst);
-        return rc && rc != -ENOENT ? rc : fail(-EINVAL, "%s has no pi-linux install marker", cfg->store);
+        return rc && rc != -ENOENT ? rc : fail(-EINVAL, "%s has no pi-linux install marker", options->store);
     }
-    if (cfg->pi_env.read) {
-        struct pe_source env = cfg->pi_env;
+    if (options->pi_env.read) {
+        struct pe_source env = options->pi_env;
         struct identity id;
         char want[96];
         if ((rc = source_identity(&env, &id))) {
@@ -493,16 +492,16 @@ int pe_open(const struct pe_open_config *cfg, struct pe_open_result *out) {
             // Close for durability: the next session must not see a torn binary.
             int close_rc = pl_close(inst);
             if (rc) return rc;
-            if (close_rc) return fail_pl(close_rc, "close after installing pi-env");
+            if (close_rc) return report_kernel_error(close_rc, "close after installing pi-env");
             out->installed |= PE_INSTALLED_PI_ENV;
             out->install_ns += now_ns() - refresh;
             opened = now_ns();
-            if ((rc = open_store(cfg, ram, &inst))) return rc;
+            if ((rc = open_store(options, ram, &inst))) return rc;
         }
     }
     if (out->installed & PE_INSTALLED_ROOTFS) out->install_ns += opened - start;
     out->open_ns = now_ns() - opened;
-    if (!(out->handle = slot_alloc(INSTANCE, inst))) {
+    if (!(out->handle = slot_allocate(INSTANCE, inst))) {
         pl_close(inst);
         return fail(-EMFILE, "open: too many instances");
     }
