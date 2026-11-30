@@ -1,22 +1,22 @@
 # pi-linux
 
 Run unmodified Alpine Linux (`aarch64`) programs inside an Android app's own
-process — no root, no `proot`, and no VM.
+process, without root, `proot` or a VM.
 
-pi-linux combines three pieces into a single embeddable library:
+pi-linux combines three pieces into one embeddable library:
 
-- **Same-ISA binary translator (`xlat/`, C11 + AArch64 assembly):** decodes
-  Armv8.0-A + LSE instructions on the fly and rewrites memory accesses through
-  a 4 KiB software MMU. Guest memory never relies on host `mprotect` or host
-  signals, so 4 KiB guest pages work on 16 KiB Android hosts and stay out of
-  ART's signal handlers.
-- **User-space Linux kernel (`kernel/`, Rust, only dependency `libc`):**
-  implements Linux syscalls, processes, threads, signals, futexes, pipes,
-  sockets, `epoll`, and virtual filesystems (`/proc`, `/dev`, `/tmp`).
-- **Crash-consistent file store (`StoreFs`):** stores guest file contents as
-  host files with a journalled metadata table, giving the guest full POSIX
-  permissions, ownership, symlinks, hard links, and `ext4 data=ordered`-style
-  crash recovery inside a normal app data directory.
+- The **same-ISA binary translator** (`xlat/`, C11 and AArch64 assembly)
+  decodes Armv8.0-A and LSE instructions as they run and sends every memory
+  access through a 4 KiB software MMU. Guest memory never relies on host
+  `mprotect` or host signals, so 4 KiB guest pages work on 16 KiB Android hosts
+  and stay out of ART's signal handlers.
+- The **user-space Linux kernel** (`kernel/`, Rust, whose only dependency is
+  `libc`) implements Linux syscalls, processes, threads, signals, futexes,
+  pipes, sockets, `epoll`, and virtual filesystems (`/proc`, `/dev`, `/tmp`).
+- The **crash-consistent file store** (`StoreFs`) keeps guest file contents as
+  host files with a journalled metadata table. The guest gets full POSIX
+  permissions, ownership, symlinks, hard links, and crash recovery in the style
+  of `ext4 data=ordered`, inside a normal app data directory.
 
 ## What it can do
 
@@ -38,11 +38,12 @@ VM on macOS (889 MiB guest RAM pool; full tables and caveats in
   crash-tested storage (`kill -9` + `fsck`).
 - **Instruction coverage:** 1,366 of 1,410 installed Alpine ELF binaries
   (1.14 GB) decode completely; the remaining words are unadvertised optional
-  extensions (SVE, dot-product, I8MM, etc.) that codecs skip via `AT_HWCAP`.
+  extensions (SVE, dot-product, I8MM and others) that codecs skip after
+  reading `AT_HWCAP`.
 - **Android startup** (Galaxy S24 / SM-S9210, Android 17;
   [docs/embedding.md](docs/embedding.md)): first-run Alpine install in
-  0.90–1.32 s (11.4 MB store on disk), cold `:linux` service bind + open +
-  ready in 262 ms median, warm open + ready in 75 ms median.
+  0.90–1.32 s (11.4 MB store on disk); a cold `:linux` service bind, open and
+  ready in 262 ms (median); a warm open and ready in 75 ms (median).
 
 ## What it cannot do
 
@@ -51,11 +52,11 @@ See [docs/boundary.md](docs/boundary.md) and
 
 - **Not a security sandbox.** Guest memory layout is deterministic (no ASLR);
   isolation comes from the Android app sandbox hosting it.
-- **`aarch64` Alpine / musl only.** Baseline is Armv8.0-A + LSE. Binaries
-  compiled unconditionally for unadvertised extensions (e.g., SVE or
-  dot-product without runtime `AT_HWCAP` checks) trap with `SIGILL`. No glibc
-  rootfs.
-- **Unimplemented kernel surfaces:** no ptys (`/dev/ptmx`, so `tmux` fails),
+- **`aarch64` Alpine and musl only.** The baseline is Armv8.0-A with LSE.
+  Binaries compiled unconditionally for unadvertised extensions (for example
+  SVE or dot-product without a runtime `AT_HWCAP` check) stop with `SIGILL`.
+  There is no glibc rootfs.
+- **Unimplemented kernel interfaces:** no ptys (`/dev/ptmx`, so `tmux` fails),
   no named-FIFO open rendezvous (`ENXIO`; GNU `make -j` requires
   `--jobserver-style=pipe`), no `ptrace`, no `pidfd`, no `SCM_CREDENTIALS` or
   IPv4/IPv6 ancillary control messages, no netlink route sockets
@@ -64,8 +65,9 @@ See [docs/boundary.md](docs/boundary.md) and
   allowed only on `TmpFs` (`/tmp`, `/dev/shm`, `memfd`), not `StoreFs` (SQLite
   WAL works in `/tmp` or with `PRAGMA locking_mode=EXCLUSIVE` in the store);
   `execve` currently caps single executables at 128 MiB (`EOVERFLOW`, blocking
-  Chromium's 265 MiB binary); parallel file reads do not scale past ~2 threads;
-  durable `fsync` caps autocommit SQLite around ~30 commits/s on macOS.
+  Chromium's 265 MiB binary); parallel file reads do not scale past about two
+  threads; durable `fsync` caps autocommit SQLite at about 30 commits/s on
+  macOS.
 
 ## Quick start (macOS)
 
@@ -97,10 +99,10 @@ Prerequisites: Apple Silicon macOS (host CLI and Android cross-build), Rust
 `$HOME/Library/Android/sdk/ndk/30.0.16248370`).
 
 ```sh
-make build/pilinux-mac                          # macOS CLI + libpilinux.dylib
+make build/pilinux-mac                          # macOS CLI and libpilinux.dylib
 make build/libpilinux.so build/libpilinux_embed.so  # Android arm64-v8a libraries
 make check                                      # Rust tests, translator T1/TSan, guest fixtures, Android cross-build
-scripts/build-embed-artifact.sh                 # Android jniLibs + Alpine assets + SHA-256 manifest
+scripts/build-embed-artifact.sh                 # Android jniLibs, Alpine assets and SHA-256 manifest
 ```
 
 ## Embedding
@@ -117,18 +119,18 @@ See [docs/embedding.md](docs/embedding.md) for:
 
 ## Further reading
 
-- [docs/quickstart.md](docs/quickstart.md) — running Alpine on macOS with the CLI (`--root` and `--store`)
-- [docs/boundary.md](docs/boundary.md) — measured capability map, syscall coverage, and known limits
-- [docs/embedding.md](docs/embedding.md) — C ABI, Android JNI, artifact layout, and S24 startup timings
-- [docs/design.md](docs/design.md) — architecture of the translator, software MMU, kernel, and store
-- [docs/decisions.md](docs/decisions.md) — recorded design decisions
-- [docs/references.md](docs/references.md) — cited approaches from permissively licensed projects
+- [docs/quickstart.md](docs/quickstart.md) runs Alpine on macOS with the CLI (`--root` and `--store`).
+- [docs/boundary.md](docs/boundary.md) maps the measured capabilities, the syscall coverage and the known limits.
+- [docs/embedding.md](docs/embedding.md) covers the C ABI, the Android JNI, the artifact layout and the S24 startup timings.
+- [docs/design.md](docs/design.md) describes the translator, the software MMU, the kernel and the store.
+- [docs/decisions.md](docs/decisions.md) records the design decisions.
+- [docs/references.md](docs/references.md) cites approaches from permissively licensed projects.
 
 ## License
 
 [MIT](LICENSE).
 
-pi-linux is a clean-room implementation: permissively licensed projects may be
+pi-linux is a clean-room implementation. Permissively licensed projects may be
 studied for design ideas and cited in [docs/references.md](docs/references.md),
-never copied; GPL projects are documentation-only. See
+never copied. Of GPL projects only the documentation is read. See
 [docs/references.md](docs/references.md#clean-room-rule).
