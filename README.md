@@ -34,12 +34,15 @@ VM on macOS (889 MiB guest RAM pool; full tables and caveats in
 - **Concurrency and IPC:** multi-threaded C (tested to 256 threads with
   native CPU-bound scaling), Go goroutines, TCP/UDP/TLS, named and abstract
   `AF_UNIX` sockets, `SCM_RIGHTS` descriptor passing, shared-file futexes
-  (`sem_open`, Python `multiprocessing.Pool` and `ProcessPoolExecutor`), and
-  crash-tested storage (`kill -9` + `fsck`).
+  (`sem_open`, Python `multiprocessing.Pool` and `ProcessPoolExecutor`), named
+  FIFOs on `TmpFs` and `StoreFs`, and crash-tested storage (`kill -9` and `fsck`).
+  GNU `make -j` can use its default FIFO jobserver. `pidfd_open` returns a
+  descriptor that becomes readable when the process exits.
 - **Instruction coverage:** 1,366 of 1,410 installed Alpine ELF binaries
-  (1.14 GB) decode completely; the remaining words are unadvertised optional
-  extensions (SVE, dot-product, I8MM and others) that codecs skip after
-  reading `AT_HWCAP`.
+  (1.14 GB) decode completely. Undecoded words include data in `.text`, a
+  Chromium crash trap, and unsupported encodings. Codecs use `AT_HWCAP` to
+  skip paths that require unadvertised extensions such as SVE, dot product,
+  and I8MM.
 - **Android startup** (Galaxy S24 / SM-S9210, Android 17;
   [docs/embedding.md](docs/embedding.md)): first-run Alpine install in
   0.90–1.32 s (11.4 MB store on disk); a cold `:linux` service bind, open and
@@ -56,18 +59,18 @@ See [docs/boundary.md](docs/boundary.md) and
   Binaries compiled unconditionally for unadvertised extensions (for example
   SVE or dot-product without a runtime `AT_HWCAP` check) stop with `SIGILL`.
   There is no glibc rootfs.
-- **Unimplemented kernel interfaces:** no ptys (`/dev/ptmx`, so `tmux` fails),
-  no named-FIFO open rendezvous (`ENXIO`; GNU `make -j` requires
-  `--jobserver-style=pipe`), no `ptrace`, no `pidfd`, no `SCM_CREDENTIALS` or
-  IPv4/IPv6 ancillary control messages, no netlink route sockets
-  (`if_nameindex`), and no xattrs (`EOPNOTSUPP`).
+- **Unimplemented kernel interfaces:** `tmux` cannot allocate a pty because
+  there is no `/dev/ptmx`. `clone` rejects `CLONE_PIDFD` with `EINVAL`.
+  `ptrace`, `SCM_CREDENTIALS`, IPv4 and IPv6 ancillary control messages,
+  netlink route sockets (`if_nameindex`), and xattrs (`EOPNOTSUPP`) are
+  unsupported.
 - **Storage and loader limits:** writable `MAP_SHARED` file mappings are
   allowed only on `TmpFs` (`/tmp`, `/dev/shm`, `memfd`), not `StoreFs` (SQLite
   WAL works in `/tmp` or with `PRAGMA locking_mode=EXCLUSIVE` in the store);
   `execve` currently caps single executables at 128 MiB (`EOVERFLOW`, blocking
-  Chromium's 265 MiB binary); parallel file reads do not scale past about two
-  threads; durable `fsync` caps autocommit SQLite at about 30 commits/s on
-  macOS.
+  Chromium's 265 MiB binary). In the macOS measurements, ripgrep was fastest
+  with two threads, and SQLite with durable `fsync` ran at about 30 autocommit
+  transactions per second.
 
 ## Quick start (macOS)
 
