@@ -4,13 +4,13 @@ pi-linux runs unmodified Alpine aarch64 programs inside an Android app: a C tran
 
 ## Hard rules
 
-- **Clean room.** Permissive projects (FEX-Emu, Box64, dynarmic, gVisor, Starnix) may be read and cited in `docs/references.md`, never copied. GPL projects (QEMU, Linux, iSH, proot): documentation only. Never read Appine or `/tmp/research`. The code stays MIT. (`docs/references.md`, Clean-room rule.)
+- **Clean room.** Permissive projects (FEX-Emu, Box64, dynarmic, gVisor, Starnix) may be read and cited in `docs/references.md`, never copied. GPL projects (QEMU, Linux, iSH, proot) are documentation only. Never read Appine or `/tmp/research`. The code stays MIT. (`docs/references.md`, Clean-room rule.)
 - **The user decides structure.** A design question, a budget miss or a change of plan is written up with options and stops for an answer; the answer goes into `docs/decisions.md`. Briefs say where to stop; stop there, and write the done file they ask for.
 - **Never switch the main tree's branch.** Other agents work in it. Use a worktree under `build/` from `origin/main`, merge fast-forward.
 
 ## How we know Linux behaviour
 
-- **Run it, don't recall it.** The reference is the same Alpine binaries in the Linux aarch64 VM on the Mac (`alpine:3.24` container, `strace -f` for syscalls) and natively on the S24. Not kernel source, not memory. gVisor asks the same of its syscall work: black-box tests against real Linux (its `AGENTS.md`, Apache-2.0).
+- **Run it, don't recall it.** The reference is the same Alpine binaries in the Linux aarch64 VM on the Mac (`alpine:3.24` container, `strace -f` for syscalls) and natively on the S24, not kernel source or memory. gVisor asks the same of its syscall work: black-box tests against real Linux (its `AGENTS.md`, Apache-2.0).
 - **Real applications set the priority.** Python, git, curl, apk, Go, Node, Cargo, and now Django (2026-11-27: `pwritev2` was `ENOSYS`, word `0x4e201bff` was a guest `SIGILL`). A decoder or syscall gap found by a real program outranks a synthetic one; most `fix(xlat): decode …` commits came this way. gVisor ranks compatibility work the same way.
 - **The CPU is the oracle for single instructions** (T1 in `make check`). A new decoder class or a changed emitter needs T1 cases first.
 - **Measure an assumption before building on it.** The dual-mapped code arena was tested on the phone in step 2.0 before anything relied on it; POSIX shared memory on macOS maps `PROT_EXEC` and then faults when executed (`docs/design.md` §3), which no reading would have told us.
@@ -36,9 +36,9 @@ A change here needs counted and sampled runs before and after (`PL_WALL_PROFILE`
 ## Correctness gates before pushing
 
 - `make check` at every commit (`make lint`: clippy for both hosts and `scripts/check-repo.py`; Rust tests, the decoder sweep against LLVM, T1 on the Mac, xlat tests plain and under ThreadSanitizer, guest fixtures, the Android cross-build).
-- Anything touching threads, memory or leases: the ten-minute eight-thread stress and the fault race with `PL_CHECK_POOL=1` (the pool audit).
-- Anything guest-visible: parity with the VM, not golden files: BusyBox suite (the same 13 failures), scoped libc-test (12 and 12), the step 7 Python suite and tree hash, `go build`, `go test`, `cargo build` output equal. `scripts/gates.sh` runs the first three and writes one line each to `build/gates-NAME/gates.log`; it also runs the fixtures on native Linux (`fixtures`) and the boundary probes (`boundary`).
-- The store: kill tests with `fsck`, and the 100 install/uninstall cycles staying flat.
+- Threads, memory or leases need the ten-minute eight-thread stress and the fault race with `PL_CHECK_POOL=1` (the pool audit).
+- Guest-visible changes need parity with the VM, not golden files: BusyBox suite (the same 13 failures), scoped libc-test (12 and 12), the step 7 Python suite and tree hash, `go build`, `go test`, `cargo build` output equal. `scripts/gates.sh` runs the first three and writes one line each to `build/gates-NAME/gates.log`; it also runs the fixtures on native Linux (`fixtures`) and the boundary probes (`boundary`).
+- The store needs kill tests with `fsck` and 100 flat install/uninstall cycles.
 - Hand back only after reviewing your own diff as an adversary would: what input breaks it, which invariant it leans on.
 
 ## The phone (the user's daily S24)
