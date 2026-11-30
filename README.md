@@ -119,7 +119,7 @@ See [docs/embedding.md](docs/embedding.md) for:
 
 ## Further reading
 
-- [docs/quickstart.md](docs/quickstart.md) runs Alpine on macOS with the CLI (`--root` and `--store`).
+- [docs/quickstart.md](docs/quickstart.md) shows how to run Alpine on macOS with the CLI (`--root` and `--store`).
 - [docs/boundary.md](docs/boundary.md) maps the measured capabilities, the syscall coverage and the known limits.
 - [docs/embedding.md](docs/embedding.md) covers the C ABI, the Android JNI, the artifact layout and the S24 startup timings.
 - [docs/design.md](docs/design.md) describes the translator, the software MMU, the kernel and the store.
@@ -132,5 +132,5 @@ See [docs/embedding.md](docs/embedding.md) for:
 
 pi-linux is a clean-room implementation. Permissively licensed projects may be
 studied for design ideas and cited in [docs/references.md](docs/references.md),
-never copied. Of GPL projects only the documentation is read. See
+never copied. For GPL projects, only the documentation may be read. See
 [docs/references.md](docs/references.md#clean-room-rule).

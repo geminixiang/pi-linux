@@ -1,6 +1,6 @@
 # pi-linux: rules for agents
 
-pi-linux runs unmodified Alpine aarch64 programs inside an Android app: a C translator (`xlat/`) turns guest code into host code with a software MMU, and a Rust kernel (`kernel/`) implements Linux in user space. Read `docs/design.md` for the shape and `docs/decisions.md` for what the user has decided. This file is only what we got wrong before and the discipline that worked; each rule says where it came from.
+pi-linux runs unmodified Alpine aarch64 programs inside an Android app. A C translator (`xlat/`) turns guest code into host code with a software MMU, and a Rust kernel (`kernel/`) implements Linux in user space. Read `docs/design.md` for the shape and `docs/decisions.md` for what the user has decided. This file is only what we got wrong before and the discipline that worked; each rule says where it came from.
 
 ## Hard rules
 
