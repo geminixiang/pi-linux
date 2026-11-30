@@ -124,7 +124,7 @@ data, ptys, netlink route queries, `CLONE_PIDFD`, and `ptrace`.
 | Go, 64 goroutines hashing, `GOMAXPROCS` 1 / 4 / 8 | 0.86 / 0.36 / 0.46 s | 0.56 / 0.24 / 0.30 s | 1.5× native, same scaling (measured when `sched_yield` was ENOSYS; `3f6c3c7` made `sched_yield` return 0, with a yield-heavy Go run at 0.391 s vs 0.387 s before) |
 | ripgrep over 86 k files, `-j1 / -j2 / -j4 / -j8` | 17.0 / 11.9 / 16.6 / 16.0 s on 2026-11-28; 3.56 / 2.51 / 2.54 / 3.00 s after `b5acba3` on 2026-11-29 (warm host cache) | 8.1 (cold) / 1.5 / 0.37 / 0.29 s; 0.65 / 0.42 / 0.24 / 0.25 s | Two threads were fastest in the newer [Mac run](results.md#parallel-file-reads-store-reads-without-the-kernel-lock-mac-2026-11-29). The baseline measured one-thread reads of 20 k files at 2.1 vs 0.23 s (9×) and `find` at 0.21 vs 0.08 s. |
 | `make -j1 / -j4 / -j8`, 64 C files, default FIFO jobserver (2026-11-28) | 57.2 s / **failed** / **failed** | 5.7 / 1.5 / 1.7 s | GNU make 4.4 opened the FIFO for writing after a nonblocking read open. The guest returned `ENXIO` ("init jobserver pipe: Bad file descriptor"). D21 fixed the rendezvous on 2026-11-29 (`d82b849`); the [follow-up](results.md#named-fifos-2026-11-29) built Lua 5.4.7 with `make -j8` and the FIFO jobserver. |
-| Same 2026-11-28 build with `--jobserver-style=pipe` | 55.8 / 20.1 / 16.4 s | 5.8 / 1.5 / 1.6 s | The workaround sped up the guest build by 3.4× (native 3.8×). It is no longer required for FIFO support. |
+| Same 2026-11-28 build with `--jobserver-style=pipe` | 55.8 / 20.1 / 16.4 s | 5.8 / 1.5 / 1.6 s | The workaround sped up the guest build by 3.4× (native 3.8×). It is no longer required because named FIFOs are now supported. |
 | Long-lived server: `python3 -m http.server` in the guest for 15 min, `curl` from the Mac every 2 s for a 100 kB file | 438 requests, 0 failed, mean 6.0 ms, max 10.7 ms; `pilinux` host RSS 87 MB at the start, 33 MB at the end | — | no growth and no slowdown over 15 min |
 
 Where a compile goes (10 × `gcc -O2 -c`, `PL_WALL_PROFILE`, 9.1 s): translated
@@ -153,8 +153,8 @@ pipe workaround.
 | IPv6 to the internet | no result | no result | The test network had no IPv6 route; both probes failed for that reason. |
 | QUIC / HTTP/3 | not tested | not tested | The Alpine curl build used for the probe did not support HTTP/3. |
 
-The tested TCP, UDP, TLS, and DNS workloads work. Guest and VM download
-throughput were close in these runs. Named and abstract `AF_UNIX` sockets
+The tested TCP, UDP, TLS, and DNS workloads work. Guest download throughput
+was close to the VM's in these runs. Named and abstract `AF_UNIX` sockets
 (`b4087ca`) and `SCM_RIGHTS` descriptor passing (`6ff4395`) also work. The
 guest still lacks other ancillary data (`SCM_CREDENTIALS`, `IP_PKTINFO`,
 and RFC 3542 IPv6 control messages) and netlink route sockets (`if_nameindex`).
@@ -214,7 +214,7 @@ feature check. No such program was found in the tested Alpine packages
 
 None of these workloads failed because of instruction coverage. The static
 census still found the baseline encodings the translator rejects by design,
-as well as unadvertised extensions. The tested x265 and AV1 codecs can fall
+as well as unadvertised extensions. Codecs such as x265 and AV1 can fall
 back to NEON. If a program executes an unsupported instruction instead,
 pi-linux delivers `SIGILL`.
 
