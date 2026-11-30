@@ -269,8 +269,9 @@ def check_fixtures(files):
 
 # An em dash alone in a table cell marks a missing or inapplicable value.
 EMPTY_CELL = re.compile(r'(?<=\|)[ \t]*—[ \t]*(?=\|)')
-# Vector memory and registers describe literal SIMD operations, not abstractions.
-SIMD_VECTOR = re.compile(r'\bvector[ \t]+(?:registers?|memory|loads?|stores?|lanes?|classes?)\b', re.I)
+# Vector memory, registers, and instructions describe literal SIMD operations, not abstractions.
+SIMD_VECTOR = re.compile(
+    r'\bvector[ \t]+(?:registers?|memory|loads?|stores?|lanes?|classes?|instructions?|operations?|elements?)\b', re.I)
 PROSE_RULES = [(rule, re.compile(pattern, re.I)) for rule, pattern in (
     (7, r'\b(?:additionally|crucial|delve|enhance|foster|landscape|pivotal|showcase|testament|underscore|vibrant)\b'),
     (13, r'—|(?<=\s)–|–(?=\s)'),
@@ -281,6 +282,8 @@ PROSE_RULES = [(rule, re.compile(pattern, re.I)) for rule, pattern in (
 )]
 # Closing backticks must have the same run length. A span may cross a line, not a blank paragraph.
 INLINE_CODE = re.compile(r'(?<![`\\])(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)')
+# Markdown link destinations (URLs or paths) are not prose.
+LINK_DEST = re.compile(r'(?<=\])\([ \t]*(?:<[^>\n]+>|[^)\s\n]+)')
 
 
 def check_prose(files):
@@ -288,8 +291,9 @@ def check_prose(files):
         if path not in ('README.md', 'AGENTS.md') and not (path.startswith('docs/') and path.endswith('.md')):
             continue
         body = '\n'.join(prose(path))
-        # Retain line breaks for diagnostics. A span is opaque, not a source of words or table cells.
+        # Retain line breaks for diagnostics. A span or link target is opaque, not prose.
         body = INLINE_CODE.sub(lambda m: re.sub(r'[^\n]', '\0', m[0]), body)
+        body = LINK_DEST.sub(lambda m: '\0' * len(m[0]), body)
         for n, line in enumerate(body.split('\n'), 1):
             if line.lstrip().startswith('|'):
                 line = EMPTY_CELL.sub(' ', line)
