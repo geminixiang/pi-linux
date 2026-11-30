@@ -32,6 +32,7 @@ Only decisions that still govern the project are in the active table. Earlier de
 | D24 | 2026-11-30 | Drop ADPF hint sessions for `:linux`. On the S24 they did not move its threads off the small cores or change wall times. | [results.md](results.md#performance-directions-on-the-s24-native-baseline-and-spikes-2026-11-30) |
 | D25 | 2026-11-30 | Postpone A′ (guest memory in a reserved host region, a cheaper address check) as the fallback if B fails. | [results.md](results.md#performance-directions-on-the-s24-native-baseline-and-spikes-2026-11-30) |
 | D26 | 2026-11-30 | Reverse D2 for foreground runs in the host app, pi-mobile. While the user has the app open and the screen on, commands run in the visible main process (top-app), giving up `:linux`'s crash isolation for 28–47% shorter runs; `:linux` stays for background and screen-off runs. | [results.md](results.md#performance-directions-on-the-s24-native-baseline-and-spikes-2026-11-30) |
+| D27 | 2026-11-30 | Drop the per-block persistent translation cache (spike-f, closed). On the S24, a warm cache against none, in `:linux` with each instance closed between runs: `python3 -c pass` x10 1.44 against 1.60 s (−10%), `bc` −10%, the Python loop −8%, cold `go build` +12%, short bot commands +7%, at 49 MB of cache file; short of the 20% asked for short commands. Mapping a whole prepared arena remains the open idea. | [results.md](results.md#performance-directions-on-the-s24-native-baseline-and-spikes-2026-11-30) |
 
 ## Superseded decisions
 
