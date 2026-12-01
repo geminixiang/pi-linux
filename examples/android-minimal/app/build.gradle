@@ -1,0 +1,125 @@
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
+import javax.inject.Inject
+
+plugins {
+    id 'com.android.application' version '9.4.1'
+}
+
+def release = 'v0.1.3'
+def bundle = "pi-linux-embed-${release}"
+def releaseUrl = "https://github.com/geminixiang/pi-linux/releases/download/${release}/${bundle}"
+def archiveSha256 = '58b35cab0ca9885a981e96484df9646cad4adde6e151fd0c0b73df06477ec751'
+def releaseFiles = [
+    'assets/pi-linux/busybox',
+    'assets/pi-linux/ld-musl-aarch64.so.1',
+    'assets/pi-linux/rootfs.tgz',
+    'jniLibs/arm64-v8a/libpilinux.so',
+    'jniLibs/arm64-v8a/libpilinux_embed.so',
+]
+abstract class PreparePiLinux extends DefaultTask {
+    @Input abstract Property<String> getReleaseUrl()
+    @Input abstract Property<String> getBundle()
+    @Input abstract Property<String> getArchiveSha256()
+    @Input abstract ListProperty<String> getReleaseFiles()
+    @OutputDirectory abstract DirectoryProperty getAlpineAssets()
+    @OutputDirectory abstract DirectoryProperty getAndroidLibraries()
+    @Inject abstract ArchiveOperations getArchives()
+
+    private static String sha256(byte[] bytes) {
+        MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()
+    }
+
+    private static byte[] download(String url) {
+        def request = URI.create(url).toURL().openConnection()
+        request.connectTimeout = 15_000
+        request.readTimeout = 30_000
+        request.inputStream.withCloseable { it.bytes }
+    }
+
+    @TaskAction
+    void prepare() {
+        def releaseUrl = getReleaseUrl().get()
+        def bundle = getBundle().get()
+        def archiveSha256 = getArchiveSha256().get()
+        def releaseFiles = getReleaseFiles().get()
+        def manifestBytes = download("${releaseUrl}.json")
+        def manifest = new JsonSlurper().parse(manifestBytes)
+        if (manifest.format != 1 || manifest.abi != 'arm64-v8a' ||
+            manifest.files.keySet() != releaseFiles.toSet()) {
+            throw new GradleException('Unexpected pi-linux release manifest')
+        }
+
+        // v0.1.3 lists hashes for the files, not for the archive itself.
+        def archive = download("${releaseUrl}.tar.gz")
+        if (sha256(archive) != archiveSha256) {
+            throw new GradleException('pi-linux archive SHA-256 mismatch')
+        }
+        def tar = temporaryDir.toPath().resolve("${bundle}.tar.gz").toFile()
+        tar.bytes = archive
+        def files = [:]
+        archives.tarTree(tar).visit { entry ->
+            if (!entry.directory) {
+                def path = entry.relativePath.pathString
+                if (!path.startsWith("${bundle}/")) {
+                    throw new GradleException("Unexpected pi-linux archive path: $path")
+                }
+                def relative = path.substring(bundle.length() + 1)
+                def bytes = entry.open().withCloseable { it.bytes }
+                if (relative == 'pi-linux-embed.json') {
+                    if (!Arrays.equals(bytes, manifestBytes)) {
+                        throw new GradleException('pi-linux embedded and downloaded manifests differ')
+                    }
+                    files[relative] = bytes
+                } else if (relative in releaseFiles) {
+                    def expected = manifest.files[relative]
+                    if (bytes.length != expected.bytes || PreparePiLinux.sha256(bytes) != expected.sha256) {
+                        throw new GradleException("pi-linux file did not match manifest: $relative")
+                    }
+                    files[relative] = bytes
+                }
+            }
+        }
+        if (!files.containsKey('pi-linux-embed.json') || !files.keySet().containsAll(releaseFiles)) {
+            throw new GradleException('pi-linux archive is missing release files')
+        }
+        releaseFiles.each { path ->
+            def asset = path.startsWith('assets/')
+            def directory = asset ? alpineAssets : androidLibraries
+            def output = directory.file(path.substring(path.indexOf('/') + 1)).get().asFile
+            output.parentFile.mkdirs()
+            output.bytes = files[path]
+        }
+    }
+}
+
+def preparePiLinux = tasks.register('preparePiLinux', PreparePiLinux) {
+    getReleaseUrl().set(releaseUrl)
+    getBundle().set(bundle)
+    getArchiveSha256().set(archiveSha256)
+    getReleaseFiles().set(releaseFiles)
+    alpineAssets.set(layout.buildDirectory.dir('generated/pi-linux/assets'))
+    androidLibraries.set(layout.buildDirectory.dir('generated/pi-linux/jniLibs'))
+}
+
+android {
+    namespace 'dev.pilinux.example'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'dev.pilinux.example'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    packaging {
+        jniLibs.keepDebugSymbols += ['**/libpilinux.so', '**/libpilinux_embed.so']
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(preparePiLinux) { it.alpineAssets }
+    variant.sources.jniLibs.addGeneratedSourceDirectory(preparePiLinux) { it.androidLibraries }
+}

@@ -110,6 +110,8 @@ scripts/build-embed-artifact.sh                 # Android jniLibs, Alpine assets
 
 ## Embedding
 
+The [minimal Android app](examples/android-minimal/README.md) boots Alpine, runs a command, and keeps a file across app restarts using the public release.
+
 See [docs/embedding.md](docs/embedding.md) for:
 
 - The core C ABI ([`include/pilinux.h`](include/pilinux.h)) and host helper
