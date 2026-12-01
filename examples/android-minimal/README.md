@@ -5,7 +5,7 @@ This Kotlin app uses the pi-linux v0.1.3 release. It does not build pi-linux or 
 ## Build and install
 
 1. Install [Android Studio](https://developer.android.com/studio) and a JDK 21. In SDK Manager, install Android SDK Platform 36, SDK Build-Tools 36, Platform-Tools, and Android Emulator. Download and unzip [Gradle 9.8.2](https://services.gradle.org/distributions/gradle-9.8.2-bin.zip).
-2. In Device Manager, start an Android 15 or newer virtual device with an ARM64 system image. An x86_64 image cannot load the release libraries.
+2. In Device Manager, start a virtual device with an ARM64 system image. This example was run on API 37; the app declares `minSdk 26`, but older versions are untested. An x86_64 image cannot load the release libraries.
 3. Get the example from the pi-linux repository. Run the commands below from the repository root. Replace the `/path/to` values with your local paths.
 
    ```sh
